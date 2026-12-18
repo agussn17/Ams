@@ -1,0 +1,2005 @@
+/**
+ * ====================================================================
+ * 💧 AIR Management System - File: Code.gs
+ * ====================================================================
+ * Logika Backend Utama Google Sheets:
+ * - Menu kustom di Spreadsheet '💧 AIR System'
+ * - Pencatatan Meter Otomatis
+ * - Revisi Catatan Meter (Mencegah Salah Input)
+ * - Pembatalan Catatan Meter (Reset ke Meter Lalu)
+ * - Pemrosesan Pembayaran / Cicilan Real-Time
+ * - Revisi & Pembatalan Transaksi Pembayaran (Void Kas)
+ * - Rekonsiliasi Kas Otomatis
+ * - Tutup Periode Bulanan (Ganti Bulan Otomatis)
+ * - Kompatibel penuh dengan Sheet USERS (Login & Hak Akses)
+ * ====================================================================
+ */
+
+function onOpen() {
+  var ui = SpreadsheetApp.getUi();
+  ui.createMenu("💧 AIR System")
+    .addItem("📊 Form Catat Meter Air", "dialogInputMeter")
+    .addItem("✏️ Revisi Catatan Meter Pelanggan", "dialogRevisiMeter")
+    .addItem("↩️ Batalkan Catatan Meter (Reset)", "dialogBatalCatatMeter")
+    .addSeparator()
+    .addItem("💳 Proses Pembayaran / Cicilan", "dialogPembayaran")
+    .addItem("📝 Revisi / Batalkan Pembayaran", "dialogRevisiPembayaran")
+    .addItem("⚖️ Rekonsiliasi Kas Otomatis", "dialogRekonsiliasiKas")
+    .addSeparator()
+    .addItem("🔄 Tutup Periode Bulanan (Ganti Bulan)", "konfirmasiTutupPeriode")
+    .addItem("⚡ Sinkronkan Ulang Semua Data", "sinkronkanSemuaData")
+    .addSeparator()
+    .addItem("👥 Cek / Setup Sheet Pengguna (USERS)", "bukaAtauSetupSheetUsers")
+    .addItem("🛠️ Setup / Format Ulang Sheet (Aman)", "setupSemuaSheet")
+    .addSeparator()
+    .addSubMenu(
+      ui.createMenu("⚠️ Zona Berbahaya")
+        .addItem("🧨 Reset Total Semua Data (Konfirmasi)", "resetTotalDenganKonfirmasi")
+    )
+    .addToUi();
+}
+
+var ALLOWED_PAYMENT_METHODS = ["Tunai", "Transfer"];
+var MAX_OFFLINE_BACKDATE_DAYS = 7;
+var MAX_PHOTO_BYTES = 400 * 1024;
+var MAX_PHOTO_BASE64_CHARS = 560000;
+var DEFAULT_BATAS_LONJAKAN = 40;
+var FOTO_ROOT_FOLDER_NAME = "FOTO METER AIR";
+var AUDIT_LOG_HEADERS = [
+  "Timestamp", "RequestId", "Username", "Role", "Aksi",
+  "EntityType", "EntityId", "Sebelum", "Sesudah", "Alasan", "Meta"
+];
+
+function getDefaultPeriodeJakarta_() {
+  if (typeof getPeriodeSaatIniJakarta_ === "function") {
+    return getPeriodeSaatIniJakarta_();
+  }
+  var bulanId = [
+    "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+    "Juli", "Agustus", "September", "Oktober", "November", "Desember"
+  ];
+  var ym = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM").split("-");
+  var idx = parseInt(ym[1], 10) - 1;
+  return (bulanId[idx] || ym[1]) + " " + ym[0];
+}
+
+function normalisasiMetodeBayar_(metode) {
+  var raw = String(metode || "").trim();
+  if (!raw) return null;
+  var lower = raw.toLowerCase();
+  for (var i = 0; i < ALLOWED_PAYMENT_METHODS.length; i++) {
+    if (ALLOWED_PAYMENT_METHODS[i].toLowerCase() === lower) {
+      return ALLOWED_PAYMENT_METHODS[i];
+    }
+  }
+  return null;
+}
+
+function validasiAlasanMin_(alasan, minLen, label) {
+  var clean = String(alasan || "").trim();
+  var required = Math.max(1, Number(minLen) || 5);
+  if (clean.length < required) {
+    return {
+      ok: false,
+      message: (label || "Alasan") + " wajib diisi minimal " + required + " karakter."
+    };
+  }
+  return { ok: true, value: clean };
+}
+
+function ensureRiwayatExtendedHeaders_(sheetRiwayat) {
+  if (!sheetRiwayat) return;
+  if (sheetRiwayat.getMaxColumns() < 12) {
+    sheetRiwayat.insertColumnsAfter(sheetRiwayat.getMaxColumns(), 12 - sheetRiwayat.getMaxColumns());
+  }
+  var extHeaders = ["SERVER_TS", "CLIENT_TS", "CATATAN", "KASIR_USERNAME"];
+  var existing = sheetRiwayat.getRange(1, 9, 1, 4).getValues()[0];
+  for (var i = 0; i < extHeaders.length; i++) {
+    if (String(existing[i] || "").trim() === "") {
+      sheetRiwayat.getRange(1, 9 + i)
+        .setValue(extHeaders[i])
+        .setFontWeight("bold")
+        .setBackground("#475569")
+        .setFontColor("#ffffff")
+        .setHorizontalAlignment("center");
+    }
+  }
+}
+
+function cekPeriodeTransaksiTertutup_(ss, txTanggal, noTransaksi, allowClosedPeriod, alasan) {
+  var sheetSetting = ss ? ss.getSheetByName("SETTING") : null;
+  var activePeriod = sheetSetting ? formatPeriodeCode(sheetSetting.getRange("B3").getValue()) : "";
+  var activeMonthKey = typeof periodToMonthKeySheet === "function" ? periodToMonthKeySheet(activePeriod) : "";
+  var txMonthKey = typeof getTxMonthKeySheet === "function" ? getTxMonthKeySheet(txTanggal, noTransaksi) : "";
+  if (activeMonthKey && txMonthKey && txMonthKey < activeMonthKey) {
+    if (allowClosedPeriod !== true) {
+      return {
+        ok: false,
+        message: "Transaksi berada pada periode tertutup (" + txMonthKey + "). Aktifkan izin perubahan periode tertutup dan sertakan alasan minimal 15 karakter."
+      };
+    }
+    if (String(alasan || "").trim().length < 15) {
+      return {
+        ok: false,
+        message: "Perubahan transaksi pada periode tertutup (" + txMonthKey + ") wajib menyertakan alasan minimal 15 karakter."
+      };
+    }
+    return { ok: true, isClosedPeriod: true, txMonthKey: txMonthKey, activeMonthKey: activeMonthKey };
+  }
+  return { ok: true, isClosedPeriod: false, txMonthKey: txMonthKey, activeMonthKey: activeMonthKey };
+}
+
+function ensureAuditLogSheet_(ss) {
+  var targetSs = ss || SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = targetSs.getSheetByName("AUDIT_LOG");
+  if (!sheet) {
+    if (typeof setupSheetAuditLog === "function") {
+      setupSheetAuditLog(targetSs, false);
+      return targetSs.getSheetByName("AUDIT_LOG");
+    }
+    sheet = targetSs.insertSheet("AUDIT_LOG");
+    sheet.getRange(1, 1, 1, AUDIT_LOG_HEADERS.length).setValues([AUDIT_LOG_HEADERS])
+      .setFontWeight("bold")
+      .setBackground("#0f172a")
+      .setFontColor("#38bdf8")
+      .setHorizontalAlignment("center");
+    sheet.setFrozenRows(1);
+    return sheet;
+  }
+  if (sheet.getMaxColumns() < AUDIT_LOG_HEADERS.length) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), AUDIT_LOG_HEADERS.length - sheet.getMaxColumns());
+  }
+  var existingH = sheet.getRange(1, 1, 1, AUDIT_LOG_HEADERS.length).getValues()[0];
+  for (var i = 0; i < AUDIT_LOG_HEADERS.length; i++) {
+    if (String(existingH[i] || "").trim() === "") {
+      sheet.getRange(1, i + 1)
+        .setValue(AUDIT_LOG_HEADERS[i])
+        .setFontWeight("bold")
+        .setBackground("#0f172a")
+        .setFontColor("#38bdf8")
+        .setHorizontalAlignment("center");
+    }
+  }
+  return sheet;
+}
+
+function amanSel_(val) {
+  if (val === null || val === undefined) return "";
+  var s = String(val);
+  if (/^[\t\r ]*[=+\-@]/.test(s)) {
+    return "'" + s;
+  }
+  return s;
+}
+
+function escapeFormulaCell_(str) {
+  return amanSel_(str);
+}
+
+function sanitizeAuditPayload_(val, depth) {
+  var level = depth || 0;
+  if (level > 6) return "[MAX_DEPTH]";
+  if (val === null || val === undefined) return "";
+  if (typeof val === "string") {
+    if (val.indexOf("data:image/") === 0 || /data:image\/[a-z0-9+.-]+;base64,/i.test(val)) {
+      return "[IMAGE_OMITTED]";
+    }
+    if (val.length > 1000) return val.slice(0, 1000) + "...[TRUNCATED]";
+    return val;
+  }
+  if (typeof val === "number" || typeof val === "boolean") return val;
+  if (Object.prototype.toString.call(val) === "[object Date]") {
+    return !isNaN(val.getTime()) ? Utilities.formatDate(val, "Asia/Jakarta", "yyyy-MM-dd HH:mm:ss") : "";
+  }
+  if (Array.isArray(val)) {
+    var arrOut = [];
+    var limit = Math.min(val.length, 50);
+    for (var i = 0; i < limit; i++) {
+      arrOut.push(sanitizeAuditPayload_(val[i], level + 1));
+    }
+    if (val.length > 50) arrOut.push("[+" + (val.length - 50) + " items]");
+    return arrOut;
+  }
+  if (typeof val === "object") {
+    var objOut = {};
+    var keys = Object.keys(val);
+    for (var k = 0; k < keys.length; k++) {
+      var key = keys[k];
+      if (/password|passwd|pwd|token|secret|apikey|api_key|authorization|privatekey/i.test(key)) {
+        continue;
+      }
+      var item = val[key];
+      if ((key === "fotoMeter" || key === "foto" || key === "image" || key === "imageBase64") &&
+          typeof item === "string" && item.indexOf("data:image/") === 0) {
+        objOut[key] = "[IMAGE_OMITTED]";
+      } else {
+        objOut[key] = sanitizeAuditPayload_(item, level + 1);
+      }
+    }
+    return objOut;
+  }
+  return String(val);
+}
+
+function safeAuditValue_(val) {
+  if (val === null || val === undefined || val === "") return "";
+  var out = "";
+  if (typeof val === "string") {
+    out = sanitizeAuditPayload_(val, 0);
+  } else {
+    try {
+      out = JSON.stringify(sanitizeAuditPayload_(val, 0));
+    } catch (errJson) {
+      out = String(val);
+    }
+  }
+  if (out.length > 4000) {
+    out = out.slice(0, 3985) + "...[TRUNCATED]";
+  }
+  return escapeFormulaCell_(out);
+}
+
+function tulisAudit_(entry) {
+  try {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = ensureAuditLogSheet_(ss);
+    if (!sheet) return false;
+    var e = entry || {};
+    var ts = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM-dd HH:mm:ss");
+    var row = [
+      ts,
+      safeAuditValue_(e.requestId || ""),
+      safeAuditValue_(e.username || "system"),
+      safeAuditValue_(e.role || ""),
+      safeAuditValue_(e.aksi || ""),
+      safeAuditValue_(e.entityType || ""),
+      safeAuditValue_(e.entityId || ""),
+      safeAuditValue_(e.sebelum),
+      safeAuditValue_(e.sesudah),
+      safeAuditValue_(e.alasan || ""),
+      safeAuditValue_(e.meta)
+    ];
+    sheet.appendRow(row);
+    sheet.getRange(sheet.getLastRow(), 1).setNumberFormat("@").setValue(ts);
+    return true;
+  } catch (errAudit) {
+    console.error("Gagal menulis AUDIT_LOG: " + errAudit);
+    return false;
+  }
+}
+
+function bukaAtauSetupSheetUsers() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheetUsers = ss.getSheetByName("USERS");
+  if (!sheetUsers) {
+    if (typeof setupSheetUsers === "function") {
+      setupSheetUsers(ss);
+      sheetUsers = ss.getSheetByName("USERS");
+    } else {
+      sheetUsers = ss.insertSheet("USERS");
+      sheetUsers.getRange("A1:F1").setValues([["ID", "Username", "Password", "Role", "Nama Lengkap", "LAST_ACTIVE"]])
+        .setFontWeight("bold").setBackground("#0f172a").setFontColor("#38bdf8").setHorizontalAlignment("center");
+      sheetUsers.getRange("A2:F100").setNumberFormat("@");
+    }
+    SpreadsheetApp.getUi().alert("✅ Sheet USERS Berhasil Dibuat!", "Tambahkan akun pengguna dan password yang kuat sebelum menggunakan aplikasi.", SpreadsheetApp.getUi().ButtonSet.OK);
+  }
+  if (sheetUsers) {
+    sheetUsers.getRange("F1").setValue("LAST_ACTIVE");
+    sheetUsers.getRange("F2:F100").setNumberFormat("@");
+    sheetUsers.setColumnWidth(6, 180);
+    ss.setActiveSheet(sheetUsers);
+  }
+}
+
+function setUserOffline(username) {
+  var cleanUsername = String(username || "").trim().toLowerCase();
+  if (!cleanUsername) return false;
+
+  var sheetUsers = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("USERS");
+  if (!sheetUsers) return false;
+
+  var rows = sheetUsers.getDataRange().getValues();
+  for (var i = 1; i < rows.length; i++) {
+    if (String(rows[i][1] || "").trim().toLowerCase() === cleanUsername) {
+      sheetUsers.getRange(i + 1, 6).setNumberFormat("@").setValue("Offline");
+      return true;
+    }
+  }
+  return false;
+}
+
+function getTarifDefault() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheetSetting = ss.getSheetByName("SETTING");
+  if (!sheetSetting) return 19000;
+  var tarif = sheetSetting.getRange("B1").getValue();
+  return Number(tarif) || 19000;
+}
+
+function getBatasLonjakan_(ss) {
+  var targetSs = ss || SpreadsheetApp.getActiveSpreadsheet();
+  var sheetSetting = targetSs ? targetSs.getSheetByName("SETTING") : null;
+  if (!sheetSetting) return DEFAULT_BATAS_LONJAKAN;
+  var val = Number(sheetSetting.getRange("B8").getValue());
+  return (isFinite(val) && val > 0) ? val : DEFAULT_BATAS_LONJAKAN;
+}
+
+function getNamaUsaha() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheetSetting = ss.getSheetByName("SETTING");
+  if (!sheetSetting) return "Distribusi Air";
+  return sheetSetting.getRange("B2").getValue() || "Distribusi Air";
+}
+
+function sinkronkanStatusPelanggan(ss, idPelanggan, statusTagihan, sisaTagihan) {
+  var sheetPelanggan = ss.getSheetByName("DATA PELANGGAN");
+  var sheetInput = ss.getSheetByName("INPUT METER");
+  var normalizedId = String(idPelanggan || "").trim().toUpperCase();
+  var customerRow = -1;
+  var tunggakan = 0;
+
+  if (sheetPelanggan) {
+    var dataPelanggan = sheetPelanggan.getDataRange().getValues();
+    for (var i = 1; i < dataPelanggan.length; i++) {
+      if (String(dataPelanggan[i][0]).trim().toUpperCase() === normalizedId) {
+        customerRow = i + 1;
+        tunggakan = sisaTagihan === undefined
+          ? Math.max(0, Number(dataPelanggan[i][3]) || 0)
+          : Math.max(0, Number(sisaTagihan) || 0);
+        if (sisaTagihan !== undefined) sheetPelanggan.getRange(customerRow, 4).setValue(tunggakan);
+        break;
+      }
+    }
+    if (customerRow !== -1) {
+      var customerStatus = tunggakan > 0 || statusTagihan === "BELUM LUNAS" ? "BELUM LUNAS" : "LUNAS";
+      sheetPelanggan.getRange(customerRow, 5).setValue(customerStatus);
+    }
+  }
+
+  if (sheetInput) {
+    var dataInput = sheetInput.getDataRange().getValues();
+    for (var j = 1; j < dataInput.length; j++) {
+      if (String(dataInput[j][0]).trim().toUpperCase() === normalizedId) {
+        var meterSudahDiinput = dataInput[j][3] !== "" && dataInput[j][3] !== null;
+        var inputStatus = meterSudahDiinput
+          ? (statusTagihan === "BELUM LUNAS" || tunggakan > 0 ? "BELUM LUNAS" : "LUNAS")
+          : (tunggakan > 0 ? "BELUM LUNAS" : "BELUM INPUT");
+        sheetInput.getRange(j + 1, 10).setValue(inputStatus);
+        break;
+      }
+    }
+  }
+}
+
+/**
+ * Terima waktu perangkat (clientTs) HANYA jika permintaan berasal dari antrean
+ * offline (offlineQueued === true) dan selisihnya wajar: maksimal
+ * MAX_OFFLINE_BACKDATE_DAYS (7 hari) ke belakang dan <= 5 menit ke depan.
+ * Selain itu selalu gunakan jam server (Asia/Jakarta).
+ */
+function tanggalDariKlien(clientTs, offlineQueued) {
+  var now = new Date();
+  if (offlineQueued === true && clientTs) {
+    var t = new Date(clientTs);
+    if (!isNaN(t.getTime())) {
+      var diff = now.getTime() - t.getTime();
+      var maxBackMs = MAX_OFFLINE_BACKDATE_DAYS * 24 * 60 * 60 * 1000;
+      if (diff >= -5 * 60 * 1000 && diff <= maxBackMs) {
+        now = t;
+      }
+    }
+  }
+  return Utilities.formatDate(now, "Asia/Jakarta", "yyyy-MM-dd HH:mm:ss");
+}
+
+/** Cari baris & saldo pelanggan di DATA PELANGGAN. Return null jika tidak ada. */
+function cariPelangganSaldo(ss, idPelanggan) {
+  var sheet = ss.getSheetByName("DATA PELANGGAN");
+  if (!sheet) return null;
+  var target = String(idPelanggan || "").trim().toUpperCase();
+  var rows = sheet.getDataRange().getValues();
+  for (var i = 1; i < rows.length; i++) {
+    if (String(rows[i][0]).trim().toUpperCase() === target) {
+      return {
+        row: i + 1,
+        nama: rows[i][1],
+        saldo: Math.max(0, Number(rows[i][3]) || 0)
+      };
+    }
+  }
+  return null;
+}
+
+function deteksiMimeFotoBytes_(bytes) {
+  if (!bytes || bytes.length < 12) return null;
+  var b = function(i) { return bytes[i] & 0xFF; };
+  // JPEG: FF D8 FF
+  if (b(0) === 0xFF && b(1) === 0xD8 && b(2) === 0xFF) {
+    return { mimeType: "image/jpeg", ext: "jpg" };
+  }
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    b(0) === 0x89 && b(1) === 0x50 && b(2) === 0x4E && b(3) === 0x47 &&
+    b(4) === 0x0D && b(5) === 0x0A && b(6) === 0x1A && b(7) === 0x0A
+  ) {
+    return { mimeType: "image/png", ext: "png" };
+  }
+  // WEBP: RIFF....WEBP
+  if (
+    b(0) === 0x52 && b(1) === 0x49 && b(2) === 0x46 && b(3) === 0x46 &&
+    b(8) === 0x57 && b(9) === 0x45 && b(10) === 0x42 && b(11) === 0x50
+  ) {
+    return { mimeType: "image/webp", ext: "webp" };
+  }
+  return null;
+}
+
+function validasiFotoBase64_(fotoDataUrl) {
+  if (!fotoDataUrl || typeof fotoDataUrl !== "string") {
+    return { ok: false, message: "Data foto tidak valid." };
+  }
+  var trimmed = fotoDataUrl.trim();
+  var commaIdx = trimmed.indexOf(",");
+  if (commaIdx === -1) {
+    return { ok: false, message: "Format data URL foto tidak valid." };
+  }
+  var meta = trimmed.slice(0, commaIdx);
+  if (!/^data:image\/(?:png|jpeg|jpg|webp);base64$/i.test(meta)) {
+    return { ok: false, message: "Format foto tidak didukung. Gunakan hanya JPEG, PNG, atau WebP." };
+  }
+  var rawB64 = trimmed.slice(commaIdx + 1);
+  if (!rawB64 || rawB64.length > 600000) {
+    return { ok: false, message: "Ukuran foto melebihi batas maksimal 400 KB." };
+  }
+  var cleanB64 = rawB64.replace(/\s+/g, "");
+  if (!cleanB64 || cleanB64.length > MAX_PHOTO_BASE64_CHARS || !/^[A-Za-z0-9+/]+=*$/.test(cleanB64)) {
+    return { ok: false, message: "Data base64 foto tidak valid atau terlalu besar (maksimal 400 KB)." };
+  }
+  var bytes;
+  try {
+    bytes = Utilities.base64Decode(cleanB64);
+  } catch (errDecode) {
+    return { ok: false, message: "Gagal membaca data foto." };
+  }
+  if (!bytes || bytes.length === 0 || bytes.length > MAX_PHOTO_BYTES) {
+    return { ok: false, message: "Ukuran foto melebihi batas maksimal 400 KB." };
+  }
+  var detected = deteksiMimeFotoBytes_(bytes);
+  if (!detected) {
+    return { ok: false, message: "Isi file bukan gambar JPEG, PNG, atau WebP yang valid." };
+  }
+  return { ok: true, bytes: bytes, mimeType: detected.mimeType, ext: detected.ext };
+}
+
+function simpanFotoMeterKeDrive(idPelanggan, namaPelanggan, periodeText, fotoDataUrl, preValidated) {
+  if (!preValidated && (!fotoDataUrl || String(fotoDataUrl).indexOf("data:image/") !== 0)) return "";
+  try {
+    var checked = preValidated && preValidated.ok ? preValidated : validasiFotoBase64_(String(fotoDataUrl || ""));
+    if (!checked.ok) {
+      console.error("Validasi foto meter ditolak (" + idPelanggan + "): " + checked.message);
+      return "";
+    }
+
+    var rootFolders = DriveApp.getFoldersByName(FOTO_ROOT_FOLDER_NAME);
+    var rootFolder = rootFolders.hasNext() ? rootFolders.next() : DriveApp.createFolder(FOTO_ROOT_FOLDER_NAME);
+
+    var periodName = formatPeriodeCode(periodeText) || "Umum";
+    var subFolders = rootFolder.getFoldersByName(periodName);
+    var targetFolder = subFolders.hasNext() ? subFolders.next() : rootFolder.createFolder(periodName);
+
+    var safeId = String(idPelanggan || "PLG").trim().replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 30);
+    var safeNama = String(namaPelanggan || "Pelanggan").replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 30);
+    var stamp = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyyMMdd-HHmmss");
+    var fileName = safeId + "_" + safeNama + "_" + stamp + "." + checked.ext;
+
+    var blob = Utilities.newBlob(checked.bytes, checked.mimeType, fileName);
+    var file = targetFolder.createFile(blob);
+    // File disimpan privat (tanpa berbagi publik); akses hanya via action getPhoto terautentikasi
+    return "drive:" + file.getId();
+  } catch (errDrive) {
+    console.error("Gagal upload foto meter ke Drive (" + idPelanggan + "): " + errDrive.toString());
+    return "";
+  }
+}
+
+function pastikanKalkulasiBarisMeter_(sheetInput, row, expectedPemakaian, expectedBiayaAir, expectedTotalTagihan) {
+  var vals = sheetInput.getRange(row, 5, 1, 5).getValues()[0];
+  var checks = [
+    { col: 5, val: vals[0], expected: expectedPemakaian },
+    { col: 7, val: vals[2], expected: expectedBiayaAir },
+    { col: 9, val: vals[4], expected: expectedTotalTagihan }
+  ];
+  for (var i = 0; i < checks.length; i++) {
+    var c = checks[i];
+    var raw = c.val;
+    var isMissing = raw === "" || raw === null || raw === undefined;
+    var num = isMissing ? NaN : Number(raw);
+    if (isMissing || !isFinite(num) || Math.abs(num - c.expected) > 1e-6) {
+      sheetInput.getRange(row, c.col).setValue(c.expected);
+    }
+  }
+}
+
+function catatMeterPelanggan(idPelanggan, meterKini, petugas, fotoMeter, konfirmasiLonjakan) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheetInput = ss.getSheetByName("INPUT METER");
+  var sheetPelanggan = ss.getSheetByName("DATA PELANGGAN");
+
+  if (!sheetInput || !sheetPelanggan) {
+    throw new Error("Sheet INPUT METER atau DATA PELANGGAN belum dibuat! Jalankan Setup.gs terlebih dahulu.");
+  }
+
+  meterKini = Number(meterKini);
+  if (!isFinite(meterKini) || meterKini < 0) {
+    throw new Error("Angka meter kini tidak valid!");
+  }
+
+  var dataInput = sheetInput.getDataRange().getValues();
+  var targetRow = -1;
+  var meterLalu = 0;
+  var meterTercatat = "";
+  var nama = "";
+  var target = String(idPelanggan).trim().toUpperCase();
+
+  for (var i = 1; i < dataInput.length; i++) {
+    if (String(dataInput[i][0]).trim().toUpperCase() === target) {
+      targetRow = i + 1;
+      nama = dataInput[i][1];
+      meterLalu = Number(dataInput[i][2]) || 0;
+      meterTercatat = dataInput[i][3];
+      break;
+    }
+  }
+
+  if (targetRow === -1) {
+    throw new Error("ID Pelanggan '" + idPelanggan + "' tidak ditemukan di sheet INPUT METER!");
+  }
+
+  // H1: jangan timpa meter yang sudah tercatat
+  var sudahInput = meterTercatat !== "" && meterTercatat !== null;
+  if (sudahInput) {
+    if (Number(meterTercatat) === meterKini) {
+      return {
+        success: true,
+        alreadyProcessed: true,
+        id: idPelanggan,
+        nama: nama,
+        meterLalu: meterLalu,
+        meterKini: meterKini,
+        pemakaian: Math.max(0, meterKini - meterLalu),
+        pesan: "Meter " + nama + " sudah tercatat sebelumnya."
+      };
+    }
+    return {
+      success: false,
+      status: "error",
+      message: "Meter " + nama + " sudah tercatat (" + meterTercatat + "). Minta Admin merevisi."
+    };
+  }
+
+  if (meterKini < meterLalu) {
+    throw new Error("Peringatan: Meter Kini (" + meterKini + ") lebih kecil dari Meter Lalu (" + meterLalu + ")! Periksa kembali angka meter.");
+  }
+
+  // Validasi lonjakan pemakaian SEBELUM menulis ke sheet
+  var pemakaian = Math.max(0, meterKini - meterLalu);
+  var batasLonjakan = getBatasLonjakan_(ss);
+  if (pemakaian > batasLonjakan && konfirmasiLonjakan !== true) {
+    return {
+      success: false,
+      status: "error",
+      code: "LONJAKAN",
+      pemakaian: pemakaian,
+      batasLonjakan: batasLonjakan,
+      message: "Pemakaian " + pemakaian + " m³ melebihi batas wajar (" + batasLonjakan + " m³). Konfirmasi ulang sebelum menyimpan."
+    };
+  }
+
+  // Validasi foto SEBELUM menulis ke sheet
+  var validatedPhoto = null;
+  if (fotoMeter && String(fotoMeter).indexOf("data:image/") === 0) {
+    validatedPhoto = validasiFotoBase64_(String(fotoMeter));
+    if (!validatedPhoto.ok) {
+      return { success: false, status: "error", message: validatedPhoto.message };
+    }
+  }
+
+  // H2: tunggakan lalu = saldo saat ini di DATA PELANGGAN (sumber kebenaran)
+  var pel = cariPelangganSaldo(ss, idPelanggan);
+  if (!pel) {
+    throw new Error("Pelanggan '" + idPelanggan + "' tidak ditemukan di DATA PELANGGAN!");
+  }
+  var tunggakanLalu = pel.saldo;
+
+  // Bekukan nilai angka tarif di kolom F agar perubahan tarif tengah bulan tidak mengubah tagihan ini
+  var tarif = getTarifDefault();
+  var biayaAir = pemakaian * tarif;
+  var totalTagihan = biayaAir + tunggakanLalu;
+
+  sheetInput.getRange(targetRow, 4).setValue(meterKini);
+  sheetInput.getRange(targetRow, 6).setValue(tarif);
+  sheetInput.getRange(targetRow, 8).setValue(tunggakanLalu);
+  SpreadsheetApp.flush();
+  pastikanKalkulasiBarisMeter_(sheetInput, targetRow, pemakaian, biayaAir, totalTagihan);
+
+  sinkronkanStatusPelanggan(
+    ss,
+    idPelanggan,
+    totalTagihan > 0 ? "BELUM LUNAS" : "LUNAS",
+    totalTagihan
+  );
+
+  var sheetSetting = ss.getSheetByName("SETTING");
+  var periodeAktif = sheetSetting ? sheetSetting.getRange("B3").getValue() : "";
+  var fotoUrl = "";
+  if (validatedPhoto && validatedPhoto.ok) {
+    fotoUrl = simpanFotoMeterKeDrive(idPelanggan, nama, periodeAktif, "", validatedPhoto);
+    if (fotoUrl) {
+      if (String(sheetInput.getRange(1, 11).getValue() || "").trim() === "") {
+        sheetInput.getRange(1, 11).setValue("LINK FOTO")
+          .setFontWeight("bold").setBackground("#0f172a").setFontColor("#38bdf8").setHorizontalAlignment("center");
+      }
+      sheetInput.getRange(targetRow, 11).setValue(fotoUrl);
+    }
+  }
+
+  SpreadsheetApp.flush();
+
+  return {
+    success: true,
+    id: idPelanggan,
+    nama: nama,
+    meterLalu: meterLalu,
+    meterKini: meterKini,
+    pemakaian: pemakaian,
+    tarif: tarif,
+    biayaAir: biayaAir,
+    tunggakanLalu: tunggakanLalu,
+    totalTagihan: totalTagihan,
+    fotoUrl: fotoUrl,
+    pesan: "Catatan meter " + nama + " (" + idPelanggan + ") berhasil disimpan! Pemakaian: " + pemakaian + " m³.",
+    _audit: {
+      entityType: "METER",
+      entityId: String(idPelanggan).trim(),
+      sebelum: { meterLalu: meterLalu, meterKini: null, tunggakanLalu: tunggakanLalu },
+      sesudah: { meterLalu: meterLalu, meterKini: meterKini, pemakaian: pemakaian, tarif: tarif, totalTagihan: totalTagihan },
+      alasan: "",
+      meta: {
+        petugas: petugas || "",
+        hasPhoto: Boolean(fotoUrl),
+        periode: formatPeriodeCode(periodeAktif),
+        konfirmasiLonjakan: konfirmasiLonjakan === true
+      }
+    }
+  };
+}
+
+function revisiMeterPelanggan(idPelanggan, meterKiniBaru, alasan, petugas, meterLaluBaru, actionId, fotoMeter, konfirmasiLonjakan) {
+  var alasanCheck = validasiAlasanMin_(alasan, 5, "Alasan revisi meter");
+  if (!alasanCheck.ok) {
+    return { success: false, status: "error", message: alasanCheck.message };
+  }
+  var cleanAlasan = alasanCheck.value;
+
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheetInput = ss.getSheetByName("INPUT METER");
+  var sheetPelanggan = ss.getSheetByName("DATA PELANGGAN");
+  var sheetRiwayat = ss.getSheetByName("RIWAYAT PEMBAYARAN");
+  if (!sheetInput) throw new Error("Sheet INPUT METER tidak ditemukan!");
+  var requestKey = String(actionId || "").replace(/[^A-Za-z0-9-]/g, "").slice(0, 80);
+  var revisionLogId = requestKey
+    ? "REV-MTR-" + requestKey
+    : "REV-MTR-" + Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyyMMdd-HHmmss") + "-" + Utilities.getUuid().slice(0, 8);
+  if (requestKey && sheetRiwayat) {
+    var existingRevisionRows = sheetRiwayat.getDataRange().getValues();
+    for (var existingRevision = 1; existingRevision < existingRevisionRows.length; existingRevision++) {
+      if (String(existingRevisionRows[existingRevision][0]).trim() === revisionLogId) {
+        return { success: true, alreadyProcessed: true, message: "Revisi meter sudah disimpan sebelumnya." };
+      }
+    }
+  }
+
+  meterKiniBaru = Number(meterKiniBaru);
+  if (!isFinite(meterKiniBaru) || meterKiniBaru < 0) {
+    return { success: false, status: "error", message: "Angka meter revisi tidak valid!" };
+  }
+
+  var targetUpper = String(idPelanggan || "").trim().toUpperCase();
+  var dataInput = sheetInput.getDataRange().getValues();
+  var row = -1;
+  var meterLaluLama = 0;
+  var meterLama = 0;
+  var tarifSheetRaw = 0;
+  var tunggakanLalu = 0;
+  var totalLama = 0;
+  var nama = "";
+
+  for (var i = 1; i < dataInput.length; i++) {
+    if (String(dataInput[i][0]).trim().toUpperCase() === targetUpper) {
+      row = i + 1;
+      nama = dataInput[i][1];
+      meterLaluLama = Number(dataInput[i][2]) || 0;
+      meterLama = (dataInput[i][3] !== "" && dataInput[i][3] !== null) ? (Number(dataInput[i][3]) || meterLaluLama) : meterLaluLama;
+      tarifSheetRaw = Number(dataInput[i][5]);
+      tunggakanLalu = Math.max(0, Number(dataInput[i][7]) || 0);
+      totalLama = Math.max(0, Number(dataInput[i][8]) || 0);
+      break;
+    }
+  }
+
+  if (row === -1) throw new Error("Pelanggan " + idPelanggan + " tidak ditemukan!");
+
+  // Validasi semua input & aturan bisnis SEBELUM mengubah sel mana pun
+  var meterLalu = meterLaluLama;
+  var hasNewMeterLalu = meterLaluBaru !== undefined && meterLaluBaru !== null && meterLaluBaru !== "";
+  if (hasNewMeterLalu) {
+    var parsedMeterLalu = Number(meterLaluBaru);
+    if (!isFinite(parsedMeterLalu) || parsedMeterLalu < 0) {
+      return { success: false, status: "error", message: "Angka meter lalu revisi tidak valid atau negatif!" };
+    }
+    if (!sheetPelanggan) throw new Error("Sheet DATA PELANGGAN tidak ditemukan!");
+    meterLalu = parsedMeterLalu;
+  }
+
+  if (meterKiniBaru < meterLalu) {
+    return {
+      success: false,
+      status: "error",
+      message: "Meter Kini baru (" + meterKiniBaru + ") tidak boleh lebih kecil dari Meter Lalu (" + meterLalu + ")."
+    };
+  }
+
+  var pemakaianBaru = Math.max(0, meterKiniBaru - meterLalu);
+  var tarifAktif = (isFinite(tarifSheetRaw) && tarifSheetRaw > 0) ? tarifSheetRaw : getTarifDefault();
+  var biayaAirBaru = pemakaianBaru * tarifAktif;
+  var totalTagihan = biayaAirBaru + tunggakanLalu;
+
+  // Cek pembayaran yang sudah masuk agar revisi tidak menghilangkan kredit bayar
+  var customerRow = -1;
+  var sisaLama = 0;
+  if (sheetPelanggan) {
+    var customerRows = sheetPelanggan.getDataRange().getValues();
+    for (var cIdx = 1; cIdx < customerRows.length; cIdx++) {
+      if (String(customerRows[cIdx][0]).trim().toUpperCase() === targetUpper) {
+        customerRow = cIdx + 1;
+        sisaLama = Math.max(0, Number(customerRows[cIdx][3]) || 0);
+        break;
+      }
+    }
+  }
+  var sudahDibayar = Math.max(0, totalLama - sisaLama);
+  if (sudahDibayar > totalTagihan) {
+    return {
+      success: false,
+      status: "error",
+      code: "OVERPAYMENT",
+      message: "Revisi ditolak: pelanggan " + nama + " sudah membayar Rp " + sudahDibayar +
+        ", melebihi total tagihan baru Rp " + totalTagihan + ". Batalkan atau revisi pembayaran terkait terlebih dahulu."
+    };
+  }
+
+  var batasLonjakan = getBatasLonjakan_(ss);
+  if (pemakaianBaru > batasLonjakan && konfirmasiLonjakan !== true) {
+    return {
+      success: false,
+      status: "error",
+      code: "LONJAKAN",
+      pemakaian: pemakaianBaru,
+      batasLonjakan: batasLonjakan,
+      message: "Pemakaian baru " + pemakaianBaru + " m³ melebihi batas wajar (" + batasLonjakan + " m³). Konfirmasi ulang sebelum menyimpan revisi."
+    };
+  }
+
+  var validatedPhoto = null;
+  var isUploadingNewPhoto = Boolean(fotoMeter) && String(fotoMeter).indexOf("data:image/") === 0;
+  if (isUploadingNewPhoto) {
+    validatedPhoto = validasiFotoBase64_(String(fotoMeter));
+    if (!validatedPhoto.ok) {
+      return { success: false, status: "error", message: validatedPhoto.message };
+    }
+  }
+
+  // Semua validasi lolos -> mulai penulisan ke sheet
+  if (hasNewMeterLalu && customerRow !== -1) {
+    sheetPelanggan.getRange(customerRow, 3).setValue(meterLalu);
+  }
+  sheetInput.getRange(row, 4).setValue(meterKiniBaru);
+  // Bekukan nilai angka tarif di kolom F agar tetap konsisten
+  sheetInput.getRange(row, 6).setValue(tarifAktif);
+  sheetInput.getRange(row, 8).setValue(tunggakanLalu);
+  SpreadsheetApp.flush();
+  pastikanKalkulasiBarisMeter_(sheetInput, row, pemakaianBaru, biayaAirBaru, totalTagihan);
+
+  var sisaBaru = Math.max(0, totalTagihan - sudahDibayar);
+  sinkronkanStatusPelanggan(
+    ss,
+    idPelanggan,
+    sisaBaru > 0 ? "BELUM LUNAS" : "LUNAS",
+    sisaBaru
+  );
+
+  var fotoUrl = "";
+  if (fotoMeter === "") {
+    if (sheetInput.getMaxColumns() >= 11) {
+      sheetInput.getRange(row, 11).setValue("");
+    }
+  } else if (isUploadingNewPhoto && validatedPhoto && validatedPhoto.ok) {
+    var sheetSetting = ss.getSheetByName("SETTING");
+    var periodeAktif = sheetSetting ? sheetSetting.getRange("B3").getValue() : "";
+    fotoUrl = simpanFotoMeterKeDrive(idPelanggan, nama, periodeAktif, "", validatedPhoto);
+    if (fotoUrl) {
+      if (String(sheetInput.getRange(1, 11).getValue() || "").trim() === "") {
+        sheetInput.getRange(1, 11).setValue("LINK FOTO")
+          .setFontWeight("bold").setBackground("#0f172a").setFontColor("#38bdf8").setHorizontalAlignment("center");
+      }
+      sheetInput.getRange(row, 11).setValue(fotoUrl);
+    }
+  }
+
+  SpreadsheetApp.flush();
+
+  if (sheetRiwayat) {
+    ensureRiwayatExtendedHeaders_(sheetRiwayat);
+    var revTanggal = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM-dd HH:mm:ss");
+    var revCatatan = "Revisi: " + meterLama + " -> " + meterKiniBaru + ". Alasan: " + cleanAlasan;
+    sheetRiwayat.appendRow([
+      amanSel_(revisionLogId),
+      revTanggal,
+      amanSel_(idPelanggan),
+      amanSel_(nama),
+      0,
+      0,
+      "REVISI METER",
+      amanSel_(petugas || "Admin"),
+      revTanggal,
+      "",
+      amanSel_(revCatatan),
+      ""
+    ]);
+    var lastRevRow = sheetRiwayat.getLastRow();
+    sheetRiwayat.getRange(lastRevRow, 2).setNumberFormat("@").setValue(revTanggal);
+    sheetRiwayat.getRange(lastRevRow, 9).setNumberFormat("@").setValue(revTanggal);
+    sheetRiwayat.getRange(lastRevRow, 10).setNumberFormat("@").setValue("");
+  }
+
+  return {
+    success: true,
+    tarif: tarifAktif,
+    fotoUrl: fotoUrl,
+    message: "Meter " + nama + " berhasil direvisi dari " + meterLama + " ke " + meterKiniBaru + "!",
+    _audit: {
+      entityType: "METER",
+      entityId: String(idPelanggan).trim(),
+      sebelum: { meterLalu: meterLaluLama, meterKini: meterLama, totalTagihan: totalLama, sisaTagihan: sisaLama },
+      sesudah: { meterLalu: meterLalu, meterKini: meterKiniBaru, tarif: tarifAktif, totalTagihan: totalTagihan, sisaTagihan: sisaBaru },
+      alasan: cleanAlasan,
+      meta: {
+        petugas: petugas || "Admin",
+        revisionLogId: revisionLogId,
+        photoUpdated: Boolean(fotoUrl),
+        photoRemoved: fotoMeter === "",
+        konfirmasiLonjakan: konfirmasiLonjakan === true
+      }
+    }
+  };
+}
+
+function batalCatatMeter(idPelanggan, alasan) {
+  var alasanCheck = validasiAlasanMin_(alasan, 5, "Alasan pembatalan catatan meter");
+  if (!alasanCheck.ok) {
+    return { success: false, status: "error", message: alasanCheck.message };
+  }
+  var cleanAlasan = alasanCheck.value;
+
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheetInput = ss.getSheetByName("INPUT METER");
+  if (!sheetInput) throw new Error("Sheet INPUT METER tidak ditemukan!");
+  
+  var dataInput = sheetInput.getDataRange().getValues();
+  var row = -1;
+  var nama = "";
+  var meterLama = "";
+  var tunggakanLalu = 0;
+  var totalTagihan = 0;
+  var sisaTagihanSaatIni = 0;
+  
+  for (var i = 1; i < dataInput.length; i++) {
+    if (String(dataInput[i][0]).trim().toUpperCase() === String(idPelanggan).trim().toUpperCase()) {
+      row = i + 1;
+      nama = dataInput[i][1];
+      meterLama = dataInput[i][3];
+      tunggakanLalu = Math.max(0, Number(dataInput[i][7]) || 0);
+      totalTagihan = Math.max(0, Number(dataInput[i][8]) || 0);
+      break;
+    }
+  }
+  
+  if (row === -1) throw new Error("Pelanggan " + idPelanggan + " tidak ditemukan!");
+  
+  var sheetPelanggan = ss.getSheetByName("DATA PELANGGAN");
+  if (sheetPelanggan) {
+    var customerRows = sheetPelanggan.getDataRange().getValues();
+    for (var cIdx = 1; cIdx < customerRows.length; cIdx++) {
+      if (String(customerRows[cIdx][0]).trim().toUpperCase() === String(idPelanggan).trim().toUpperCase()) {
+        sisaTagihanSaatIni = Math.max(0, Number(customerRows[cIdx][3]) || 0);
+        break;
+      }
+    }
+  }
+  var sudahDibayar = Math.max(0, totalTagihan - sisaTagihanSaatIni);
+  if (sudahDibayar > tunggakanLalu) {
+    return {
+      success: false,
+      status: "error",
+      code: "OVERPAYMENT",
+      message: "Tidak dapat membatalkan catatan meter " + nama + " karena sudah ada pembayaran Rp " + sudahDibayar +
+        " yang melebihi tunggakan awal Rp " + tunggakanLalu + ". Batalkan atau revisi pembayaran terkait terlebih dahulu."
+    };
+  }
+  var tunggakanSetelahBatal = Math.max(0, tunggakanLalu - sudahDibayar);
+  sheetInput.getRange(row, 4).setValue("");
+  sheetInput.getRange(row, 6).setFormula("=SETTING!$B$1");
+  if (sheetInput.getMaxColumns() >= 11) {
+    sheetInput.getRange(row, 11).setValue("");
+  }
+  SpreadsheetApp.flush();
+  sinkronkanStatusPelanggan(
+    ss,
+    idPelanggan,
+    tunggakanSetelahBatal > 0 ? "BELUM LUNAS" : "LUNAS",
+    tunggakanSetelahBatal
+  );
+  SpreadsheetApp.flush();
+  
+  return {
+    success: true,
+    message: "Catatan meter " + nama + " berhasil dibatalkan dan direset ke belum input.",
+    _audit: {
+      entityType: "METER",
+      entityId: String(idPelanggan).trim(),
+      sebelum: { meterKini: meterLama, totalTagihan: totalTagihan, sisaTagihan: sisaTagihanSaatIni },
+      sesudah: { meterKini: null, tunggakan: tunggakanSetelahBatal },
+      alasan: cleanAlasan,
+      meta: { nama: nama }
+    }
+  };
+}
+
+function prosesPembayaran(idPelanggan, jumlahBayar, metode, kasir, keterangan, requestedNoTransaksi, clientTs, offlineQueued, kasirUsername) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheetPelanggan = ss.getSheetByName("DATA PELANGGAN");
+  var sheetRiwayat = ss.getSheetByName("RIWAYAT PEMBAYARAN");
+
+  if (!sheetPelanggan || !sheetRiwayat) {
+    throw new Error("Sheet DATA PELANGGAN atau RIWAYAT PEMBAYARAN belum dibuat! Jalankan Setup.gs terlebih dahulu.");
+  }
+
+  var requestedId = String(requestedNoTransaksi || "").trim();
+  if (requestedId && !/^TRX-[A-Za-z0-9-]{6,80}$/.test(requestedId)) {
+    return { success: false, status: "error", message: "ID transaksi tidak valid." };
+  }
+  if (requestedId) {
+    var existingRows = sheetRiwayat.getDataRange().getValues();
+    for (var existingIdx = 1; existingIdx < existingRows.length; existingIdx++) {
+      if (String(existingRows[existingIdx][0]).trim() === requestedId) {
+        return {
+          success: true,
+          alreadyProcessed: true,
+          noTransaksi: requestedId,
+          nama: String(existingRows[existingIdx][3] || ""),
+          jumlahBayar: Number(existingRows[existingIdx][4]) || 0,
+          sisaTunggakan: Number(existingRows[existingIdx][5]) || 0,
+          statusPembayaran: String(existingRows[existingIdx][6] || "").toUpperCase() === "DIBATALKAN"
+            ? "DIBATALKAN"
+            : (Number(existingRows[existingIdx][5]) > 0 ? "CICILAN" : "LUNAS")
+        };
+      }
+    }
+  }
+
+  var metodeInput = (metode === undefined || metode === null || String(metode).trim() === "")
+    ? "Tunai"
+    : String(metode).trim();
+  var metodeValid = normalisasiMetodeBayar_(metodeInput);
+  if (!metodeValid) {
+    return {
+      success: false,
+      status: "error",
+      message: "Metode pembayaran '" + metodeInput + "' tidak diizinkan. Gunakan hanya: " + ALLOWED_PAYMENT_METHODS.join(" atau ") + "."
+    };
+  }
+
+  var diterima = Number(jumlahBayar) || 0;
+  if (diterima <= 0) {
+    throw new Error("Jumlah pembayaran harus lebih besar dari 0!");
+  }
+
+  var pel = cariPelangganSaldo(ss, idPelanggan);
+  if (!pel) {
+    throw new Error("Pelanggan " + idPelanggan + " tidak ditemukan!");
+  }
+  var nama = pel.nama;
+  var pRow = pel.row;
+  var tunggakanAwal = pel.saldo;
+
+  // H6: tidak ada tagihan -> tolak (bukan catat kas fiktif)
+  if (tunggakanAwal <= 0) {
+    return { success: false, status: "error", message: "Pelanggan " + nama + " tidak memiliki tagihan." };
+  }
+
+  // H6: hanya nominal yang diterapkan ke tagihan yang dicatat sebagai kas
+  var diterapkan = Math.min(diterima, tunggakanAwal);
+  var kembalian = diterima - diterapkan;
+  var sisaTunggakan = tunggakanAwal - diterapkan;
+  var statusPembayaran = sisaTunggakan === 0 ? "LUNAS" : "CICILAN";
+
+  var nowDate = new Date();
+  var serverTs = Utilities.formatDate(nowDate, "Asia/Jakarta", "yyyy-MM-dd HH:mm:ss");
+  var noTransaksi = requestedId || ("TRX-" + Utilities.formatDate(nowDate, "Asia/Jakarta", "yyyyMMdd-HHmmss") + "-" + Utilities.getUuid().slice(0, 8));
+  var tanggalFormat = tanggalDariKlien(clientTs, offlineQueued === true);
+  var clientTsStr = (clientTs && typeof formatTanggalSheet === "function")
+    ? formatTanggalSheet(clientTs)
+    : String(clientTs || "");
+  var catatanKembalian = kembalian > 0
+    ? " [diterima Rp " + diterima + ", kembalian Rp " + kembalian + "]"
+    : "";
+  var cleanKet = String(keterangan || "").trim();
+  var catatanCol = (cleanKet || "Pembayaran Air") + catatanKembalian;
+  var kasirNama = kasir || "Admin Kasir";
+
+  ensureRiwayatExtendedHeaders_(sheetRiwayat);
+  sheetRiwayat.appendRow([
+    amanSel_(noTransaksi),
+    tanggalFormat,
+    amanSel_(idPelanggan),
+    amanSel_(nama),
+    diterapkan,
+    sisaTunggakan,
+    metodeValid,
+    amanSel_(kasirNama + catatanKembalian),
+    serverTs,
+    clientTsStr,
+    amanSel_(catatanCol),
+    amanSel_(String(kasirUsername || ""))
+  ]);
+  var lastRiwayatRow = sheetRiwayat.getLastRow();
+  sheetRiwayat.getRange(lastRiwayatRow, 2).setNumberFormat("@").setValue(tanggalFormat);
+  sheetRiwayat.getRange(lastRiwayatRow, 9).setNumberFormat("@").setValue(serverTs);
+  sheetRiwayat.getRange(lastRiwayatRow, 10).setNumberFormat("@").setValue(clientTsStr);
+
+  var sheetPembayaran = ss.getSheetByName("PEMBAYARAN");
+  if (sheetPembayaran) {
+    sheetPembayaran.appendRow([
+      amanSel_(noTransaksi),
+      tanggalFormat,
+      amanSel_(idPelanggan),
+      amanSel_(nama),
+      tunggakanAwal,
+      diterapkan,
+      sisaTunggakan,
+      statusPembayaran,
+      amanSel_((cleanKet || "Pembayaran Air") + " (" + kasirNama + ")" + catatanKembalian)
+    ]);
+    sheetPembayaran.getRange(sheetPembayaran.getLastRow(), 2).setNumberFormat("@").setValue(tanggalFormat);
+  }
+
+  sheetPelanggan.getRange(pRow, 4).setValue(sisaTunggakan);
+  sinkronkanStatusPelanggan(ss, idPelanggan, sisaTunggakan <= 0 ? "LUNAS" : "BELUM LUNAS");
+  SpreadsheetApp.flush();
+
+  return {
+    success: true,
+    noTransaksi: noTransaksi,
+    nama: nama,
+    jumlahBayar: diterapkan,
+    diterima: diterima,
+    kembalian: kembalian,
+    sisaTunggakan: sisaTunggakan,
+    statusPembayaran: statusPembayaran,
+    _audit: {
+      entityType: "PAYMENT",
+      entityId: noTransaksi,
+      sebelum: { idPelanggan: String(idPelanggan).trim(), tunggakan: tunggakanAwal },
+      sesudah: {
+        idPelanggan: String(idPelanggan).trim(),
+        jumlahBayar: diterapkan,
+        metode: metodeValid,
+        sisaTunggakan: sisaTunggakan,
+        statusPembayaran: statusPembayaran
+      },
+      alasan: cleanKet,
+      meta: {
+        offlineQueued: offlineQueued === true,
+        tanggalFormat: tanggalFormat,
+        serverTs: serverTs,
+        clientTs: clientTsStr,
+        kembalian: kembalian
+      }
+    }
+  };
+}
+
+
+function revisiPembayaranApi(data, session) {
+  var alasanCheck = validasiAlasanMin_(data && (data.alasan || data.reason), 5, "Alasan revisi pembayaran");
+  if (!alasanCheck.ok) {
+    return { success: false, status: "error", message: alasanCheck.message };
+  }
+  var cleanAlasan = alasanCheck.value;
+
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheetRiwayat = ss.getSheetByName("RIWAYAT PEMBAYARAN");
+  var sheetPembayaran = ss.getSheetByName("PEMBAYARAN");
+  var sheetPelanggan = ss.getSheetByName("DATA PELANGGAN");
+  var noTransaksi = String(data.noTransaksi || "").trim();
+  var jumlahBaru = Number(data.jumlahBayarBaru);
+  if (!noTransaksi || !isFinite(jumlahBaru) || jumlahBaru <= 0) {
+    return { success: false, status: "error", message: "ID transaksi dan nominal revisi lebih dari 0 wajib diisi." };
+  }
+  if (!sheetRiwayat || !sheetPelanggan) throw new Error("Sheet pembayaran tidak lengkap.");
+
+  var riwayat = sheetRiwayat.getDataRange().getValues();
+  var rowRiwayat = -1;
+  for (var i = 1; i < riwayat.length; i++) {
+    if (String(riwayat[i][0]).trim() === noTransaksi) {
+      rowRiwayat = i + 1;
+      break;
+    }
+  }
+  if (rowRiwayat === -1) return { success: false, status: "error", message: "Transaksi tidak ditemukan." };
+  var oldMethodRaw = String(riwayat[rowRiwayat - 1][6] || "").trim();
+  var oldMethod = oldMethodRaw.toUpperCase();
+  if (oldMethod === "DIBATALKAN" || oldMethod === "PENYESUAIAN" || oldMethod.indexOf("REVISI") === 0) {
+    return { success: false, status: "error", message: "Transaksi ini tidak dapat direvisi sebagai pembayaran." };
+  }
+
+  var closedCheck = cekPeriodeTransaksiTertutup_(
+    ss,
+    riwayat[rowRiwayat - 1][1],
+    noTransaksi,
+    data.allowClosedPeriod === true,
+    cleanAlasan
+  );
+  if (!closedCheck.ok) {
+    return { success: false, status: "error", message: closedCheck.message };
+  }
+
+  var paymentRow = -1;
+  var paymentInvoiceTotal = 0;
+  if (sheetPembayaran) {
+    var payments = sheetPembayaran.getDataRange().getValues();
+    for (var p = 1; p < payments.length; p++) {
+      if (String(payments[p][0]).trim() === noTransaksi) {
+        paymentRow = p + 1;
+        paymentInvoiceTotal = Math.max(0, Number(payments[p][4]) || 0);
+        break;
+      }
+    }
+  }
+
+  var oldAmount = Number(riwayat[rowRiwayat - 1][4]) || 0;
+  var oldRemaining = Math.max(0, Number(riwayat[rowRiwayat - 1][5]) || 0);
+  var invoiceTotal = paymentInvoiceTotal > 0 ? paymentInvoiceTotal : (oldAmount + oldRemaining);
+  if (invoiceTotal > 0 && jumlahBaru > invoiceTotal) {
+    return {
+      success: false,
+      status: "error",
+      message: "Nominal revisi (Rp " + jumlahBaru + ") tidak boleh melebihi total tagihan transaksi (Rp " + invoiceTotal + ")."
+    };
+  }
+
+  var newRemaining = Math.max(0, invoiceTotal - jumlahBaru);
+  var newPaymentStatus = newRemaining <= 0 ? "LUNAS" : "CICILAN";
+  var idPelanggan = String(riwayat[rowRiwayat - 1][2] || "");
+  var targetId = idPelanggan.trim().toUpperCase();
+  var customerRows = sheetPelanggan.getDataRange().getValues();
+  var customerRow = -1;
+  var customerBalance = 0;
+  for (var c = 1; c < customerRows.length; c++) {
+    if (String(customerRows[c][0]).trim().toUpperCase() === targetId) {
+      customerRow = c + 1;
+      customerBalance = Math.max(0, Number(customerRows[c][3]) || 0);
+      break;
+    }
+  }
+  if (customerRow === -1) return { success: false, status: "error", message: "Pelanggan transaksi tidak ditemukan." };
+
+  var diff = jumlahBaru - oldAmount;
+  var newBalance = Math.max(0, customerBalance - diff);
+  var newCustomerStatus = newBalance > 0 ? "BELUM LUNAS" : "LUNAS";
+  var rawMethod = (data.metode === undefined || data.metode === null || String(data.metode).trim() === "")
+    ? (oldMethodRaw || "Tunai")
+    : String(data.metode).trim();
+  var newMethod = normalisasiMetodeBayar_(rawMethod);
+  if (!newMethod) {
+    return {
+      success: false,
+      status: "error",
+      message: "Metode pembayaran '" + rawMethod + "' tidak diizinkan. Gunakan hanya: " + ALLOWED_PAYMENT_METHODS.join(" atau ") + "."
+    };
+  }
+  var oldCashier = String(riwayat[rowRiwayat - 1][7] || "");
+  var newCashier = String(data.kasir || (session && session.namaLengkap) || oldCashier || "Admin");
+  var actorName = (session && (session.namaLengkap || session.username)) || newCashier || "Admin";
+  var revServerTs = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM-dd HH:mm:ss");
+
+  ensureRiwayatExtendedHeaders_(sheetRiwayat);
+  var existingCatatan = String(sheetRiwayat.getRange(rowRiwayat, 11).getValue() || "").trim();
+  var revNote = "Direvisi oleh " + actorName + " (" + revServerTs + "): " + cleanAlasan;
+  var nextCatatan = existingCatatan ? (existingCatatan + " | " + revNote) : revNote;
+
+  sheetRiwayat.getRange(rowRiwayat, 5).setValue(jumlahBaru);
+  sheetRiwayat.getRange(rowRiwayat, 6).setValue(newRemaining);
+  sheetRiwayat.getRange(rowRiwayat, 7).setValue(newMethod);
+  sheetRiwayat.getRange(rowRiwayat, 8).setValue(amanSel_(newCashier));
+  sheetRiwayat.getRange(rowRiwayat, 11).setValue(amanSel_(nextCatatan));
+
+  if (sheetPembayaran && paymentRow !== -1) {
+    sheetPembayaran.getRange(paymentRow, 6).setValue(jumlahBaru);
+    sheetPembayaran.getRange(paymentRow, 7).setValue(newRemaining);
+    sheetPembayaran.getRange(paymentRow, 8).setValue(newPaymentStatus);
+    sheetPembayaran.getRange(paymentRow, 9).setValue(
+      amanSel_(String(data.keterangan || "Pembayaran Air") + " (" + newCashier + ") - Revisi: " + cleanAlasan)
+    );
+  }
+  sheetPelanggan.getRange(customerRow, 4).setValue(newBalance);
+  sinkronkanStatusPelanggan(ss, idPelanggan, newCustomerStatus, newBalance);
+
+  var sheetInput = ss.getSheetByName("INPUT METER");
+  var meterSisaTagihan = newBalance;
+  var meterTerbayar = 0;
+  var meterStatus = newCustomerStatus;
+  if (sheetInput) {
+    var inputRows = sheetInput.getDataRange().getValues();
+    for (var m = 1; m < inputRows.length; m++) {
+      if (String(inputRows[m][0]).trim().toUpperCase() === targetId) {
+        var meterRecorded = inputRows[m][3] !== "" && inputRows[m][3] !== null;
+        var meterTotal = Math.max(0, Number(inputRows[m][8]) || 0);
+        meterSisaTagihan = Math.max(0, newBalance);
+        meterTerbayar = Math.max(0, meterTotal - meterSisaTagihan);
+        meterStatus = meterSisaTagihan > 0 ? "BELUM LUNAS" : (meterRecorded ? "LUNAS" : "BELUM INPUT");
+        sheetInput.getRange(m + 1, 10).setValue(meterStatus);
+        break;
+      }
+    }
+  }
+  SpreadsheetApp.flush();
+  return {
+    success: true,
+    noTransaksi: noTransaksi,
+    jumlahBayar: jumlahBaru,
+    sisaTunggakan: newRemaining,
+    tunggakan: newBalance,
+    terbayar: meterTerbayar,
+    sisaTagihan: meterSisaTagihan,
+    statusPelanggan: newCustomerStatus,
+    statusMeter: meterStatus,
+    statusPembayaran: newPaymentStatus,
+    message: "Transaksi " + noTransaksi + " berhasil direvisi.",
+    _audit: {
+      entityType: "PAYMENT",
+      entityId: noTransaksi,
+      sebelum: {
+        jumlahBayar: oldAmount,
+        sisaTunggakan: oldRemaining,
+        metode: oldMethodRaw,
+        kasir: oldCashier,
+        tunggakanPelanggan: customerBalance
+      },
+      sesudah: {
+        jumlahBayar: jumlahBaru,
+        sisaTunggakan: newRemaining,
+        metode: newMethod,
+        kasir: newCashier,
+        tunggakanPelanggan: newBalance
+      },
+      alasan: cleanAlasan,
+      meta: {
+        idPelanggan: idPelanggan,
+        isClosedPeriod: closedCheck.isClosedPeriod,
+        allowClosedPeriod: data.allowClosedPeriod === true,
+        txMonthKey: closedCheck.txMonthKey
+      }
+    }
+  };
+}
+
+function batalkanPembayaran(noTransaksi, alasan, sessionOrName, allowClosedPeriod) {
+  var alasanCheck = validasiAlasanMin_(alasan, 5, "Alasan pembatalan transaksi");
+  if (!alasanCheck.ok) {
+    return { success: false, status: "error", message: alasanCheck.message };
+  }
+  var cleanAlasan = alasanCheck.value;
+
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheetRiwayat = ss.getSheetByName("RIWAYAT PEMBAYARAN");
+  var sheetPelanggan = ss.getSheetByName("DATA PELANGGAN");
+  
+  if (!sheetRiwayat || !sheetPelanggan) {
+    throw new Error("Sheet tidak lengkap!");
+  }
+  
+  var dataRiwayat = sheetRiwayat.getDataRange().getValues();
+  var rRow = -1;
+  var idPelanggan = "";
+  var jumlahBayar = 0;
+  var oldMethod = "";
+  var oldKasir = "";
+  var txTanggal = "";
+  var alreadyCancelled = false;
+  
+  for (var i = 1; i < dataRiwayat.length; i++) {
+    if (String(dataRiwayat[i][0]).trim() === String(noTransaksi).trim()) {
+      rRow = i + 1;
+      txTanggal = dataRiwayat[i][1];
+      idPelanggan = dataRiwayat[i][2];
+      jumlahBayar = Number(dataRiwayat[i][4]) || 0;
+      oldMethod = String(dataRiwayat[i][6] || "").trim();
+      oldKasir = String(dataRiwayat[i][7] || "");
+      alreadyCancelled = oldMethod.toUpperCase() === "DIBATALKAN";
+      break;
+    }
+  }
+  
+  if (rRow === -1) {
+    return { success: false, status: "error", message: "Transaksi " + noTransaksi + " tidak ditemukan!" };
+  }
+  if (alreadyCancelled) {
+    return { success: true, alreadyProcessed: true, message: "Transaksi " + noTransaksi + " sudah dibatalkan." };
+  }
+
+  var closedCheck = cekPeriodeTransaksiTertutup_(
+    ss,
+    txTanggal,
+    noTransaksi,
+    allowClosedPeriod === true,
+    cleanAlasan
+  );
+  if (!closedCheck.ok) {
+    return { success: false, status: "error", message: closedCheck.message };
+  }
+
+  var cancellerName = "Admin";
+  if (sessionOrName && typeof sessionOrName === "object") {
+    cancellerName = String(sessionOrName.namaLengkap || sessionOrName.username || "Admin").trim() || "Admin";
+  } else if (sessionOrName) {
+    cancellerName = String(sessionOrName).trim() || "Admin";
+  }
+  var cancelTs = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM-dd HH:mm:ss");
+  var cancelNote = "Dibatalkan oleh " + cancellerName + " (" + cancelTs + "): " + cleanAlasan;
+
+  ensureRiwayatExtendedHeaders_(sheetRiwayat);
+  var existingCatatan = String(sheetRiwayat.getRange(rRow, 11).getValue() || "").trim();
+  var nextCatatan = existingCatatan ? (existingCatatan + " | " + cancelNote) : cancelNote;
+
+  // JANGAN menimpa kolom H (nama kasir asli); simpan detail pembatalan di kolom K (CATATAN)
+  sheetRiwayat.getRange(rRow, 7).setValue("DIBATALKAN");
+  sheetRiwayat.getRange(rRow, 11).setValue(amanSel_(nextCatatan));
+
+  var sheetPembayaran = ss.getSheetByName("PEMBAYARAN");
+  if (sheetPembayaran) {
+    var dataPemb = sheetPembayaran.getDataRange().getValues();
+    for (var pIdx = 1; pIdx < dataPemb.length; pIdx++) {
+      if (String(dataPemb[pIdx][0]).trim() === String(noTransaksi).trim()) {
+        sheetPembayaran.getRange(pIdx + 1, 8).setValue("DIBATALKAN");
+        sheetPembayaran.getRange(pIdx + 1, 9).setValue(amanSel_(cancelNote));
+        break;
+      }
+    }
+  }
+  
+  var oldTunggakan = null;
+  var updatedTunggakan = null;
+  var dataPelanggan = sheetPelanggan.getDataRange().getValues();
+  for (var j = 1; j < dataPelanggan.length; j++) {
+    if (String(dataPelanggan[j][0]).trim().toUpperCase() === String(idPelanggan).trim().toUpperCase()) {
+      var currentTunggakan = Number(dataPelanggan[j][3]) || 0;
+      var newTunggakan = currentTunggakan + jumlahBayar;
+      var newStatus = newTunggakan <= 0 ? "LUNAS" : "BELUM LUNAS";
+      oldTunggakan = currentTunggakan;
+      updatedTunggakan = newTunggakan;
+      sheetPelanggan.getRange(j + 1, 4).setValue(newTunggakan);
+      sinkronkanStatusPelanggan(ss, idPelanggan, newStatus);
+      break;
+    }
+  }
+  
+  SpreadsheetApp.flush();
+  
+  return {
+    success: true,
+    message: "Transaksi " + noTransaksi + " (Rp " + jumlahBayar + ") berhasil dibatalkan dan tunggakan dikembalikan!",
+    _audit: {
+      entityType: "PAYMENT",
+      entityId: String(noTransaksi).trim(),
+      sebelum: {
+        metode: oldMethod,
+        kasir: oldKasir,
+        jumlahBayar: jumlahBayar,
+        tunggakanPelanggan: oldTunggakan
+      },
+      sesudah: {
+        metode: "DIBATALKAN",
+        kasir: oldKasir,
+        tunggakanPelanggan: updatedTunggakan
+      },
+      alasan: cleanAlasan,
+      meta: {
+        idPelanggan: String(idPelanggan),
+        cancelledBy: cancellerName,
+        isClosedPeriod: closedCheck.isClosedPeriod,
+        allowClosedPeriod: allowClosedPeriod === true,
+        txMonthKey: closedCheck.txMonthKey
+      }
+    }
+  };
+}
+
+function rekonsiliasiKas(targetKas, keterangan, petugas, requestedNoTransaksi, kategori, kasirUsername) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheetRiwayat = ss.getSheetByName("RIWAYAT PEMBAYARAN");
+  if (!sheetRiwayat) throw new Error("Sheet RIWAYAT PEMBAYARAN tidak ditemukan!");
+
+  var data = sheetRiwayat.getDataRange().getValues();
+  var noTransaksi = String(requestedNoTransaksi || "").trim();
+  if (noTransaksi && !/^REKONSILIASI-[A-Za-z0-9-]{8,80}$/.test(noTransaksi)) {
+    return { success: false, status: "error", message: "ID rekonsiliasi tidak valid." };
+  }
+  if (noTransaksi) {
+    for (var known = 1; known < data.length; known++) {
+      if (String(data[known][0]).trim() === noTransaksi) {
+        ensureReconciliationPaymentRow(
+          ss,
+          noTransaksi,
+          formatTanggalSheet(data[known][1]),
+          Number(data[known][4]) || 0,
+          String(data[known][10] || data[known][7] || "Rekonsiliasi kas"),
+          String(data[known][6] || "").toUpperCase() === "DIBATALKAN"
+        );
+        return { success: true, alreadyProcessed: true, noTransaksi: noTransaksi, message: "Rekonsiliasi sudah dicatat sebelumnya." };
+      }
+    }
+  }
+
+  targetKas = Number(targetKas);
+  if (!isFinite(targetKas) || targetKas < 0) {
+    return { success: false, status: "error", message: "Jumlah kas fisik tidak valid." };
+  }
+  var cleanKategori = String(kategori || "").trim();
+  if (cleanKategori.length < 2) {
+    return { success: false, status: "error", message: "Kategori rekonsiliasi wajib dipilih atau diisi minimal 2 karakter." };
+  }
+  var alasanCheck = validasiAlasanMin_(keterangan, 10, "Alasan rekonsiliasi kas");
+  if (!alasanCheck.ok) {
+    return { success: false, status: "error", message: alasanCheck.message };
+  }
+  var cleanAlasan = alasanCheck.value;
+
+  var sheetSetting = ss.getSheetByName("SETTING");
+  var activePeriod = sheetSetting ? formatPeriodeCode(sheetSetting.getRange("B3").getValue()) : "";
+  var activeMonthKey = periodToMonthKeySheet(activePeriod);
+
+  // Selalu gunakan waktu server (Asia/Jakarta) untuk rekonsiliasi kas (abaikan waktu klien)
+  var nowDate = new Date();
+  var rekTanggal = Utilities.formatDate(nowDate, "Asia/Jakarta", "yyyy-MM-dd HH:mm:ss");
+  var rekMonthKey = rekTanggal.slice(0, 7);
+  var sumMonthKey = activeMonthKey || rekMonthKey;
+
+  var totalKasTercatat = 0;
+  for (var i = 1; i < data.length; i++) {
+    var method = String(data[i][6] || "").trim().toUpperCase();
+    var txMonthKey = getTxMonthKeySheet(data[i][1], data[i][0]);
+    if (method !== "DIBATALKAN" && method !== "REVISI METER" && method !== "REVISI PEMBAYARAN" &&
+        (!sumMonthKey || txMonthKey === sumMonthKey)) {
+      totalKasTercatat += Number(data[i][4]) || 0;
+    }
+  }
+  
+  var selisih = targetKas - totalKasTercatat;
+  if (selisih === 0) {
+    return { success: true, alreadyProcessed: true, message: "Kas sudah seimbang sempurna pada Rp " + targetKas };
+  }
+  
+  var rekStamp = Utilities.formatDate(nowDate, "Asia/Jakarta", "yyyyMMdd-HHmmss");
+  noTransaksi = noTransaksi || "REKONSILIASI-" + rekStamp + "-" + Utilities.getUuid().slice(0, 8);
+  var cleanPetugas = String(petugas || "Admin").trim() || "Admin";
+  var catatanGabung = "[" + cleanKategori + "] " + cleanAlasan;
+
+  ensureRiwayatExtendedHeaders_(sheetRiwayat);
+  sheetRiwayat.appendRow([
+    amanSel_(noTransaksi),
+    rekTanggal,
+    "SYS",
+    "Sistem Rekonsiliasi Kas",
+    selisih,
+    0,
+    "PENYESUAIAN",
+    amanSel_(cleanPetugas),
+    rekTanggal,
+    "",
+    amanSel_(catatanGabung),
+    amanSel_(String(kasirUsername || ""))
+  ]);
+  var lastRekRow = sheetRiwayat.getLastRow();
+  sheetRiwayat.getRange(lastRekRow, 2).setNumberFormat("@").setValue(rekTanggal);
+  sheetRiwayat.getRange(lastRekRow, 9).setNumberFormat("@").setValue(rekTanggal);
+  sheetRiwayat.getRange(lastRekRow, 10).setNumberFormat("@").setValue("");
+  ensureReconciliationPaymentRow(ss, noTransaksi, rekTanggal, selisih, catatanGabung, false);
+  
+  SpreadsheetApp.flush();
+  
+  return {
+    success: true,
+    noTransaksi: noTransaksi,
+    jumlahBayar: selisih,
+    message: "Rekonsiliasi berhasil dicatat! Kas disesuaikan sebesar Rp " + selisih + " menuju Rp " + targetKas,
+    _audit: {
+      entityType: "RECONCILIATION",
+      entityId: noTransaksi,
+      sebelum: { totalKasTercatat: totalKasTercatat },
+      sesudah: { targetKas: targetKas, selisih: selisih, kategori: cleanKategori },
+      alasan: cleanAlasan,
+      meta: { kategori: cleanKategori, catatan: catatanGabung, serverTs: rekTanggal, period: sumMonthKey }
+    }
+  };
+}
+
+function ensureReconciliationPaymentRow(ss, noTransaksi, tanggal, jumlah, keterangan, isCancelled) {
+  var sheetPembayaran = ss.getSheetByName("PEMBAYARAN");
+  if (!sheetPembayaran) return;
+  var rows = sheetPembayaran.getDataRange().getValues();
+  for (var i = 1; i < rows.length; i++) {
+    if (String(rows[i][0]).trim() === String(noTransaksi).trim()) return;
+  }
+  sheetPembayaran.appendRow([
+    amanSel_(noTransaksi),
+    tanggal,
+    "SYS",
+    "Sistem Rekonsiliasi Kas",
+    0,
+    jumlah,
+    0,
+    isCancelled ? "DIBATALKAN" : "PENYESUAIAN",
+    amanSel_(isCancelled ? "Dibatalkan: " + keterangan : keterangan)
+  ]);
+  sheetPembayaran.getRange(sheetPembayaran.getLastRow(), 2).setNumberFormat("@").setValue(tanggal);
+}
+
+function konfirmasiTutupPeriode() {
+  var ui = SpreadsheetApp.getUi();
+  var res = ui.alert(
+    "⚠️ PERINGATAN TUTUP PERIODE BULANAN",
+    "Apakah Anda yakin ingin melakukan pergantian periode bulanan?\n\n" +
+    "- Meter Kini saat ini akan dijadikan Meter Awal bulan depan.\n" +
+    "- Sisa tagihan belum lunas akan diakumulasikan menjadi Tunggakan.\n" +
+    "- Sheet Input Meter akan direset untuk pencatatan periode baru.",
+    ui.ButtonSet.YES_NO
+  );
+  
+  if (res === ui.Button.YES) {
+    eksekusiTutupPeriode();
+    ui.alert("✅ Sukses Tutup Periode!", "Pergantian periode bulanan berhasil diselesaikan.", ui.ButtonSet.OK);
+  }
+}
+
+function arsipkanPeriode(ss, periodeText) {
+  // H3: bekukan INPUT METER & DATA PELANGGAN periode yang ditutup ke sheet arsip (nilai, bukan formula).
+  // Idempoten: jika sheet arsip sudah ada, tidak dibuat ulang.
+  var pairs = [
+    ["INPUT METER", "ARSIP METER " + periodeText],
+    ["DATA PELANGGAN", "ARSIP PELANGGAN " + periodeText]
+  ];
+  for (var p = 0; p < pairs.length; p++) {
+    var src = ss.getSheetByName(pairs[p][0]);
+    var arsipName = pairs[p][1].slice(0, 99);
+    if (!src || ss.getSheetByName(arsipName)) continue;
+    var copy = src.copyTo(ss);
+    copy.setName(arsipName);
+    var rng = copy.getDataRange();
+    rng.setValues(rng.getValues());   // formula -> nilai
+    copy.setTabColor("#64748b");
+  }
+}
+
+function eksekusiTutupPeriode(expectedPeriod, requestedPeriod, fromApi) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheetPelanggan = ss.getSheetByName("DATA PELANGGAN");
+  var sheetInput = ss.getSheetByName("INPUT METER");
+  var sheetSetting = ss.getSheetByName("SETTING");
+
+  if (!sheetPelanggan || !sheetInput || !sheetSetting) {
+    throw new Error("Sheet SETTING, DATA PELANGGAN, atau INPUT METER tidak ditemukan!");
+  }
+  var currentPeriod = formatPeriodeCode(sheetSetting.getRange("B3").getValue());
+  if (expectedPeriod && currentPeriod !== formatPeriodeCode(expectedPeriod)) {
+    if (requestedPeriod && currentPeriod === formatPeriodeCode(requestedPeriod)) return currentPeriod;
+    throw new Error("Periode aktif berubah. Muat ulang data sebelum menutup periode.");
+  }
+  var nextPeriodeText = requestedPeriod
+    ? formatPeriodeCode(requestedPeriod)
+    : majukanSatuBulanCode(currentPeriod);
+  if (nextPeriodeText !== majukanSatuBulanCode(currentPeriod)) {
+    throw new Error("Periode baru harus merupakan bulan berikutnya.");
+  }
+
+  // H3: arsip SEBELUM data apa pun diubah
+  arsipkanPeriode(ss, currentPeriod);
+
+  var dataInput = sheetInput.getDataRange().getValues();
+  var dataPelanggan = sheetPelanggan.getDataRange().getValues();
+
+  var meterKiniMap = {};
+  var sisaTagihanMap = {};
+  var customerBalanceMap = {};
+  for (var c = 1; c < dataPelanggan.length; c++) {
+    var customerId = String(dataPelanggan[c][0] || "").trim();
+    if (customerId) {
+      customerBalanceMap[customerId] = {
+        balance: Math.max(0, Number(dataPelanggan[c][3]) || 0),
+        status: String(dataPelanggan[c][4] || "").trim().toUpperCase()
+      };
+    }
+  }
+
+  for (var i = 1; i < dataInput.length; i++) {
+    var id = String(dataInput[i][0]).trim();
+    var mKini = dataInput[i][3] !== "" ? Number(dataInput[i][3]) : NaN;
+    if (id) {
+      if (!isNaN(mKini) && mKini >= 0) meterKiniMap[id] = mKini;
+      var cb = customerBalanceMap[id];
+      if (cb) {
+        sisaTagihanMap[id] = cb.balance > 0
+          ? cb.balance
+          : (cb.status === "BELUM LUNAS" ? Math.max(0, Number(dataInput[i][8]) || 0) : 0);
+      }
+    }
+  }
+
+  // M5: tulis DATA PELANGGAN sekali (batch), bukan per sel.
+  // Urutan sengaja: pelanggan dulu -> kosongkan Meter Kini -> periode terakhir,
+  // sehingga bila terhenti di tengah, percobaan ulang tetap aman (hasilnya sama).
+  var n = dataPelanggan.length - 1;
+  var debtById = {};
+  if (n > 0) {
+    var colMeterAwal = [];
+    var colTunggakanStatus = [];
+    for (var j = 1; j < dataPelanggan.length; j++) {
+      var cId = String(dataPelanggan[j][0]).trim();
+      var meterAwal = dataPelanggan[j][2];
+      var tunggakan = dataPelanggan[j][3];
+      if (cId) {
+        if (meterKiniMap[cId] !== undefined) meterAwal = meterKiniMap[cId];
+        if (sisaTagihanMap[cId] !== undefined) tunggakan = sisaTagihanMap[cId];
+        var debt = Math.max(0, Number(tunggakan) || 0);
+        debtById[cId] = debt;
+        colMeterAwal.push([meterAwal]);
+        colTunggakanStatus.push([tunggakan, debt > 0 ? "BELUM LUNAS" : "LUNAS"]);
+      } else {
+        colMeterAwal.push([meterAwal]);
+        colTunggakanStatus.push([tunggakan, dataPelanggan[j][4]]);
+      }
+    }
+    sheetPelanggan.getRange(2, 3, n, 1).setValues(colMeterAwal);
+    sheetPelanggan.getRange(2, 4, n, 2).setValues(colTunggakanStatus);
+  }
+
+  // Kosongkan Meter Kini + perbarui Status (kolom J) dalam satu batch
+  var m = dataInput.length - 1;
+  if (m > 0) {
+    sheetInput.getRange(2, 4, m, 1).clearContent();
+    sheetInput.getRange(2, 11, m, 1).clearContent();
+    var statusCol = [];
+    for (var k = 1; k < dataInput.length; k++) {
+      var sid = String(dataInput[k][0] || "").trim();
+      statusCol.push([sid ? ((debtById[sid] || 0) > 0 ? "BELUM LUNAS" : "BELUM INPUT") : dataInput[k][9]]);
+    }
+    sheetInput.getRange(2, 10, m, 1).setValues(statusCol);
+  }
+
+  // Pulihkan formula kolom F (=SETTING!$B$1) & kolom H untuk periode baru
+  try { pulihkanFormulaTarif_(sheetInput); } catch (errTarifFormula) {}
+  try { pulihkanFormulaTunggakanLalu(sheetInput); } catch (errFormula) {}
+
+  // Majukan SETTING!B3 TERAKHIR (penanda rollover selesai)
+  sheetSetting.getRange("B3").setNumberFormat("@").setValue(nextPeriodeText);
+
+  SpreadsheetApp.flush();
+  if (typeof clearAllDataCache_ === "function") {
+    try { clearAllDataCache_(); } catch (errCache) {}
+  }
+  if (typeof naikkanDataVersion_ === "function") {
+    try { naikkanDataVersion_(); } catch (errVer) {}
+  }
+  if (fromApi !== true && typeof tulisAudit_ === "function") {
+    tulisAudit_({
+      username: "sheet-owner",
+      role: "admin",
+      aksi: "rolloverPeriod",
+      entityType: "PERIOD",
+      entityId: currentPeriod + " -> " + nextPeriodeText,
+      sebelum: { periodeAktif: currentPeriod, jumlahPelanggan: n },
+      sesudah: { periodeAktif: nextPeriodeText },
+      alasan: "Tutup periode bulanan via menu sheet",
+      meta: { source: "sheet-menu" }
+    });
+  }
+  return nextPeriodeText;
+}
+
+function formatPeriodeCode(val) {
+  var bulanId = [
+    "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+    "Juli", "Agustus", "September", "Oktober", "November", "Desember"
+  ];
+  if (!val) return getDefaultPeriodeJakarta_();
+  if (Object.prototype.toString.call(val) === "[object Date]" && !isNaN(val.getTime())) {
+    var ym = Utilities.formatDate(val, "GMT+7", "yyyy-MM").split("-");
+    return (bulanId[parseInt(ym[1], 10) - 1] || ym[1]) + " " + ym[0];
+  }
+  var str = String(val).trim();
+  var stripped = str.replace(/\s*\([^)]*\)\s*$/, "").trim();
+  if (/^\d{4}-\d{2}-\d{2}T/.test(stripped) || /\b(GMT|UTC)\b/i.test(stripped) || /^[A-Za-z]{3}\s+[A-Za-z]{3}\s+\d{1,2}\s+\d{4}/.test(stripped)) {
+    var parsed = new Date(stripped);
+    if (!isNaN(parsed.getTime())) {
+      var ymIso = Utilities.formatDate(parsed, "GMT+7", "yyyy-MM").split("-");
+      return (bulanId[parseInt(ymIso[1], 10) - 1] || ymIso[1]) + " " + ymIso[0];
+    }
+  }
+  return str;
+}
+
+function majukanSatuBulanCode(periodeText) {
+  var bulanId = [
+    "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+    "Juli", "Agustus", "September", "Oktober", "November", "Desember"
+  ];
+  var parts = String(periodeText || "").trim().split(/\s+/);
+  if (parts.length >= 2) {
+    var mName = parts[0].toLowerCase();
+    var yearNum = parseInt(parts[parts.length - 1], 10);
+    var mIdx = -1;
+    for (var i = 0; i < bulanId.length; i++) {
+      if (bulanId[i].toLowerCase() === mName) {
+        mIdx = i;
+        break;
+      }
+    }
+    if (mIdx >= 0 && !isNaN(yearNum)) {
+      var nextIdx = (mIdx + 1) % 12;
+      var nextYear = mIdx === 11 ? yearNum + 1 : yearNum;
+      return bulanId[nextIdx] + " " + nextYear;
+    }
+  }
+  return periodeText;
+}
+
+function sinkronkanSemuaData() {
+  SpreadsheetApp.flush();
+  SpreadsheetApp.getUi().alert("✅ Data telah berhasil disinkronkan!");
+}
+
+function dialogInputMeter() {
+  var ui = SpreadsheetApp.getUi();
+  var resId = ui.prompt("📟 Input Meter Air", "Masukkan ID Pelanggan (contoh: A001):", ui.ButtonSet.OK_CANCEL);
+  if (resId.getSelectedButton() !== ui.Button.OK) return;
+  var id = resId.getResponseText().trim().toUpperCase();
+  
+  var resMeter = ui.prompt("📟 Input Meter Air", "Masukkan Angka Meter Kini untuk " + id + ":", ui.ButtonSet.OK_CANCEL);
+  if (resMeter.getSelectedButton() !== ui.Button.OK) return;
+  var mKini = Number(resMeter.getResponseText().trim());
+  
+  try {
+    var r = catatMeterPelanggan(id, mKini, "Admin Sheet", "", false);
+    if (r && r.code === "LONJAKAN") {
+      var confirmSpike = ui.alert("⚠️ Konfirmasi Lonjakan Pemakaian", r.message + "\n\nTetap simpan angka meter ini?", ui.ButtonSet.YES_NO);
+      if (confirmSpike !== ui.Button.YES) return;
+      r = catatMeterPelanggan(id, mKini, "Admin Sheet", "", true);
+    }
+    if (r && r.success === false) {
+      ui.alert("❌ Gagal", r.message || "Gagal menyimpan catatan meter.", ui.ButtonSet.OK);
+      return;
+    }
+    ui.alert("✅ Sukses!", r.pesan, ui.ButtonSet.OK);
+  } catch(e) {
+    ui.alert("❌ Gagal", e.message, ui.ButtonSet.OK);
+  }
+}
+
+function dialogRevisiMeter() {
+  var ui = SpreadsheetApp.getUi();
+  var resId = ui.prompt("✏️ Revisi Catatan Meter", "Masukkan ID Pelanggan yang ingin direvisi (contoh: A001):", ui.ButtonSet.OK_CANCEL);
+  if (resId.getSelectedButton() !== ui.Button.OK) return;
+  var id = resId.getResponseText().trim().toUpperCase();
+  
+  var resMeter = ui.prompt("✏️ Revisi Catatan Meter", "Masukkan Angka Meter Baru yang benar untuk " + id + ":", ui.ButtonSet.OK_CANCEL);
+  if (resMeter.getSelectedButton() !== ui.Button.OK) return;
+  var mBaru = Number(resMeter.getResponseText().trim());
+  
+  var resAlasan = ui.prompt("✏️ Alasan Revisi", "Masukkan alasan perubahan (minimal 5 karakter):", ui.ButtonSet.OK_CANCEL);
+  if (resAlasan.getSelectedButton() !== ui.Button.OK) return;
+  var alasan = resAlasan.getResponseText().trim();
+  
+  try {
+    var r = revisiMeterPelanggan(id, mBaru, alasan, "Admin Sheet", undefined, "", undefined, false);
+    if (r && r.code === "LONJAKAN") {
+      var confirmRevSpike = ui.alert("⚠️ Konfirmasi Lonjakan Pemakaian", r.message + "\n\nTetap simpan revisi meter ini?", ui.ButtonSet.YES_NO);
+      if (confirmRevSpike !== ui.Button.YES) return;
+      r = revisiMeterPelanggan(id, mBaru, alasan, "Admin Sheet", undefined, "", undefined, true);
+    }
+    if (r && r.success === false) {
+      ui.alert("❌ Gagal", r.message, ui.ButtonSet.OK);
+      return;
+    }
+    tulisAudit_({
+      username: "sheet-owner",
+      role: "admin",
+      aksi: "reviseMeter",
+      entityType: r._audit ? r._audit.entityType : "METER",
+      entityId: id,
+      sebelum: r._audit ? r._audit.sebelum : "",
+      sesudah: r._audit ? r._audit.sesudah : "",
+      alasan: alasan,
+      meta: { source: "sheet-menu" }
+    });
+    ui.alert("✅ Berhasil!", r.message, ui.ButtonSet.OK);
+  } catch(e) {
+    ui.alert("❌ Gagal", e.message, ui.ButtonSet.OK);
+  }
+}
+
+function dialogBatalCatatMeter() {
+  var ui = SpreadsheetApp.getUi();
+  var resId = ui.prompt("↩️ Batalkan Catatan Meter", "Masukkan ID Pelanggan yang catatannya ingin dibatalkan:", ui.ButtonSet.OK_CANCEL);
+  if (resId.getSelectedButton() !== ui.Button.OK) return;
+  var id = resId.getResponseText().trim().toUpperCase();
+
+  var resAlasan = ui.prompt("↩️ Alasan Pembatalan", "Masukkan alasan pembatalan catatan meter (minimal 5 karakter):", ui.ButtonSet.OK_CANCEL);
+  if (resAlasan.getSelectedButton() !== ui.Button.OK) return;
+  var alasan = resAlasan.getResponseText().trim();
+  
+  try {
+    var r = batalCatatMeter(id, alasan);
+    if (r && r.success === false) {
+      ui.alert("❌ Gagal", r.message, ui.ButtonSet.OK);
+      return;
+    }
+    tulisAudit_({
+      username: "sheet-owner",
+      role: "admin",
+      aksi: "resetMeter",
+      entityType: "METER",
+      entityId: id,
+      sebelum: r._audit ? r._audit.sebelum : "",
+      sesudah: r._audit ? r._audit.sesudah : "",
+      alasan: alasan,
+      meta: { source: "sheet-menu" }
+    });
+    ui.alert("✅ Berhasil!", r.message, ui.ButtonSet.OK);
+  } catch(e) {
+    ui.alert("❌ Gagal", e.message, ui.ButtonSet.OK);
+  }
+}
+
+function dialogPembayaran() {
+  var ui = SpreadsheetApp.getUi();
+  var resId = ui.prompt("💳 Pembayaran Kas Air", "Masukkan ID Pelanggan (contoh: A001):", ui.ButtonSet.OK_CANCEL);
+  if (resId.getSelectedButton() !== ui.Button.OK) return;
+  var id = resId.getResponseText().trim().toUpperCase();
+  
+  var resBayar = ui.prompt("💳 Pembayaran Kas Air", "Masukkan Jumlah Pembayaran (Rp):", ui.ButtonSet.OK_CANCEL);
+  if (resBayar.getSelectedButton() !== ui.Button.OK) return;
+  var bayar = Number(resBayar.getResponseText().trim().replace(/[^0-9]/g, ""));
+  
+  try {
+    var r = prosesPembayaran(id, bayar, "Tunai", "Admin Kasir", "Pembayaran via menu", "", "", false, "sheet-owner");
+    if (r && r.success === false) {
+      ui.alert("❌ Gagal", r.message, ui.ButtonSet.OK);
+      return;
+    }
+    ui.alert("✅ Pembayaran Berhasil!", "Pelanggan: " + r.nama + "\nJumlah: Rp " + r.jumlahBayar.toLocaleString() + "\nSisa Tunggakan: Rp " + r.sisaTunggakan.toLocaleString() + "\nStatus: " + r.statusPembayaran, ui.ButtonSet.OK);
+  } catch(e) {
+    ui.alert("❌ Gagal", e.message, ui.ButtonSet.OK);
+  }
+}
+
+function dialogRevisiPembayaran() {
+  var ui = SpreadsheetApp.getUi();
+  var resTx = ui.prompt("📝 Batalkan Transaksi Pembayaran", "Masukkan No Transaksi yang akan dibatalkan (contoh: TRX-20260101-000001):", ui.ButtonSet.OK_CANCEL);
+  if (resTx.getSelectedButton() !== ui.Button.OK) return;
+  var noTx = resTx.getResponseText().trim();
+  
+  var resAlasan = ui.prompt("📝 Alasan Pembatalan", "Masukkan alasan pembatalan (minimal 5 karakter; minimal 15 karakter untuk periode tertutup):", ui.ButtonSet.OK_CANCEL);
+  if (resAlasan.getSelectedButton() !== ui.Button.OK) return;
+  var alasan = resAlasan.getResponseText().trim();
+  
+  try {
+    var r = batalkanPembayaran(noTx, alasan, "Admin Sheet", false);
+    if (r && r.success === false) {
+      ui.alert("❌ Gagal", r.message, ui.ButtonSet.OK);
+      return;
+    }
+    tulisAudit_({
+      username: "sheet-owner",
+      role: "admin",
+      aksi: "cancelPayment",
+      entityType: "PAYMENT",
+      entityId: noTx,
+      sebelum: r._audit ? r._audit.sebelum : "",
+      sesudah: r._audit ? r._audit.sesudah : "",
+      alasan: alasan,
+      meta: { source: "sheet-menu" }
+    });
+    ui.alert("✅ Sukses!", r.message, ui.ButtonSet.OK);
+  } catch(e) {
+    ui.alert("❌ Gagal", e.message, ui.ButtonSet.OK);
+  }
+}
+
+function dialogRekonsiliasiKas() {
+  var ui = SpreadsheetApp.getUi();
+  var resKas = ui.prompt("⚖️ Rekonsiliasi Kas Aktual", "Masukkan total uang tunai fisik yang ada di kasir (contoh: 1754000):", ui.ButtonSet.OK_CANCEL);
+  if (resKas.getSelectedButton() !== ui.Button.OK) return;
+  var target = Number(resKas.getResponseText().trim().replace(/[^0-9]/g, ""));
+
+  var resKat = ui.prompt("⚖️ Kategori Rekonsiliasi", "Masukkan kategori (contoh: Selisih Kembalian / Biaya Operasional / Salah Hitung / Lainnya):", ui.ButtonSet.OK_CANCEL);
+  if (resKat.getSelectedButton() !== ui.Button.OK) return;
+  var kategori = resKat.getResponseText().trim();
+
+  var resAlasan = ui.prompt("⚖️ Alasan Rekonsiliasi", "Jelaskan alasan penyesuaian kas (minimal 10 karakter):", ui.ButtonSet.OK_CANCEL);
+  if (resAlasan.getSelectedButton() !== ui.Button.OK) return;
+  var alasan = resAlasan.getResponseText().trim();
+  
+  try {
+    var r = rekonsiliasiKas(target, alasan, "Admin Kasir", "", kategori, "sheet-owner");
+    if (r && r.success === false) {
+      ui.alert("❌ Gagal", r.message, ui.ButtonSet.OK);
+      return;
+    }
+    if (!r.alreadyProcessed) {
+      tulisAudit_({
+        username: "sheet-owner",
+        role: "admin",
+        aksi: "reconcileCash",
+        entityType: "RECONCILIATION",
+        entityId: r.noTransaksi || "",
+        sebelum: r._audit ? r._audit.sebelum : "",
+        sesudah: r._audit ? r._audit.sesudah : "",
+        alasan: alasan,
+        meta: { source: "sheet-menu", kategori: kategori }
+      });
+    }
+    ui.alert("✅ Rekonsiliasi Selesai", r.message, ui.ButtonSet.OK);
+  } catch(e) {
+    ui.alert("❌ Gagal", e.message, ui.ButtonSet.OK);
+  }
+}
+
+/**
+ * OPSIONAL (disarankan): panggil di akhir eksekusiTutupPeriode(), sebelum
+ * SpreadsheetApp.flush(), agar kolom H kembali menjadi formula setiap awal periode.
+ * Pemisah ';' mengikuti locale Indonesia, sama seperti Setup.gs.
+ */
+function pulihkanFormulaTunggakanLalu(sheetInput) {
+  var last = sheetInput.getLastRow();
+  if (last < 2) return;
+  var formulas = [];
+  for (var r = 2; r <= last; r++) {
+    formulas.push([
+      "=IFERROR(VLOOKUP(A" + r + ";'DATA PELANGGAN'!$A$2:$E;4;FALSE); 0)"
+    ]);
+  }
+  sheetInput.getRange(2, 8, formulas.length, 1).setFormulas(formulas);
+}
+
+/**
+ * Pulihkan formula kolom F (=SETTING!$B$1) pada INPUT METER saat memulai periode baru.
+ */
+function pulihkanFormulaTarif_(sheetInput) {
+  var last = sheetInput.getLastRow();
+  if (last < 2) return;
+  var formulas = [];
+  for (var r = 2; r <= last; r++) {
+    formulas.push(["=SETTING!$B$1"]);
+  }
+  sheetInput.getRange(2, 6, formulas.length, 1).setFormulas(formulas);
+}

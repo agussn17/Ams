@@ -1,0 +1,70 @@
+const PAGE_CACHE = 'air-pages-v1';
+const ASSET_CACHE = 'air-assets-v1';
+const CACHE_PREFIX = 'air-';
+
+self.addEventListener('install', () => {
+  self.skipWaiting();
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(
+        keys
+          .filter((key) => key.startsWith(CACHE_PREFIX) && key !== PAGE_CACHE && key !== ASSET_CACHE)
+          .map((key) => caches.delete(key))
+      )
+    ).then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('fetch', (event) => {
+  const request = event.request;
+  const url = new URL(request.url);
+
+  if (
+    url.hostname === 'script.google.com' ||
+    url.hostname === 'script.googleusercontent.com'
+  ) {
+    return;
+  }
+
+  if (request.method !== 'GET' || url.origin !== self.location.origin) {
+    return;
+  }
+
+  if (request.mode === 'navigate' || request.destination === 'document') {
+    event.respondWith((async () => {
+      const cache = await caches.open(PAGE_CACHE);
+      try {
+        const response = await fetch(request);
+        if (response.ok && response.headers.get('content-type')?.includes('text/html')) {
+          event.waitUntil(cache.put('/', response.clone()));
+        }
+        return response;
+      } catch (error) {
+        const cached = await cache.match(request) || await cache.match('/');
+        if (cached) return cached;
+        throw error;
+      }
+    })());
+    return;
+  }
+
+  const isHashedAsset =
+    url.pathname.startsWith('/assets/') &&
+    /-[A-Za-z0-9_-]{8,}\.[^/]+$/.test(url.pathname);
+  if (!isHashedAsset) return;
+
+  event.respondWith((async () => {
+    const cache = await caches.open(ASSET_CACHE);
+    const cached = await cache.match(request);
+    if (cached) return cached;
+
+    const response = await fetch(request);
+    if (response.ok) {
+      event.waitUntil(cache.put(request, response.clone()));
+    }
+    return response;
+  })());
+});

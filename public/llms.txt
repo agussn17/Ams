@@ -1,0 +1,7 @@
+# AIR Management System
+
+> A web application for water utility administration. Operational features require signing in.
+
+## Website
+
+- [AIR Management System](/): Application entry point.

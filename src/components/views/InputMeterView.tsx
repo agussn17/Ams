@@ -1,0 +1,1117 @@
+import React, { useState, useRef, useEffect } from 'react';
+import {
+  Gauge,
+  Search,
+  CheckCircle2,
+  AlertCircle,
+  CreditCard,
+  Send,
+  Save,
+  ArrowRight,
+  Camera,
+  Image as ImageIcon,
+  X,
+  Check,
+  ChevronRight,
+  Edit3,
+  History,
+  ShieldAlert,
+  AlertTriangle,
+  Loader2
+} from 'lucide-react';
+import { Customer, MeterRecord, PaymentTransaction, SystemSettings, UserRole } from '../../types';
+import { formatPeriode, formatRupiah, formatNumber, generateWhatsAppMessage, isSafeImageSrc, isSafeMeterPhotoRef, isDrivePhotoRef, safeOpenWhatsApp } from '../../utils/formatters';
+import { fetchPrivateMeterPhoto, estimateBase64Bytes, MAX_METER_PHOTO_BYTES } from '../../utils/photoLoader';
+import { MeterRevisionModal } from '../modals/MeterRevisionModal';
+import { RevisionLogModal } from '../modals/RevisionLogModal';
+
+interface InputMeterViewProps {
+  customers: Customer[];
+  meterRecords: MeterRecord[];
+  settings: SystemSettings;
+  onSaveMeter: (id: string, meterKini: number, fotoMeter?: string) => void;
+  onReviseMeter: (
+    id: string,
+    newMeterKini: number,
+    newMeterLalu: number,
+    reason: string,
+    fotoMeter?: string,
+    petugas?: string
+  ) => void;
+  onResetMeter: (id: string, reason: string) => void;
+  onSelectCustomerForPayment: (customerId: string) => void;
+  initialSelectedCustomerId?: string;
+  transactions?: PaymentTransaction[];
+  onRequestConfirm?: (title: string, message: string, onConfirm: () => void, confirmText?: string, isDanger?: boolean) => void;
+  onShowToast?: (message: string, type?: 'success' | 'error' | 'warning' | 'info', title?: string) => void;
+  userRole?: UserRole;
+  currentUserName?: string;
+  webAppUrl?: string;
+  authToken?: string;
+}
+
+export const InputMeterView: React.FC<InputMeterViewProps> = ({
+  customers,
+  meterRecords,
+  settings,
+  onSaveMeter,
+  onReviseMeter,
+  onResetMeter,
+  onSelectCustomerForPayment,
+  initialSelectedCustomerId,
+  transactions = [],
+  onRequestConfirm,
+  onShowToast,
+  userRole = 'admin',
+  currentUserName = 'Admin Air',
+  webAppUrl,
+  authToken
+}) => {
+  const isAdmin = userRole === 'admin';
+  const [searchTerm, setSearchTerm] = useState('');
+  const [filterMode, setFilterMode] = useState<'all' | 'unrecorded' | 'recorded' | 'revised'>('all');
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string>(
+    initialSelectedCustomerId || (customers.length > 0 ? customers[0].id : '')
+  );
+
+  const [revisionRecord, setRevisionRecord] = useState<MeterRecord | null>(null);
+  const [isRevisionModalOpen, setIsRevisionModalOpen] = useState(false);
+  const [isLogModalOpen, setIsLogModalOpen] = useState(false);
+
+  const activeCustomer = customers.find(c => c.id === selectedCustomerId);
+  const activeMeterRecord = meterRecords.find(m => m.id === selectedCustomerId);
+
+  const [inputMeterKini, setInputMeterKini] = useState<string>(
+    activeMeterRecord && activeMeterRecord.isRecorded ? String(activeMeterRecord.meterKini) : ''
+  );
+  const getMeterPhotoSrc = (rec?: MeterRecord) => isSafeMeterPhotoRef(rec?.fotoMeter) || isSafeMeterPhotoRef(rec?.fotoUrl);
+
+  const [fotoMeter, setFotoMeter] = useState<string | undefined>(
+    () => getMeterPhotoSrc(activeMeterRecord)
+  );
+  const [resolvedThumbSrc, setResolvedThumbSrc] = useState<string | undefined>(() => isSafeImageSrc(getMeterPhotoSrc(activeMeterRecord)));
+  const [isLoadingThumb, setIsLoadingThumb] = useState(false);
+  const [thumbLoadError, setThumbLoadError] = useState('');
+  const [photoRemoved, setPhotoRemoved] = useState(false);
+  const [photoErrorMsg, setPhotoErrorMsg] = useState('');
+  const [activePhotoModal, setActivePhotoModal] = useState<string | null>(null);
+  const [resolvedModalSrc, setResolvedModalSrc] = useState<string | undefined>(undefined);
+  const [isLoadingModalPhoto, setIsLoadingModalPhoto] = useState(false);
+  const [modalPhotoError, setModalPhotoError] = useState('');
+
+  const [saveSuccessMsg, setSaveSuccessMsg] = useState('');
+  const [saveErrorMsg, setSaveErrorMsg] = useState('');
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const prevMeterStateRef = useRef<{ id: string; isRecorded: boolean }>({
+    id: selectedCustomerId,
+    isRecorded: Boolean(activeMeterRecord?.isRecorded)
+  });
+
+  useEffect(() => {
+    if (initialSelectedCustomerId) {
+      handleSelectCustomer(initialSelectedCustomerId);
+    }
+  }, [initialSelectedCustomerId]);
+
+  useEffect(() => {
+    const currentRecorded = Boolean(activeMeterRecord?.isRecorded);
+    if (
+      prevMeterStateRef.current.id === selectedCustomerId &&
+      prevMeterStateRef.current.isRecorded &&
+      !currentRecorded
+    ) {
+      setInputMeterKini('');
+      setFotoMeter(undefined);
+      setPhotoRemoved(false);
+      setPhotoErrorMsg('');
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+    }
+    prevMeterStateRef.current = { id: selectedCustomerId, isRecorded: currentRecorded };
+  }, [selectedCustomerId, activeMeterRecord?.isRecorded]);
+
+  useEffect(() => {
+    if (photoRemoved || (fotoMeter && fotoMeter.startsWith('data:image/'))) return;
+    const latest = getMeterPhotoSrc(activeMeterRecord);
+    if (latest && latest !== fotoMeter) {
+      setFotoMeter(latest);
+    }
+  }, [selectedCustomerId, activeMeterRecord?.fotoMeter, activeMeterRecord?.fotoUrl, photoRemoved]);
+
+  useEffect(() => {
+    if (!fotoMeter) {
+      setResolvedThumbSrc(undefined);
+      setIsLoadingThumb(false);
+      setThumbLoadError('');
+      return;
+    }
+    if (!isDrivePhotoRef(fotoMeter)) {
+      setResolvedThumbSrc(isSafeImageSrc(fotoMeter));
+      setIsLoadingThumb(false);
+      setThumbLoadError('');
+      return;
+    }
+    const controller = new AbortController();
+    setIsLoadingThumb(true);
+    setThumbLoadError('');
+    setResolvedThumbSrc(undefined);
+    fetchPrivateMeterPhoto(fotoMeter, webAppUrl, authToken, controller.signal)
+      .then((dataUrl) => {
+        setResolvedThumbSrc(dataUrl);
+        setIsLoadingThumb(false);
+      })
+      .catch((err: any) => {
+        if (err?.name === 'AbortError') return;
+        setThumbLoadError(err?.message || 'Gagal memuat foto.');
+        setIsLoadingThumb(false);
+      });
+    return () => controller.abort();
+  }, [fotoMeter, webAppUrl, authToken]);
+
+  useEffect(() => {
+    if (!activePhotoModal) {
+      setResolvedModalSrc(undefined);
+      setIsLoadingModalPhoto(false);
+      setModalPhotoError('');
+      return;
+    }
+    if (!isDrivePhotoRef(activePhotoModal)) {
+      setResolvedModalSrc(isSafeImageSrc(activePhotoModal));
+      setIsLoadingModalPhoto(false);
+      setModalPhotoError('');
+      return;
+    }
+    const controller = new AbortController();
+    setIsLoadingModalPhoto(true);
+    setModalPhotoError('');
+    setResolvedModalSrc(undefined);
+    fetchPrivateMeterPhoto(activePhotoModal, webAppUrl, authToken, controller.signal)
+      .then((dataUrl) => {
+        setResolvedModalSrc(dataUrl);
+        setIsLoadingModalPhoto(false);
+      })
+      .catch((err: any) => {
+        if (err?.name === 'AbortError') return;
+        setModalPhotoError(err?.message || 'Gagal memuat foto meter dari server.');
+        setIsLoadingModalPhoto(false);
+      });
+    return () => controller.abort();
+  }, [activePhotoModal, webAppUrl, authToken]);
+
+  const handleSelectCustomer = (id: string) => {
+    setSelectedCustomerId(id);
+    const m = meterRecords.find(rec => rec.id === id);
+    setInputMeterKini(m && m.isRecorded ? String(m.meterKini) : '');
+    setFotoMeter(getMeterPhotoSrc(m));
+    setPhotoRemoved(false);
+    setPhotoErrorMsg('');
+    setSaveSuccessMsg('');
+    setSaveErrorMsg('');
+  };
+
+  const meterLalu = activeCustomer ? activeCustomer.meterAwal : 0;
+  const numMeterKini = inputMeterKini === '' ? meterLalu : (Number(inputMeterKini) || 0);
+  const pemakaian = Math.max(0, numMeterKini - meterLalu);
+  const isTarifFrozen = Boolean(activeMeterRecord?.isRecorded && Number(activeMeterRecord.tarif) > 0);
+  const tarif = isTarifFrozen ? Number(activeMeterRecord!.tarif) : settings.tarifDefault;
+  const biayaAir = pemakaian * tarif;
+  const tunggakanLalu = activeMeterRecord?.isRecorded
+    ? (Number(activeMeterRecord.tunggakanLalu) || 0)
+    : (activeCustomer ? activeCustomer.tunggakan : 0);
+  const totalTagihan = biayaAir + tunggakanLalu;
+
+  const batasLonjakan = Number(settings.batasLonjakan) > 0 ? Number(settings.batasLonjakan) : 40;
+  const isPemakaianSpike = pemakaian > batasLonjakan;
+  const isMeterSmaller = inputMeterKini !== '' && numMeterKini < meterLalu;
+
+  const handlePhotoCapture = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
+    if (!file) return;
+
+    const resetInput = () => {
+      inputEl.value = '';
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+    };
+
+    const reportPhotoError = (message: string) => {
+      setPhotoErrorMsg(message);
+      resetInput();
+      if (onShowToast) {
+        onShowToast(message, 'warning', 'Foto Tidak Valid');
+      }
+    };
+
+    const mime = typeof file.type === 'string' ? file.type.trim().toLowerCase() : '';
+    const isRasterImageMime = mime.startsWith('image/') && mime !== 'image/svg+xml';
+    const isRasterImageExt = /\.(jpe?g|png|webp|gif|bmp|heic|heif|avif)$/i.test(file.name || '');
+    if (!isRasterImageMime && !(mime === '' && isRasterImageExt)) {
+      reportPhotoError('File yang dipilih bukan gambar. Pilih foto berformat JPG, PNG, atau WebP.');
+      return;
+    }
+
+    setPhotoErrorMsg('');
+    const reader = new FileReader();
+    reader.onerror = () => {
+      reportPhotoError('Gagal membaca file gambar. Silakan coba pilih foto lain.');
+    };
+    reader.onload = (event) => {
+      const result = event.target?.result;
+      if (typeof result !== 'string') {
+        reportPhotoError('Data gambar tidak valid. Silakan coba pilih foto lain.');
+        return;
+      }
+      const img = new Image();
+      img.onerror = () => {
+        reportPhotoError('Gambar gagal dimuat atau rusak. Silakan pilih file foto yang lain.');
+      };
+      img.onload = () => {
+        try {
+          const maxDim = 480;
+          let width = img.naturalWidth || img.width;
+          let height = img.naturalHeight || img.height;
+          if (!width || !height) {
+            reportPhotoError('Dimensi gambar tidak valid. Silakan pilih foto lain.');
+            return;
+          }
+
+          if (width > height) {
+            if (width > maxDim) {
+              height = Math.round((height * maxDim) / width);
+              width = maxDim;
+            }
+          } else {
+            if (height > maxDim) {
+              width = Math.round((width * maxDim) / height);
+              height = maxDim;
+            }
+          }
+
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reportPhotoError('Gagal memproses gambar di browser. Silakan coba lagi.');
+            return;
+          }
+
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+          const compressed = canvas.toDataURL('image/jpeg', 0.52);
+          if (!compressed || !compressed.startsWith('data:image/jpeg')) {
+            reportPhotoError('Gagal mengompresi gambar. Silakan pilih foto lain.');
+            return;
+          }
+          if (estimateBase64Bytes(compressed) > MAX_METER_PHOTO_BYTES) {
+            reportPhotoError('Ukuran foto setelah kompresi melebihi batas maksimal 400 KB. Pilih foto lain.');
+            return;
+          }
+
+          setFotoMeter(compressed);
+          setPhotoRemoved(false);
+          setPhotoErrorMsg('');
+          resetInput();
+        } catch {
+          reportPhotoError('Terjadi kesalahan saat memproses gambar. Silakan pilih foto lain.');
+        }
+      };
+      img.src = result;
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleRemovePhoto = () => {
+    setFotoMeter(undefined);
+    setPhotoRemoved(true);
+    setPhotoErrorMsg('');
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
+
+  const handleSaveCurrentMeter = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedCustomerId) return;
+    if (numMeterKini < meterLalu) {
+      setSaveErrorMsg(`Meter Kini (${numMeterKini}) tidak boleh lebih kecil dari Meter Lalu (${meterLalu})!`);
+      return;
+    }
+
+    if (activeMeterRecord?.isRecorded) {
+      if (!isAdmin) {
+        setSaveErrorMsg('Catatan meter sudah tersimpan. Hubungi Admin jika diperlukan revisi.');
+        return;
+      }
+      onReviseMeter(
+        selectedCustomerId,
+        numMeterKini,
+        meterLalu,
+        'Koreksi cepat dari Form Catat',
+        photoRemoved ? '' : fotoMeter,
+        currentUserName
+      );
+      setPhotoRemoved(false);
+      setSaveErrorMsg('');
+      setSaveSuccessMsg(`Berhasil merevisi catatan meter untuk ${activeCustomer?.nama} (${selectedCustomerId}).`);
+    } else {
+      onSaveMeter(selectedCustomerId, numMeterKini, fotoMeter);
+      setSaveErrorMsg('');
+      setSaveSuccessMsg(`Berhasil mencatat meter untuk ${activeCustomer?.nama} (${selectedCustomerId}).`);
+    }
+    setTimeout(() => setSaveSuccessMsg(''), 4500);
+  };
+
+  const handleOpenRevision = (rec: MeterRecord) => {
+    setRevisionRecord(rec);
+    setIsRevisionModalOpen(true);
+  };
+
+  const unrecordedList = customers.filter(c => {
+    const m = meterRecords.find(rec => rec.id === c.id);
+    return !m?.isRecorded;
+  });
+
+  const handleJumpToNextUnrecorded = () => {
+    const next = unrecordedList.find(c => c.id !== selectedCustomerId);
+    if (next) {
+      handleSelectCustomer(next.id);
+    }
+  };
+
+  const displayPeriode = formatPeriode(settings.periodeAktif) || settings.periodeAktif;
+
+  const handleSendWA = (rec: MeterRecord) => {
+    const msg = generateWhatsAppMessage({
+      namaUsaha: settings.namaUsaha,
+      namaPelanggan: rec.nama,
+      idPelanggan: rec.id,
+      periode: displayPeriode,
+      meterLalu: rec.meterLalu,
+      meterKini: rec.meterKini,
+      pemakaian: rec.pemakaian,
+      tarif: Number(rec.tarif) > 0 ? Number(rec.tarif) : settings.tarifDefault,
+      biayaAir: rec.biayaAir,
+      tunggakanLalu: rec.tunggakanLalu,
+      totalTagihan: rec.totalTagihan,
+      namaBankRek: settings.namaBankRek,
+      catatan: settings.catatanStruk
+    });
+    safeOpenWhatsApp(msg);
+    if (onShowToast) {
+      onShowToast(`Pesan rincian meter untuk ${rec.nama} telah disalin & diarahkan ke WhatsApp.`, 'info');
+    }
+  };
+
+  const totalCount = customers.length;
+  const recordedCustomerIds = new Set(
+    meterRecords.filter(m => m.isRecorded).map(m => m.id)
+  );
+  const recordedCount = customers.filter(c => recordedCustomerIds.has(c.id)).length;
+  const unrecordedCount = totalCount - recordedCount;
+  const revisedCount = meterRecords.filter(m => m.isRevised).length;
+
+  const filteredRecords = meterRecords.filter(m => {
+    const matchesSearch =
+      m.id.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      m.nama.toLowerCase().includes(searchTerm.toLowerCase());
+    if (!matchesSearch) return false;
+
+    if (filterMode === 'recorded') return m.isRecorded === true;
+    if (filterMode === 'unrecorded') return !m.isRecorded;
+    if (filterMode === 'revised') return m.isRevised === true;
+    return true;
+  });
+
+  return (
+    <div className="space-y-6">
+      {/* Page Header */}
+      <div className="bg-slate-900 border border-slate-800 p-4 sm:p-5 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h2 className="text-lg sm:text-xl font-bold text-white flex items-center gap-2">
+            <Gauge className="w-5 h-5 text-cyan-400" />
+            <span>Pencatatan Meter Air</span>
+          </h2>
+          <p className="text-xs text-slate-400 mt-1">
+            Periode <span className="text-slate-200 font-medium">{displayPeriode}</span>
+            {revisedCount > 0 && (
+              <>
+                <span className="mx-2 text-slate-600">·</span>
+                <span className="text-amber-400 font-medium">{revisedCount} catatan direvisi</span>
+              </>
+            )}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setIsLogModalOpen(true)}
+              className="flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 px-3 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <History className="w-4 h-4 text-cyan-400" />
+              <span>Log Revisi</span>
+            </button>
+          )}
+
+          <div className="flex items-center gap-3 text-xs bg-slate-950 px-3.5 py-2 rounded-xl border border-slate-800">
+            <div>
+              <span className="text-slate-400 block text-[10px]">Sudah Dicatat</span>
+              <span className="text-emerald-400 font-bold font-mono tabular-nums text-sm">
+                {recordedCount}/{totalCount}
+              </span>
+            </div>
+            <div className="w-px h-6 bg-slate-800" />
+            <div>
+              <span className="text-slate-400 block text-[10px]">Belum Dicatat</span>
+              <span className="text-amber-400 font-bold font-mono tabular-nums text-sm">
+                {unrecordedCount}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Main 2-Column Layout: Form on Left, Meter Table on Right */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Kiri: Form Catat Meter */}
+        <div className="lg:col-span-5 bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
+          <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+            <h3 className="font-semibold text-base text-white flex items-center gap-2">
+              <Gauge className="w-4 h-4 text-cyan-400" />
+              <span>Form Catat Meter</span>
+            </h3>
+
+            {activeMeterRecord?.isRecorded ? (
+              <span className="text-xs font-semibold text-emerald-400 flex items-center gap-1">
+                <Check className="w-3.5 h-3.5" />
+                <span>Sudah Dicatat</span>
+              </span>
+            ) : (
+              <span className="text-xs font-semibold text-amber-400">
+                Belum Dicatat
+              </span>
+            )}
+          </div>
+
+          {activeMeterRecord?.isRecorded && isAdmin && (
+            <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl text-xs space-y-2">
+              <div className="flex items-center justify-between text-amber-300 font-semibold">
+                <span className="flex items-center gap-1.5">
+                  <Edit3 className="w-3.5 h-3.5" />
+                  <span>Mode Koreksi / Revisi</span>
+                </span>
+                {activeMeterRecord.isRevised && (
+                  <span className="text-[11px] font-mono">
+                    Rev #{activeMeterRecord.revisionCount || 1}
+                  </span>
+                )}
+              </div>
+              <p className="text-slate-300 text-[11px]">
+                Pelanggan ini sudah dicatat ({activeMeterRecord.meterKini} m³). Mengubah angka akan memperbarui tagihan.
+              </p>
+              <div className="flex items-center gap-3 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => handleOpenRevision(activeMeterRecord)}
+                  className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[11px] px-2.5 py-1.5 rounded-lg flex items-center gap-1 cursor-pointer"
+                >
+                  <History className="w-3 h-3" />
+                  <span>Dialog Revisi Lengkap</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onRequestConfirm) {
+                      onRequestConfirm(
+                        'Batalkan Catatan Meter',
+                        `Yakin ingin membatalkan status pencatatan untuk ${activeCustomer?.nama}? Angka meter akan kembali ke meter lalu.`,
+                        () => {
+                          onResetMeter(selectedCustomerId, 'Dibatalkan dari Form Cepat');
+                        },
+                        'Ya, Reset'
+                      );
+                    } else {
+                      onResetMeter(selectedCustomerId, 'Dibatalkan dari Form Cepat');
+                    }
+                  }}
+                  className="text-rose-400 hover:text-rose-300 text-[11px] underline font-medium cursor-pointer"
+                >
+                  Reset Status
+                </button>
+              </div>
+            </div>
+          )}
+
+          {activeMeterRecord?.isRecorded && !isAdmin && (
+            <div className="p-3 bg-slate-950 border border-slate-800 rounded-xl text-xs text-slate-300">
+              Catatan meter periode ini sudah tersimpan ({activeMeterRecord.meterKini} m³). Perubahan/revisi hanya dapat dilakukan oleh Admin.
+            </div>
+          )}
+
+          {saveSuccessMsg && (
+            <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+                <span>{saveSuccessMsg}</span>
+              </div>
+              {unrecordedList.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleJumpToNextUnrecorded}
+                  className="bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-[11px] px-2.5 py-1 rounded-lg shrink-0 flex items-center gap-1 cursor-pointer"
+                >
+                  <span>Lanjut</span>
+                  <ChevronRight className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          )}
+
+          {saveErrorMsg && (
+            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+              <span>{saveErrorMsg}</span>
+            </div>
+          )}
+
+          {isPemakaianSpike && (
+            <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-start gap-2">
+              <ShieldAlert className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
+              <span>
+                <strong>Pemakaian tinggi ({pemakaian} m³, batas wajar {batasLonjakan} m³).</strong> Periksa ulang digit angka meter; konfirmasi ulang akan diminta saat menyimpan.
+              </span>
+            </div>
+          )}
+
+          {isMeterSmaller && (
+            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
+              <span>Meter Kini tidak boleh lebih kecil dari Meter Lalu ({meterLalu}).</span>
+            </div>
+          )}
+
+          <form onSubmit={handleSaveCurrentMeter} className="space-y-4">
+            <div>
+              <div className="flex justify-between items-center mb-1.5">
+                <label className="text-xs font-medium text-slate-300">Pilih Pelanggan</label>
+                {unrecordedCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleJumpToNextUnrecorded}
+                    className="text-xs text-cyan-400 hover:text-cyan-300 font-medium flex items-center gap-1 cursor-pointer"
+                  >
+                    <span>Berikutnya Belum Dicatat</span>
+                    <ArrowRight className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+              <select
+                value={selectedCustomerId}
+                onChange={(e) => handleSelectCustomer(e.target.value)}
+                className="w-full bg-slate-950 border border-slate-700 focus:border-cyan-500 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none"
+              >
+                {customers.map((c) => {
+                  const m = meterRecords.find(rec => rec.id === c.id);
+                  const isDone = m?.isRecorded;
+                  const isRev = m?.isRevised;
+                  return (
+                    <option key={c.id} value={c.id}>
+                      {isDone ? (isRev ? '[Rev] ' : '[OK] ') : '[Baru] '}{c.id} - {c.nama} (Awal: {c.meterAwal} m³)
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="bg-slate-950 p-3 rounded-xl border border-slate-800">
+                <span className="text-[11px] text-slate-400 block mb-0.5">Meter Lalu</span>
+                <span className="font-mono tabular-nums text-lg font-bold text-slate-200">
+                  {formatNumber(meterLalu)}
+                </span>
+                <span className="text-xs text-slate-400 ml-1">m³</span>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-cyan-300 mb-1">
+                  Meter Kini *
+                </label>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  step="any"
+                  min={meterLalu}
+                  value={inputMeterKini}
+                  onChange={(e) => {
+                    const cleaned = e.target.value.replace(/^0+(?=\d)/, '');
+                    if (e.target.value !== cleaned) e.target.value = cleaned;
+                    setInputMeterKini(cleaned);
+                  }}
+                  placeholder="0"
+                  className="w-full bg-slate-950 border-2 border-cyan-500/50 focus:border-cyan-400 rounded-xl px-3 py-2 text-lg font-bold text-white font-mono tabular-nums outline-none text-right"
+                  required
+                />
+              </div>
+            </div>
+
+            {/* Foto Meteran */}
+            <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
+                  <Camera className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>Foto Meteran</span>
+                </span>
+                <span className="text-[11px] text-slate-500">Opsional</span>
+              </div>
+
+              {isSafeMeterPhotoRef(fotoMeter) ? (
+                <div className="w-full bg-slate-900 rounded-xl border border-slate-800 flex items-center justify-between p-2">
+                  <div
+                    className="flex items-center gap-2.5 cursor-pointer"
+                    onClick={() => {
+                      const safe = isSafeMeterPhotoRef(fotoMeter);
+                      if (safe) setActivePhotoModal(safe);
+                    }}
+                  >
+                    {isLoadingThumb ? (
+                      <div className="w-11 h-11 rounded-lg bg-slate-800 border border-slate-700 flex items-center justify-center">
+                        <Loader2 className="w-4 h-4 text-cyan-400 animate-spin" />
+                      </div>
+                    ) : resolvedThumbSrc ? (
+                      <img
+                        src={resolvedThumbSrc}
+                        alt="Foto Meter"
+                        className="w-11 h-11 rounded-lg object-cover border border-slate-700"
+                      />
+                    ) : (
+                      <div className="w-11 h-11 rounded-lg bg-slate-800 border border-slate-700 flex items-center justify-center">
+                        <ImageIcon className="w-4 h-4 text-slate-400" />
+                      </div>
+                    )}
+                    <div className="text-left">
+                      <span className="text-xs font-semibold text-cyan-300 block">Foto Terlampir</span>
+                      <span className="text-[11px] text-slate-400">
+                        {isLoadingThumb ? 'Memuat foto privat...' : thumbLoadError ? 'Klik untuk coba muat ulang' : 'Klik untuk perbesar'}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleRemovePhoto}
+                    className="p-1.5 rounded-lg bg-rose-500/15 text-rose-300 hover:bg-rose-500/25 transition-colors cursor-pointer"
+                    title="Hapus Foto"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              ) : (
+                <div>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handlePhotoCapture}
+                    className="hidden"
+                    id="camera-input-meter"
+                  />
+                  <label
+                    htmlFor="camera-input-meter"
+                    className="w-full py-2 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-dashed border-slate-700 hover:border-cyan-500/60 text-slate-300 hover:text-white text-xs font-medium flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                  >
+                    <Camera className="w-4 h-4 text-cyan-400" />
+                    <span>Ambil Foto / Pilih Gambar</span>
+                  </label>
+                </div>
+              )}
+
+              {photoErrorMsg && (
+                <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5 flex items-start gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-400 mt-0.5" />
+                  <span>{photoErrorMsg}</span>
+                </p>
+              )}
+            </div>
+
+            {/* Live Calculation Preview */}
+            <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800 space-y-2 text-xs">
+              <div className="flex justify-between text-slate-300">
+                <span>Pemakaian</span>
+                <span className="font-mono tabular-nums font-bold text-cyan-300 text-sm">
+                  {formatNumber(pemakaian)} m³
+                </span>
+              </div>
+              <div className="flex justify-between text-slate-400">
+                <span>Tarif Air{isTarifFrozen && tarif !== settings.tarifDefault ? ' (terkunci)' : ''}</span>
+                <span className="font-mono tabular-nums text-slate-200">{formatRupiah(tarif)} / m³</span>
+              </div>
+              <div className="flex justify-between text-slate-300">
+                <span>Biaya Pemakaian</span>
+                <span className="font-mono tabular-nums font-semibold text-white">{formatRupiah(biayaAir)}</span>
+              </div>
+              <div className="flex justify-between text-slate-300">
+                <span>Tunggakan Sebelumnya</span>
+                <span className="font-mono tabular-nums font-semibold text-rose-400">{formatRupiah(tunggakanLalu)}</span>
+              </div>
+              <div className="border-t border-slate-800 pt-2 flex justify-between items-center text-sm font-bold">
+                <span className="text-white">Total Tagihan</span>
+                <span className="font-mono tabular-nums text-cyan-400 text-base">{formatRupiah(totalTagihan)}</span>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={isMeterSmaller || (activeMeterRecord?.isRecorded === true && !isAdmin)}
+              className={`w-full py-3 px-4 rounded-xl flex items-center justify-center gap-2 font-semibold text-sm transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                activeMeterRecord?.isRecorded
+                  ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                  : 'bg-cyan-600 hover:bg-cyan-500 text-white'
+              }`}
+            >
+              {activeMeterRecord?.isRecorded ? (
+                <>
+                  <Edit3 className="w-4 h-4" />
+                  <span>{isAdmin ? 'Simpan Revisi Catatan' : 'Sudah Dicatat'}</span>
+                </>
+              ) : (
+                <>
+                  <Save className="w-4 h-4" />
+                  <span>Simpan Catatan Meter</span>
+                </>
+              )}
+            </button>
+          </form>
+
+          {activeMeterRecord && (
+            <div className="pt-3 border-t border-slate-800 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onSelectCustomerForPayment(selectedCustomerId)}
+                className="flex-1 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-400 py-2.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <CreditCard className="w-3.5 h-3.5" />
+                <span>Lanjut ke Pembayaran</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSendWA(activeMeterRecord)}
+                className="p-2.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-400 rounded-xl transition-colors cursor-pointer"
+                title="Kirim Tagihan WhatsApp"
+              >
+                <Send className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Kanan: Tabel Rincian Meter */}
+        <div className="lg:col-span-7 space-y-4">
+          <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
+            <div className="flex items-center gap-1 bg-slate-900 p-1 rounded-xl border border-slate-800 overflow-x-auto">
+              <button
+                type="button"
+                onClick={() => setFilterMode('all')}
+                className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                  filterMode === 'all'
+                    ? 'bg-cyan-600 text-white'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                }`}
+              >
+                Semua ({totalCount})
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setFilterMode('unrecorded')}
+                className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                  filterMode === 'unrecorded'
+                    ? 'bg-amber-500 text-slate-950 font-semibold'
+                    : 'bg-amber-50 text-amber-800 hover:bg-amber-100 dark:bg-amber-500/10 dark:text-amber-300 dark:hover:bg-amber-500/20'
+                }`}
+              >
+                Belum Dicatat ({unrecordedCount})
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setFilterMode('recorded')}
+                className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                  filterMode === 'recorded'
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:bg-emerald-500/10 dark:text-emerald-300 dark:hover:bg-emerald-500/20'
+                }`}
+              >
+                Sudah Dicatat ({recordedCount})
+              </button>
+
+              {revisedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setFilterMode('revised')}
+                  className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                    filterMode === 'revised'
+                      ? 'bg-amber-500 text-slate-950 font-semibold'
+                      : 'bg-amber-50 text-amber-800 hover:bg-amber-100 dark:bg-amber-500/10 dark:text-amber-300 dark:hover:bg-amber-500/20'
+                  }`}
+                >
+                  Revisi ({revisedCount})
+                </button>
+              )}
+            </div>
+
+            <div className="relative flex-1 sm:max-w-xs">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                placeholder="Cari ID atau Nama..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="w-full bg-slate-900 border border-slate-800 focus:border-cyan-500 rounded-xl pl-10 pr-4 py-2 text-xs text-white placeholder-slate-500 outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs text-slate-200">
+                <thead className="bg-slate-950 font-semibold text-slate-400 uppercase tracking-wider border-b border-slate-800">
+                  <tr>
+                    <th className="py-3 px-3">Status</th>
+                    <th className="py-3 px-2">ID</th>
+                    <th className="py-3 px-3">Nama</th>
+                    <th className="py-3 px-2 text-right">Lalu</th>
+                    <th className="py-3 px-2 text-right">Kini</th>
+                    <th className="py-3 px-2 text-right">Pakai</th>
+                    <th className="py-3 px-2 text-right">Biaya</th>
+                    <th className="py-3 px-2 text-right">Tunggakan</th>
+                    <th className="py-3 px-3 text-right">Total</th>
+                    <th className="py-3 px-2 text-center">Foto</th>
+                    <th className="py-3 px-2 text-center">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/80">
+                  {filteredRecords.length === 0 ? (
+                    <tr>
+                      <td colSpan={11} className="py-12 text-center text-slate-400 text-xs">
+                        Tidak ada data meter yang sesuai dengan filter.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredRecords.map((m) => {
+                      const isRecorded = m.isRecorded === true;
+                      const isRevised = m.isRevised === true;
+                      const photoSrc = getMeterPhotoSrc(m);
+                      return (
+                        <tr
+                          key={m.id}
+                          onClick={() => handleSelectCustomer(m.id)}
+                          className={`cursor-pointer hover:bg-slate-800/60 transition-colors ${
+                            m.id === selectedCustomerId ? 'bg-cyan-500/10' : ''
+                          }`}
+                        >
+                          <td className="py-2.5 px-3 whitespace-nowrap">
+                            <div className="flex flex-col gap-0.5">
+                              {isRecorded ? (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-400">
+                                  <Check className="w-3 h-3" />
+                                  <span>Dicatat</span>
+                                </span>
+                              ) : (
+                                <span className="text-[11px] font-semibold text-amber-400">
+                                  Belum
+                                </span>
+                              )}
+                              {isRevised && isAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleOpenRevision(m);
+                                  }}
+                                  className="text-[10px] font-medium text-amber-300 hover:underline text-left cursor-pointer"
+                                  title={`Direvisi ${m.revisionCount || 1}x: ${m.lastRevisionReason || ''}`}
+                                >
+                                  Direvisi
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-2 font-mono font-bold text-cyan-400 whitespace-nowrap">
+                            {m.id}
+                          </td>
+                          <td className="py-2.5 px-3 font-medium text-white whitespace-nowrap">
+                            {m.nama}
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-300">
+                            {formatNumber(m.meterLalu)}
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-mono tabular-nums font-semibold text-cyan-300">
+                            {isRecorded ? formatNumber(m.meterKini) : '-'}
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-mono tabular-nums text-emerald-400 font-semibold whitespace-nowrap">
+                            {isRecorded ? `${formatNumber(m.pemakaian)} m³` : '-'}
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-200 whitespace-nowrap">
+                            {formatRupiah(m.biayaAir)}
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-mono tabular-nums text-rose-400 whitespace-nowrap">
+                            {formatRupiah(m.tunggakanLalu)}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-white whitespace-nowrap">
+                            {formatRupiah(m.totalTagihan)}
+                          </td>
+                          <td className="py-2.5 px-2 text-center" onClick={(e) => e.stopPropagation()}>
+                            {photoSrc ? (
+                              <button
+                                type="button"
+                                onClick={() => setActivePhotoModal(photoSrc)}
+                                className="p-1.5 rounded-lg bg-slate-800 text-cyan-300 hover:bg-slate-700 transition-colors inline-flex items-center justify-center cursor-pointer"
+                                title="Lihat Foto Meteran"
+                              >
+                                <ImageIcon className="w-3.5 h-3.5" />
+                              </button>
+                            ) : (
+                              <span className="text-slate-600">-</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-2 text-center" onClick={(e) => e.stopPropagation()}>
+                            <div className="flex items-center justify-center gap-1">
+                              {isRecorded ? (
+                                isAdmin ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenRevision(m)}
+                                    className="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 transition-colors flex items-center gap-1 text-[11px] font-semibold cursor-pointer"
+                                    title="Revisi / Koreksi"
+                                  >
+                                    <Edit3 className="w-3 h-3" />
+                                    <span className="hidden xl:inline">Revisi</span>
+                                  </button>
+                                ) : (
+                                  <span className="px-2 py-1 text-[11px] font-semibold text-emerald-400">
+                                    Selesai
+                                  </span>
+                                )
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => handleSelectCustomer(m.id)}
+                                  className="px-2 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 transition-colors text-[11px] font-semibold cursor-pointer"
+                                >
+                                  Catat
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                onClick={() => handleSendWA(m)}
+                                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-400 transition-colors cursor-pointer"
+                                title="Kirim WA Tagihan"
+                              >
+                                <Send className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onSelectCustomerForPayment(m.id)}
+                                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-400 transition-colors cursor-pointer"
+                                title="Bayar"
+                              >
+                                <CreditCard className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Modal Revisi Meter */}
+      <MeterRevisionModal
+        isOpen={isRevisionModalOpen}
+        onClose={() => {
+          setIsRevisionModalOpen(false);
+          setRevisionRecord(null);
+        }}
+        record={revisionRecord}
+        customer={customers.find(c => c.id === revisionRecord?.id)}
+        settings={settings}
+        onSaveRevision={(id, newKini, newLalu, reason, foto, pet) => {
+          onReviseMeter(id, newKini, newLalu, reason, foto, pet);
+          if (selectedCustomerId === id) {
+            setFotoMeter(foto === '' ? undefined : isSafeMeterPhotoRef(foto));
+            setPhotoRemoved(false);
+            setInputMeterKini(String(newKini));
+          }
+          setSaveSuccessMsg(`Berhasil merevisi catatan meter pelanggan ${id}.`);
+          setTimeout(() => setSaveSuccessMsg(''), 4500);
+        }}
+        onResetRecord={(id, reason) => {
+          onResetMeter(id, reason);
+          setSaveSuccessMsg(`Pencatatan meter pelanggan ${id} telah dibatalkan.`);
+          setTimeout(() => setSaveSuccessMsg(''), 4500);
+        }}
+        webAppUrl={webAppUrl}
+        authToken={authToken}
+      />
+
+      {/* Modal Log Revisi Data */}
+      <RevisionLogModal
+        isOpen={isLogModalOpen}
+        onClose={() => setIsLogModalOpen(false)}
+        meterRecords={meterRecords}
+        transactions={transactions}
+      />
+
+      {/* Lightbox Modal untuk Preview Foto Meteran */}
+      {activePhotoModal && (
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-lg w-full p-4 relative shadow-2xl">
+            <button
+              type="button"
+              onClick={() => setActivePhotoModal(null)}
+              className="absolute top-3 right-3 p-1.5 rounded-full bg-slate-800 text-white hover:bg-slate-700 cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            <h4 className="text-sm font-bold text-white mb-3 flex items-center gap-2">
+              <Camera className="w-4 h-4 text-cyan-400" />
+              <span>Bukti Fisik Angka Meter</span>
+            </h4>
+            <div className="rounded-xl overflow-hidden bg-black flex items-center justify-center min-h-[200px] max-h-[70vh]">
+              {isLoadingModalPhoto ? (
+                <div className="flex flex-col items-center gap-2 text-slate-300 text-xs py-12">
+                  <Loader2 className="w-6 h-6 text-cyan-400 animate-spin" />
+                  <span>Memuat foto dari server...</span>
+                </div>
+              ) : modalPhotoError ? (
+                <div className="text-center px-6 py-10 space-y-1.5">
+                  <AlertTriangle className="w-6 h-6 text-amber-400 mx-auto" />
+                  <p className="text-xs text-amber-300">{modalPhotoError}</p>
+                </div>
+              ) : resolvedModalSrc ? (
+                <img
+                  src={resolvedModalSrc}
+                  alt="Bukti Meteran"
+                  className="w-full h-auto object-contain max-h-[70vh]"
+                />
+              ) : (
+                <p className="text-xs text-slate-400 py-10">Foto tidak tersedia.</p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

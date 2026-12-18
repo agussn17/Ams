@@ -1,0 +1,17 @@
+{
+  "name": "AIR Management System",
+  "short_name": "AIR System",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#0ea5e9",
+  "background_color": "#0f172a",
+  "icons": [
+    {
+      "src": "/air-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

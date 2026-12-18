@@ -380,17 +380,65 @@ export function isSafeImageSrc(src?: string | null): string | undefined {
   return undefined;
 }
 
+const DRIVE_ID_RE = /^[A-Za-z0-9_-]{10,120}$/;
 const DRIVE_PHOTO_REF_RE = /^drive:([A-Za-z0-9_-]{10,120})$/;
 
-export function isDrivePhotoRef(src?: string | null): boolean {
+export function isLegacyDrivePhotoRef(src?: string | null): boolean {
   if (!src || typeof src !== 'string') return false;
   return DRIVE_PHOTO_REF_RE.test(src.trim());
 }
 
 export function extractDriveFileId(src?: string | null): string | undefined {
   if (!src || typeof src !== 'string') return undefined;
-  const match = src.trim().match(DRIVE_PHOTO_REF_RE);
-  return match ? match[1] : undefined;
+  const trimmed = src.trim();
+  if (!trimmed) return undefined;
+
+  const legacyMatch = trimmed.match(DRIVE_PHOTO_REF_RE);
+  if (legacyMatch) return legacyMatch[1];
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return undefined;
+    const host = parsed.hostname.toLowerCase();
+
+    if (host === 'drive.google.com' || host === 'docs.google.com') {
+      const pathMatch = parsed.pathname.match(/\/file\/d\/([A-Za-z0-9_-]{10,120})(?:\/|$)/i);
+      if (pathMatch && DRIVE_ID_RE.test(pathMatch[1])) return pathMatch[1];
+
+      const idParam = parsed.searchParams.get('id')?.trim();
+      if (idParam && DRIVE_ID_RE.test(idParam)) return idParam;
+    } else if (host === 'lh3.googleusercontent.com') {
+      const lhMatch = parsed.pathname.match(/^\/d\/([A-Za-z0-9_-]{10,120})(?:[=/]|$)/i);
+      if (lhMatch && DRIVE_ID_RE.test(lhMatch[1])) return lhMatch[1];
+    }
+  } catch {
+    return undefined;
+  }
+
+  return undefined;
+}
+
+export function isDrivePhotoRef(src?: string | null): boolean {
+  return Boolean(extractDriveFileId(src));
+}
+
+export function getDriveThumbnailUrl(src?: string | null, size = 1000): string | undefined {
+  const fileId = extractDriveFileId(src);
+  if (!fileId) return undefined;
+  const safeSize = Number.isFinite(size) && size > 0 ? Math.round(size) : 1000;
+  return `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w${safeSize}`;
+}
+
+export function getDriveLh3Url(src?: string | null): string | undefined {
+  const fileId = extractDriveFileId(src);
+  if (!fileId) return undefined;
+  return `https://lh3.googleusercontent.com/d/${encodeURIComponent(fileId)}`;
+}
+
+export function getDriveViewUrl(src?: string | null): string | undefined {
+  const fileId = extractDriveFileId(src);
+  if (!fileId) return undefined;
+  return `https://drive.google.com/file/d/${encodeURIComponent(fileId)}/view`;
 }
 
 export function isSafeMeterPhotoRef(src?: string | null): string | undefined {

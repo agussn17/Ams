@@ -510,17 +510,39 @@ function bekukanTarifBarisTercatat_(ss, fallbackTarif) {
   return frozenCount;
 }
 
+function extractDriveFileIdGas_(fileIdOrRef) {
+  var raw = String(fileIdOrRef || "").trim();
+  if (!raw) return "";
+  if (raw.indexOf("drive:") === 0) {
+    var legacyId = raw.slice(6).trim();
+    return /^[A-Za-z0-9_-]{10,120}$/.test(legacyId) ? legacyId : "";
+  }
+  if (/^[A-Za-z0-9_-]{10,120}$/.test(raw)) {
+    return raw;
+  }
+  if (!/^https?:\/\//i.test(raw)) {
+    return "";
+  }
+  var hostMatch = raw.match(/^https?:\/\/([^/?#]+)/i);
+  var host = hostMatch ? hostMatch[1].toLowerCase() : "";
+  if (host === "drive.google.com" || host === "docs.google.com") {
+    var pathMatch = raw.match(/\/file\/d\/([A-Za-z0-9_-]{10,120})(?:[/?#]|$)/i);
+    if (pathMatch) return pathMatch[1];
+    var idParamMatch = raw.match(/[?&]id=([A-Za-z0-9_-]{10,120})(?:[&#]|$)/i);
+    if (idParamMatch) return idParamMatch[1];
+  } else if (host === "lh3.googleusercontent.com") {
+    var lhMatch = raw.match(/\/d\/([A-Za-z0-9_-]{10,120})(?:[=/?#]|$)/i);
+    if (lhMatch) return lhMatch[1];
+  }
+  return "";
+}
+
 function ambilFotoMeterApi_(fileIdOrRef) {
   try {
-    var raw = String(fileIdOrRef || "").trim();
-    if (raw.indexOf("drive:") === 0) {
-      raw = raw.slice(6).trim();
-    }
-    if (!/^[A-Za-z0-9_-]{10,120}$/.test(raw)) {
+    var fileId = extractDriveFileIdGas_(fileIdOrRef);
+    if (!fileId) {
       return { success: false, status: "error", message: "Referensi foto tidak valid." };
     }
-    var fileId = raw;
-    var refTarget = "drive:" + fileId;
 
     var isAuthorizedFile = false;
     var ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -528,7 +550,7 @@ function ambilFotoMeterApi_(fileIdOrRef) {
     if (sheetInput && sheetInput.getLastRow() > 1 && sheetInput.getMaxColumns() >= 11) {
       var kVals = sheetInput.getRange(2, 11, sheetInput.getLastRow() - 1, 1).getValues();
       for (var i = 0; i < kVals.length; i++) {
-        if (String(kVals[i][0] || "").trim() === refTarget) {
+        if (extractDriveFileIdGas_(kVals[i][0]) === fileId) {
           isAuthorizedFile = true;
           break;
         }

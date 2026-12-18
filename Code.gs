@@ -494,8 +494,12 @@ function simpanFotoMeterKeDrive(idPelanggan, namaPelanggan, periodeText, fotoDat
 
     var blob = Utilities.newBlob(checked.bytes, checked.mimeType, fileName);
     var file = targetFolder.createFile(blob);
-    // File disimpan privat (tanpa berbagi publik); akses hanya via action getPhoto terautentikasi
-    return "drive:" + file.getId();
+    try {
+      file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+    } catch (errShare) {
+      console.error("Peringatan setSharing foto meter (" + idPelanggan + "): " + errShare.toString());
+    }
+    return "https://drive.google.com/file/d/" + file.getId() + "/view";
   } catch (errDrive) {
     console.error("Gagal upload foto meter ke Drive (" + idPelanggan + "): " + errDrive.toString());
     return "";

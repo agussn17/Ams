@@ -17,11 +17,13 @@ import {
   History,
   ShieldAlert,
   AlertTriangle,
-  Loader2
+  Loader2,
+  ExternalLink
 } from 'lucide-react';
 import { Customer, MeterRecord, PaymentTransaction, SystemSettings, UserRole } from '../../types';
-import { formatPeriode, formatRupiah, formatNumber, generateWhatsAppMessage, isSafeImageSrc, isSafeMeterPhotoRef, isDrivePhotoRef, safeOpenWhatsApp } from '../../utils/formatters';
-import { fetchPrivateMeterPhoto, estimateBase64Bytes, compressMeterPhoto } from '../../utils/photoLoader';
+import { formatPeriode, formatRupiah, formatNumber, generateWhatsAppMessage, isSafeMeterPhotoRef, safeOpenWhatsApp } from '../../utils/formatters';
+import { estimateBase64Bytes, compressMeterPhoto } from '../../utils/photoLoader';
+import { useResolvedMeterPhoto } from '../../hooks/useResolvedMeterPhoto';
 import { MeterRevisionModal } from '../modals/MeterRevisionModal';
 import { RevisionLogModal } from '../modals/RevisionLogModal';
 
@@ -89,17 +91,13 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
   const [fotoMeter, setFotoMeter] = useState<string | undefined>(
     () => getMeterPhotoSrc(activeMeterRecord)
   );
-  const [resolvedThumbSrc, setResolvedThumbSrc] = useState<string | undefined>(() => isSafeImageSrc(getMeterPhotoSrc(activeMeterRecord)));
-  const [isLoadingThumb, setIsLoadingThumb] = useState(false);
-  const [thumbLoadError, setThumbLoadError] = useState('');
   const [photoRemoved, setPhotoRemoved] = useState(false);
   const [photoErrorMsg, setPhotoErrorMsg] = useState('');
   const [compressedPhotoKb, setCompressedPhotoKb] = useState<number | null>(null);
   const [isCompressingPhoto, setIsCompressingPhoto] = useState(false);
   const [activePhotoModal, setActivePhotoModal] = useState<string | null>(null);
-  const [resolvedModalSrc, setResolvedModalSrc] = useState<string | undefined>(undefined);
-  const [isLoadingModalPhoto, setIsLoadingModalPhoto] = useState(false);
-  const [modalPhotoError, setModalPhotoError] = useState('');
+  const thumbPhoto = useResolvedMeterPhoto(fotoMeter, webAppUrl, authToken, true);
+  const modalPhoto = useResolvedMeterPhoto(activePhotoModal, webAppUrl, authToken, Boolean(activePhotoModal));
 
   const [saveSuccessMsg, setSaveSuccessMsg] = useState('');
   const [saveErrorMsg, setSaveErrorMsg] = useState('');
@@ -141,66 +139,6 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
       setFotoMeter(latest);
     }
   }, [selectedCustomerId, activeMeterRecord?.fotoMeter, activeMeterRecord?.fotoUrl, photoRemoved]);
-
-  useEffect(() => {
-    if (!fotoMeter) {
-      setResolvedThumbSrc(undefined);
-      setIsLoadingThumb(false);
-      setThumbLoadError('');
-      return;
-    }
-    if (!isDrivePhotoRef(fotoMeter)) {
-      setResolvedThumbSrc(isSafeImageSrc(fotoMeter));
-      setIsLoadingThumb(false);
-      setThumbLoadError('');
-      return;
-    }
-    const controller = new AbortController();
-    setIsLoadingThumb(true);
-    setThumbLoadError('');
-    setResolvedThumbSrc(undefined);
-    fetchPrivateMeterPhoto(fotoMeter, webAppUrl, authToken, controller.signal)
-      .then((dataUrl) => {
-        setResolvedThumbSrc(dataUrl);
-        setIsLoadingThumb(false);
-      })
-      .catch((err: any) => {
-        if (err?.name === 'AbortError') return;
-        setThumbLoadError(err?.message || 'Gagal memuat foto.');
-        setIsLoadingThumb(false);
-      });
-    return () => controller.abort();
-  }, [fotoMeter, webAppUrl, authToken]);
-
-  useEffect(() => {
-    if (!activePhotoModal) {
-      setResolvedModalSrc(undefined);
-      setIsLoadingModalPhoto(false);
-      setModalPhotoError('');
-      return;
-    }
-    if (!isDrivePhotoRef(activePhotoModal)) {
-      setResolvedModalSrc(isSafeImageSrc(activePhotoModal));
-      setIsLoadingModalPhoto(false);
-      setModalPhotoError('');
-      return;
-    }
-    const controller = new AbortController();
-    setIsLoadingModalPhoto(true);
-    setModalPhotoError('');
-    setResolvedModalSrc(undefined);
-    fetchPrivateMeterPhoto(activePhotoModal, webAppUrl, authToken, controller.signal)
-      .then((dataUrl) => {
-        setResolvedModalSrc(dataUrl);
-        setIsLoadingModalPhoto(false);
-      })
-      .catch((err: any) => {
-        if (err?.name === 'AbortError') return;
-        setModalPhotoError(err?.message || 'Gagal memuat foto meter dari server.');
-        setIsLoadingModalPhoto(false);
-      });
-    return () => controller.abort();
-  }, [activePhotoModal, webAppUrl, authToken]);
 
   const handleSelectCustomer = (id: string) => {
     setSelectedCustomerId(id);
@@ -613,26 +551,28 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
               </div>
 
               {isSafeMeterPhotoRef(fotoMeter) ? (
-                <div className="w-full bg-slate-900 rounded-xl border border-slate-800 flex items-center justify-between p-2">
+                <div className="w-full bg-slate-900 rounded-xl border border-slate-800 flex items-center justify-between gap-2 p-2">
                   <div
-                    className="flex items-center gap-2.5 cursor-pointer"
+                    className="flex items-center gap-2.5 cursor-pointer min-w-0 flex-1"
                     onClick={() => {
                       const safe = isSafeMeterPhotoRef(fotoMeter);
                       if (safe) setActivePhotoModal(safe);
                     }}
                   >
-                    {isLoadingThumb ? (
-                      <div className="w-11 h-11 rounded-lg bg-slate-800 border border-slate-700 flex items-center justify-center">
+                    {thumbPhoto.isLoading ? (
+                      <div className="w-11 h-11 rounded-lg bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0">
                         <Loader2 className="w-4 h-4 text-cyan-400 animate-spin" />
                       </div>
-                    ) : resolvedThumbSrc ? (
+                    ) : thumbPhoto.src ? (
                       <img
-                        src={resolvedThumbSrc}
+                        src={thumbPhoto.src}
                         alt="Foto Meter"
-                        className="w-11 h-11 rounded-lg object-cover border border-slate-700"
+                        referrerPolicy="no-referrer"
+                        onError={thumbPhoto.handleImageError}
+                        className="w-11 h-11 rounded-lg object-cover border border-slate-700 shrink-0"
                       />
                     ) : (
-                      <div className="w-11 h-11 rounded-lg bg-slate-800 border border-slate-700 flex items-center justify-center">
+                      <div className="w-11 h-11 rounded-lg bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0">
                         <ImageIcon className="w-4 h-4 text-slate-400" />
                       </div>
                     )}
@@ -646,18 +586,32 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
                         )}
                       </div>
                       <span className="text-[11px] text-slate-400 block">
-                        {isLoadingThumb ? 'Memuat foto privat...' : thumbLoadError ? 'Klik untuk coba muat ulang' : 'Klik untuk perbesar'}
+                        {thumbPhoto.isLoading ? 'Memuat foto...' : thumbPhoto.error ? 'Klik untuk coba muat ulang' : 'Klik untuk perbesar'}
                       </span>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleRemovePhoto}
-                    className="p-1.5 rounded-lg bg-rose-500/15 text-rose-300 hover:bg-rose-500/25 transition-colors cursor-pointer shrink-0"
-                    title="Hapus Foto"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {thumbPhoto.driveViewUrl && (
+                      <a
+                        href={thumbPhoto.driveViewUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) => e.stopPropagation()}
+                        className="p-1.5 rounded-lg bg-slate-800 text-cyan-300 hover:bg-slate-700 transition-colors"
+                        title="Buka di Google Drive"
+                      >
+                        <ExternalLink className="w-4 h-4" />
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleRemovePhoto}
+                      className="p-1.5 rounded-lg bg-rose-500/15 text-rose-300 hover:bg-rose-500/25 transition-colors cursor-pointer"
+                      title="Hapus Foto"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <div className="space-y-2">
@@ -1070,26 +1024,41 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
               <span>Bukti Fisik Angka Meter</span>
             </h4>
             <div className="rounded-xl overflow-hidden bg-black flex items-center justify-center min-h-[200px] max-h-[70vh]">
-              {isLoadingModalPhoto ? (
+              {modalPhoto.isLoading ? (
                 <div className="flex flex-col items-center gap-2 text-slate-300 text-xs py-12">
                   <Loader2 className="w-6 h-6 text-cyan-400 animate-spin" />
-                  <span>Memuat foto dari server...</span>
+                  <span>Memuat foto...</span>
                 </div>
-              ) : modalPhotoError ? (
-                <div className="text-center px-6 py-10 space-y-1.5">
+              ) : modalPhoto.error ? (
+                <div className="text-center px-6 py-10 space-y-2">
                   <AlertTriangle className="w-6 h-6 text-amber-400 mx-auto" />
-                  <p className="text-xs text-amber-300">{modalPhotoError}</p>
+                  <p className="text-xs text-amber-300">{modalPhoto.error}</p>
                 </div>
-              ) : resolvedModalSrc ? (
+              ) : modalPhoto.src ? (
                 <img
-                  src={resolvedModalSrc}
+                  src={modalPhoto.src}
                   alt="Bukti Meteran"
+                  referrerPolicy="no-referrer"
+                  onError={modalPhoto.handleImageError}
                   className="w-full h-auto object-contain max-h-[70vh]"
                 />
               ) : (
                 <p className="text-xs text-slate-400 py-10">Foto tidak tersedia.</p>
               )}
             </div>
+            {modalPhoto.driveViewUrl && (
+              <div className="mt-3 flex justify-end">
+                <a
+                  href={modalPhoto.driveViewUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-cyan-300 text-xs font-semibold transition-colors"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Buka di Google Drive</span>
+                </a>
+              </div>
+            )}
           </div>
         </div>
       )}

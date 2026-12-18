@@ -9,11 +9,13 @@ import {
   ShieldAlert,
   Edit3,
   Loader2,
-  Image as ImageIcon
+  Image as ImageIcon,
+  ExternalLink
 } from 'lucide-react';
 import { Customer, MeterRecord, SystemSettings } from '../../types';
-import { formatRupiah, formatNumber, isSafeImageSrc, isSafeMeterPhotoRef, isDrivePhotoRef } from '../../utils/formatters';
-import { fetchPrivateMeterPhoto, estimateBase64Bytes, MAX_METER_PHOTO_BYTES } from '../../utils/photoLoader';
+import { formatRupiah, formatNumber, isSafeMeterPhotoRef } from '../../utils/formatters';
+import { estimateBase64Bytes, MAX_METER_PHOTO_BYTES } from '../../utils/photoLoader';
+import { useResolvedMeterPhoto } from '../../hooks/useResolvedMeterPhoto';
 
 interface MeterRevisionModalProps {
   isOpen: boolean;
@@ -59,10 +61,7 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
   const [fotoMeter, setFotoMeter] = useState<string | undefined>(
     () => isSafeMeterPhotoRef(record?.fotoMeter) || isSafeMeterPhotoRef(record?.fotoUrl)
   );
-  const [resolvedThumbSrc, setResolvedThumbSrc] = useState<string | undefined>(
-    () => isSafeImageSrc(record?.fotoMeter) || isSafeImageSrc(record?.fotoUrl)
-  );
-  const [isLoadingThumb, setIsLoadingThumb] = useState(false);
+  const thumbPhoto = useResolvedMeterPhoto(fotoMeter, webAppUrl, authToken, isOpen);
   const [photoRemoved, setPhotoRemoved] = useState(false);
   const [photoErrorMsg, setPhotoErrorMsg] = useState<string | null>(null);
   const [reason, setReason] = useState<string>('Salah ketik angka meter');
@@ -88,32 +87,6 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
       setErrorMsg(null);
     }
   }, [isOpen, record]);
-
-  useEffect(() => {
-    if (!isOpen || !fotoMeter) {
-      setResolvedThumbSrc(undefined);
-      setIsLoadingThumb(false);
-      return;
-    }
-    if (!isDrivePhotoRef(fotoMeter)) {
-      setResolvedThumbSrc(isSafeImageSrc(fotoMeter));
-      setIsLoadingThumb(false);
-      return;
-    }
-    const controller = new AbortController();
-    setIsLoadingThumb(true);
-    setResolvedThumbSrc(undefined);
-    fetchPrivateMeterPhoto(fotoMeter, webAppUrl, authToken, controller.signal)
-      .then((dataUrl) => {
-        setResolvedThumbSrc(dataUrl);
-        setIsLoadingThumb(false);
-      })
-      .catch((err: any) => {
-        if (err?.name === 'AbortError') return;
-        setIsLoadingThumb(false);
-      });
-    return () => controller.abort();
-  }, [isOpen, fotoMeter, webAppUrl, authToken]);
 
   if (!isOpen || !record) return null;
 
@@ -550,31 +523,46 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
 
             {isSafeMeterPhotoRef(fotoMeter) ? (
               <div className="flex items-center gap-3">
-                {isLoadingThumb ? (
-                  <div className="w-16 h-16 rounded-xl bg-slate-800 border border-slate-600 flex items-center justify-center">
+                {thumbPhoto.isLoading ? (
+                  <div className="w-16 h-16 rounded-xl bg-slate-800 border border-slate-600 flex items-center justify-center shrink-0">
                     <Loader2 className="w-5 h-5 text-cyan-400 animate-spin" />
                   </div>
-                ) : resolvedThumbSrc ? (
+                ) : thumbPhoto.src ? (
                   <img
-                    src={resolvedThumbSrc}
+                    src={thumbPhoto.src}
                     alt="Bukti Meter"
-                    className="w-16 h-16 rounded-xl object-cover border border-slate-600"
+                    referrerPolicy="no-referrer"
+                    onError={thumbPhoto.handleImageError}
+                    className="w-16 h-16 rounded-xl object-cover border border-slate-600 shrink-0"
                   />
                 ) : (
-                  <div className="w-16 h-16 rounded-xl bg-slate-800 border border-slate-600 flex items-center justify-center">
+                  <div className="w-16 h-16 rounded-xl bg-slate-800 border border-slate-600 flex items-center justify-center shrink-0">
                     <ImageIcon className="w-5 h-5 text-slate-400" />
                   </div>
                 )}
-                <div className="flex-1">
+                <div className="flex-1 space-y-1">
                   <span className="text-xs text-slate-300 block font-medium">
-                    {isLoadingThumb ? 'Memuat foto privat...' : 'Foto bukti terlampir'}
+                    {thumbPhoto.isLoading ? 'Memuat foto...' : 'Foto bukti terlampir'}
                   </span>
-                  <label
-                    htmlFor="camera-revision"
-                    className="text-[11px] text-cyan-400 hover:text-cyan-300 cursor-pointer underline"
-                  >
-                    Ganti dengan foto baru
-                  </label>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <label
+                      htmlFor="camera-revision"
+                      className="text-[11px] text-cyan-400 hover:text-cyan-300 cursor-pointer underline"
+                    >
+                      Ganti dengan foto baru
+                    </label>
+                    {thumbPhoto.driveViewUrl && (
+                      <a
+                        href={thumbPhoto.driveViewUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] text-emerald-400 hover:text-emerald-300 underline"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        <span>Buka di Google Drive</span>
+                      </a>
+                    )}
+                  </div>
                 </div>
               </div>
             ) : (

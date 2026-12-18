@@ -227,16 +227,20 @@ function setupSheetInputMeter(ss, forceReset) {
   var headers = [[
     "ID", "Nama Pelanggan", "Meter Lalu", "Meter Kini",
     "Pemakaian (m³)", "Tarif", "Biaya Air", "Tunggakan Lalu",
-    "Total Tagihan", "Status"
+    "Total Tagihan", "Status", "LINK FOTO"
   ]];
+
+  if (sheet.getMaxColumns() < 11) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), 11 - sheet.getMaxColumns());
+  }
 
   if (!hasData) {
     sheet.clear();
-    sheet.getRange("A1:J1").setValues(headers);
+    sheet.getRange("A1:K1").setValues(headers);
     // Data Input Meter Awal (kosong)
     var meterData = [];
     if (meterData.length > 0) {
-      sheet.getRange(2, 1, meterData.length, 10).setValues(meterData);
+      sheet.getRange(2, 1, meterData.length, meterData[0].length).setValues(meterData);
       var statusFormulas = [];
       for (var statusIdx = 0; statusIdx < meterData.length; statusIdx++) {
         var statusRow = statusIdx + 2;
@@ -247,13 +251,15 @@ function setupSheetInputMeter(ss, forceReset) {
       sheet.getRange(2, 10, statusFormulas.length, 1).setFormulas(statusFormulas);
     }
   } else {
-    var existingH = sheet.getRange("A1:J1").getValues()[0];
+    var existingH = sheet.getRange("A1:K1").getValues()[0];
     if (existingH.every(function(v) { return String(v || "").trim() === ""; })) {
-      sheet.getRange("A1:J1").setValues(headers);
+      sheet.getRange("A1:K1").setValues(headers);
+    } else if (String(existingH[10] || "").trim() === "") {
+      sheet.getRange(1, 11).setValue("LINK FOTO");
     }
   }
 
-  sheet.getRange("A1:J1")
+  sheet.getRange("A1:K1")
     .setFontWeight("bold")
     .setBackground("#0369a1")
     .setFontColor("#ffffff")
@@ -275,6 +281,7 @@ function setupSheetInputMeter(ss, forceReset) {
   sheet.setColumnWidth(8, 140);
   sheet.setColumnWidth(9, 150);
   sheet.setColumnWidth(10, 140);
+  sheet.setColumnWidth(11, 220);
 }
 
 // -------------------------------------------------------------

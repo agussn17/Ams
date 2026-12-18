@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 
 interface ConfirmModalProps {
@@ -22,10 +22,17 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   onConfirm,
   onCancel
 }) => {
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const dialogRef = useRef<HTMLDivElement>(null);
   const cancelButtonRef = useRef<HTMLButtonElement>(null);
   const onCancelRef = useRef(onCancel);
   onCancelRef.current = onCancel;
+
+  useEffect(() => {
+    submittingRef.current = false;
+    setIsSubmitting(false);
+  }, [isOpen, title, message]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -39,7 +46,9 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
-        onCancelRef.current();
+        if (!submittingRef.current) {
+          onCancelRef.current();
+        }
         return;
       }
 
@@ -72,6 +81,13 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
     };
   }, [isOpen]);
 
+  const handleConfirmClick = () => {
+    if (submittingRef.current || isSubmitting) return;
+    submittingRef.current = true;
+    setIsSubmitting(true);
+    onConfirm();
+  };
+
   if (!isOpen) return null;
 
   return (
@@ -88,8 +104,9 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
         <button
           type="button"
           onClick={onCancel}
+          disabled={isSubmitting}
           aria-label="Tutup dialog"
-          className="absolute top-4 right-4 p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+          className="absolute top-4 right-4 p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
         >
           <X className="w-5 h-5" />
         </button>
@@ -110,15 +127,17 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
           <button
             type="button"
             onClick={onCancel}
+            disabled={isSubmitting}
             ref={cancelButtonRef}
-            className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:text-white hover:bg-slate-800 transition-colors"
+            className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
           >
             {cancelText}
           </button>
           <button
             type="button"
-            onClick={onConfirm}
-            className={`px-4 py-2 rounded-xl text-xs font-semibold text-white shadow-md transition-all active:scale-95 ${
+            onClick={handleConfirmClick}
+            disabled={isSubmitting}
+            className={`px-4 py-2 rounded-xl text-xs font-semibold text-white shadow-md transition-all active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed disabled:active:scale-100 ${
               isDanger
                 ? 'bg-rose-600 hover:bg-rose-500 shadow-rose-900/30'
                 : 'bg-cyan-600 hover:bg-cyan-500 shadow-cyan-900/30'

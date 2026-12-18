@@ -1209,6 +1209,14 @@ function revisiPembayaranApi(data, session) {
   if (customerRow === -1) return { success: false, status: "error", message: "Pelanggan transaksi tidak ditemukan." };
 
   var diff = jumlahBaru - oldAmount;
+  if (diff > customerBalance) {
+    return {
+      success: false,
+      status: "error",
+      code: "OVERPAYMENT",
+      message: "Nominal revisi melebihi sisa tagihan pelanggan saat ini. Batalkan atau revisi transaksi terkait terlebih dahulu."
+    };
+  }
   var newBalance = Math.max(0, customerBalance - diff);
   var newCustomerStatus = newBalance > 0 ? "BELUM LUNAS" : "LUNAS";
   var rawMethod = (data.metode === undefined || data.metode === null || String(data.metode).trim() === "")
@@ -1351,6 +1359,18 @@ function batalkanPembayaran(noTransaksi, alasan, sessionOrName, allowClosedPerio
   if (alreadyCancelled) {
     return { success: true, alreadyProcessed: true, message: "Transaksi " + noTransaksi + " sudah dibatalkan." };
   }
+  var oldMethodUpper = oldMethod.toUpperCase();
+  if (
+    oldMethodUpper === "REVISI METER" ||
+    oldMethodUpper === "REVISI PEMBAYARAN" ||
+    oldMethodUpper === "PENYESUAIAN"
+  ) {
+    return {
+      success: false,
+      status: "error",
+      message: "Entri internal dengan metode '" + oldMethod + "' tidak dapat dibatalkan melalui pembatalan pembayaran."
+    };
+  }
 
   var closedCheck = cekPeriodeTransaksiTertutup_(
     ss,
@@ -1403,7 +1423,22 @@ function batalkanPembayaran(noTransaksi, alasan, sessionOrName, allowClosedPerio
       oldTunggakan = currentTunggakan;
       updatedTunggakan = newTunggakan;
       sheetPelanggan.getRange(j + 1, 4).setValue(newTunggakan);
-      sinkronkanStatusPelanggan(ss, idPelanggan, newStatus);
+      sinkronkanStatusPelanggan(ss, idPelanggan, newStatus, newTunggakan);
+
+      // Pastikan status baris pelanggan pada sheet INPUT METER ikut tersinkron secara langsung
+      var sheetInput = ss.getSheetByName("INPUT METER");
+      if (sheetInput && sheetInput.getLastRow() > 1) {
+        var targetIdUpper = String(idPelanggan).trim().toUpperCase();
+        var inputRows = sheetInput.getDataRange().getValues();
+        for (var m = 1; m < inputRows.length; m++) {
+          if (String(inputRows[m][0]).trim().toUpperCase() === targetIdUpper) {
+            var meterRecorded = inputRows[m][3] !== "" && inputRows[m][3] !== null;
+            var meterStatus = newTunggakan > 0 ? "BELUM LUNAS" : (meterRecorded ? "LUNAS" : "BELUM INPUT");
+            sheetInput.getRange(m + 1, 10).setValue(meterStatus);
+            break;
+          }
+        }
+      }
       break;
     }
   }

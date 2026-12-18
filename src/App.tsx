@@ -495,7 +495,12 @@ export default function App() {
         );
         return;
       }
-      if (detail?.code === 'OVERPAYMENT' || detail?.code === 'DELETE_PROTECTED') {
+      if (
+        detail?.code === 'OVERPAYMENT' ||
+        detail?.code === 'DELETE_PROTECTED' ||
+        detail?.action === 'processPayment' ||
+        detail?.action === 'saveMeter'
+      ) {
         void pullLatestDataRef.current({ force: true, silent: true });
       }
       showToast(

@@ -2925,4 +2925,7 @@ function ambilSemuaData(periodeFilter, session) {
 
 function onEdit(e) {
   clearAllDataCache_();
+  try {
+    naikkanDataVersion_();
+  } catch (errVer) {}
 }

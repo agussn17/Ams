@@ -2003,3 +2003,106 @@ function pulihkanFormulaTarif_(sheetInput) {
   }
   sheetInput.getRange(2, 6, formulas.length, 1).setFormulas(formulas);
 }
+
+function columnIndexToLetter_(col) {
+  var letter = "";
+  var n = col;
+  while (n > 0) {
+    var rem = (n - 1) % 26;
+    letter = String.fromCharCode(65 + rem) + letter;
+    n = Math.floor((n - 1) / 26);
+  }
+  return letter;
+}
+
+/**
+ * Menghapus hanya sel berisi nilai statis (bukan rumus) pada rentang tertentu
+ * agar formatting, header, dan formula utama tetap utuh.
+ */
+function clearStaticCellsKeepFormulas_(sheet, startRow, numRows, numCols) {
+  if (!sheet || numRows <= 0 || numCols <= 0) return 0;
+  var range = sheet.getRange(startRow, 1, numRows, numCols);
+  var formulas = range.getFormulas();
+  var values = range.getValues();
+  var clearedCount = 0;
+  var a1Batch = [];
+
+  for (var r = 0; r < numRows; r++) {
+    for (var c = 0; c < numCols; c++) {
+      var hasFormula = formulas[r][c] !== "" && formulas[r][c] !== null;
+      var hasValue = values[r][c] !== "" && values[r][c] !== null;
+      if (!hasFormula && hasValue) {
+        a1Batch.push(columnIndexToLetter_(c + 1) + (startRow + r));
+        clearedCount++;
+        if (a1Batch.length >= 200) {
+          sheet.getRangeList(a1Batch).clearContent();
+          a1Batch = [];
+        }
+      }
+    }
+  }
+  if (a1Batch.length > 0) {
+    sheet.getRangeList(a1Batch).clearContent();
+  }
+  return clearedCount;
+}
+
+/**
+ * Mengosongkan seluruh baris data operasional mulai baris ke-2 ke bawah
+ * tanpa merusak header, formatting, dan rumus utama.
+ * Sheet USERS, SETTING, dan AUDIT_LOG tetap dipertahankan.
+ */
+function resetSemuaDataOperasional_(ss) {
+  var targetSs = ss || SpreadsheetApp.getActiveSpreadsheet();
+  var tabularSheets = [
+    "DATA PELANGGAN",
+    "INPUT METER",
+    "PEMBAYARAN",
+    "RIWAYAT PEMBAYARAN"
+  ];
+  var beforeCounts = {};
+  var clearedSheets = [];
+
+  for (var i = 0; i < tabularSheets.length; i++) {
+    var name = tabularSheets[i];
+    var sheet = targetSs.getSheetByName(name);
+    if (!sheet) continue;
+    var lastRow = sheet.getLastRow();
+    var lastCol = Math.max(1, sheet.getLastColumn());
+    beforeCounts[name] = lastRow >= 2 ? lastRow - 1 : 0;
+    if (lastRow >= 2) {
+      // clearContent() menjaga header baris 1, formatting angka/warna, dan struktur sheet.
+      sheet.getRange(2, 1, lastRow - 1, lastCol).clearContent();
+    }
+    clearedSheets.push(name);
+  }
+
+  // Sheet LAPORAN: lindungi judul (A1), formula periode (A2), header (A4:G4),
+  // serta formula utama (A5:G504) yang mereferensikan INPUT METER.
+  var sheetLaporan = targetSs.getSheetByName("LAPORAN");
+  if (sheetLaporan) {
+    var lapLastRow = sheetLaporan.getLastRow();
+    var lapLastCol = Math.max(1, sheetLaporan.getLastColumn());
+    var isStandardLaporan =
+      lapLastRow >= 4 &&
+      String(sheetLaporan.getRange("A4").getValue() || "").trim().toUpperCase() === "ID";
+    var lapStartRow = isStandardLaporan ? 5 : 2;
+    var clearedStaticCells = 0;
+    if (lapLastRow >= lapStartRow) {
+      clearedStaticCells = clearStaticCellsKeepFormulas_(
+        sheetLaporan,
+        lapStartRow,
+        lapLastRow - lapStartRow + 1,
+        lapLastCol
+      );
+    }
+    beforeCounts["LAPORAN_STATIC_CELLS"] = clearedStaticCells;
+    clearedSheets.push("LAPORAN");
+  }
+
+  SpreadsheetApp.flush();
+  return {
+    clearedSheets: clearedSheets,
+    beforeCounts: beforeCounts
+  };
+}

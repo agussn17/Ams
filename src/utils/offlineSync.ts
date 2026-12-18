@@ -298,10 +298,19 @@ export function hasInflightActions(): boolean {
   return inflightActionCount > 0 || activeFlush !== null;
 }
 
-/** Bersihkan catatan penolakan aksi (dead-letter) dari perangkat saat logout. */
+/** Bersihkan catatan penolakan aksi (dead-letter) dari perangkat saat logout/reset. */
 export function clearOfflineDeadLetters(): void {
   try {
     localStorage.removeItem(DEAD_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/** Bersihkan seluruh antrean aksi offline yang belum terkirim saat reset data total. */
+export function clearOfflineQueue(): void {
+  try {
+    localStorage.removeItem(QUEUE_KEY);
   } catch {
     // ignore storage errors
   }

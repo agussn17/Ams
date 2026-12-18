@@ -30,7 +30,7 @@ import { formatPeriode, formatTanggal, formatRupiah, formatNumber, isRevisionLog
 import { hashPasswordSha256, normalizeUserRole, validateNewPassword, verifyLocalUserPassword } from './utils/auth';
 import {
   sendOrQueueAction, flushOfflineActions, setOfflineContext, hasPendingOfflineActions,
-  hasInflightActions, clearOfflineDeadLetters,
+  hasInflightActions, clearOfflineDeadLetters, clearOfflineQueue,
   REQUIRED_API_VERSION, parseApiVersion, setWritesBlockedByApiVersion, OfflineRejection
 } from './utils/offlineSync';
 import { clearPrivatePhotoCache } from './utils/photoLoader';
@@ -340,6 +340,14 @@ export default function App() {
       if (hasPendingOfflineActions() || hasInflightActions()) return;
 
       if (d && d.status === 'success') {
+        if (
+          typeof d.dataVersion === 'number' &&
+          Number.isFinite(d.dataVersion) &&
+          serverDataVersionRef.current !== null &&
+          d.dataVersion < serverDataVersionRef.current
+        ) {
+          return;
+        }
         if (typeof d.dataVersion === 'number' && Number.isFinite(d.dataVersion)) {
           serverDataVersionRef.current = d.dataVersion;
         }
@@ -1773,18 +1781,42 @@ export default function App() {
     periodReports: periodReports.map(p => ({ ...p, periode: formatPeriode(p.periode) || p.periode })), syncConfig: { ...syncConfig }
   });
 
-  const handleExportJson = () => {
+  const formatResetBackupFilename = (date = new Date()): string => {
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `BACKUP_SEBELUM_RESET_AMS_${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}_${pad(date.getHours())}-${pad(date.getMinutes())}.json`;
+  };
+
+  const triggerJsonBackupDownload = (fileName?: string, updateCheckpoint = false): string => {
     const latestSnapshot = buildLatestCheckpoint();
-    setCheckpoint(latestSnapshot);
-    const backupData = { settings: latestSnapshot.settings, customers: latestSnapshot.customers, meterRecords: latestSnapshot.meterRecords, transactions: latestSnapshot.transactions, periodReports: latestSnapshot.periodReports, syncConfig: latestSnapshot.syncConfig, exportedAt: latestSnapshot.savedAt };
+    if (updateCheckpoint) {
+      setCheckpoint(latestSnapshot);
+    }
+    const backupData = {
+      settings: latestSnapshot.settings,
+      customers: latestSnapshot.customers,
+      meterRecords: latestSnapshot.meterRecords,
+      transactions: latestSnapshot.transactions,
+      periodReports: latestSnapshot.periodReports,
+      syncConfig: latestSnapshot.syncConfig,
+      exportedAt: latestSnapshot.savedAt
+    };
+    const periodSlug = (latestSnapshot.settings.periodeAktif || 'Backup').replace(/\s+/g, '_');
+    const resolvedName = fileName || `Backup_AIR_System_${periodSlug}_${new Date().toISOString().slice(0, 10)}.json`;
     const blob = new Blob([JSON.stringify(backupData, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    const periodSlug = (latestSnapshot.settings.periodeAktif || 'Backup').replace(/\s+/g, '_');
-    a.download = `Backup_AIR_System_${periodSlug}_${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = resolvedName;
+    a.className = 'hidden';
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return resolvedName;
+  };
+
+  const handleExportJson = () => {
+    triggerJsonBackupDownload(undefined, true);
     showToast('File JSON cadangan berhasil diunduh.', 'success', 'Export Sukses');
   };
 
@@ -1808,13 +1840,124 @@ export default function App() {
     } catch { showToast('Gagal membaca JSON cadangan.', 'error', 'Gagal'); }
   };
 
-  const handleResetDefault = () => {
-    if (!requireAdminAction('reset data sistem')) return;
-    if (!requireWritableBackend('mereset data sistem')) return;
-    setSettings(INITIAL_SETTINGS); setCustomers(INITIAL_CUSTOMERS); setMeterRecords(INITIAL_METER_RECORDS); setTransactions(INITIAL_TRANSACTIONS); setPeriodReports(INITIAL_PERIOD_REPORTS);
+  const handleResetDefault = async (adminPassword: string): Promise<{ success: boolean; message: string }> => {
+    const deniedMsg = 'Verifikasi gagal: Password Admin salah atau akses ditolak.';
+    if (!currentUser || !isAdmin) {
+      return { success: false, message: deniedMsg };
+    }
+    if (!adminPassword) {
+      return { success: false, message: 'Password Admin wajib diisi.' };
+    }
+
+    const passwordHash = await hashPasswordSha256(adminPassword);
+    const activeUrl = (syncConfig.webAppUrl || '').trim();
+    const hasRemote = Boolean(activeUrl && /^https?:\/\//i.test(activeUrl));
+
+    if (!hasRemote) {
+      const localTarget = users.find(
+        u => u.id === currentUser.id || u.username.toLowerCase() === currentUser.username.toLowerCase()
+      );
+      const inlineHash = typeof (currentUser as AuthSessionUser & { passwordHash?: string }).passwordHash === 'string'
+        ? (currentUser as AuthSessionUser & { passwordHash?: string }).passwordHash!
+        : '';
+      const storedHash = (inlineHash || localTarget?.passwordHash || '').trim();
+      if (!storedHash || (localTarget && localTarget.role !== 'admin')) {
+        return { success: false, message: deniedMsg };
+      }
+
+      let isLocalMatch = false;
+      if (storedHash.toLowerCase().startsWith('sha256:')) {
+        isLocalMatch = passwordHash.toLowerCase() === storedHash.toLowerCase();
+      } else if (/^[0-9a-f]{64}$/i.test(storedHash)) {
+        isLocalMatch = passwordHash.toLowerCase() === `sha256:${storedHash.toLowerCase()}`;
+      } else if (localTarget) {
+        isLocalMatch = await verifyLocalUserPassword(adminPassword, localTarget);
+      }
+
+      if (!isLocalMatch) {
+        return { success: false, message: deniedMsg };
+      }
+    } else {
+      if (!requireWritableBackend('mereset data sistem')) {
+        return { success: false, message: 'Backend Apps Script perlu diperbarui ke versi terbaru.' };
+      }
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        return { success: false, message: 'Reset data memerlukan koneksi internet (online) saat terhubung ke Google Sheets.' };
+      }
+      const sessionToken = currentUser.token || '';
+      if (!sessionToken) {
+        return { success: false, message: 'Sesi login tidak aktif. Silakan login ulang terlebih dahulu.' };
+      }
+    }
+
+    // Auto-download backup JSON lengkap tepat sebelum eksekusi penghapusan
+    const backupFileName = triggerJsonBackupDownload(formatResetBackupFilename(), false);
+
+    if (hasRemote) {
+      const sessionToken = currentUser.token || '';
+      try {
+        const res = await fetch(activeUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'resetAllData',
+            sessionToken,
+            adminUsername: currentUser.username,
+            passwordHash
+          })
+        });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const resData = await res.json();
+        if (resData && resData.authRequired) {
+          window.dispatchEvent(new Event('auth-expired'));
+          return { success: false, message: resData.message || 'Sesi login telah berakhir. Silakan login kembali.' };
+        }
+        if (!resData || resData.status !== 'success') {
+          return { success: false, message: (resData && resData.message) || deniedMsg };
+        }
+        if (typeof resData.dataVersion === 'number' && Number.isFinite(resData.dataVersion)) {
+          serverDataVersionRef.current = resData.dataVersion;
+        }
+        pendingVersionPullRef.current = false;
+        lastPullTimestampRef.current = Date.now();
+      } catch (err: any) {
+        return { success: false, message: `Gagal koneksi ke server: ${err?.message || 'periksa internet Anda.'}` };
+      }
+    }
+
+    try {
+      [
+        STORAGE_KEY_CUSTOMERS,
+        STORAGE_KEY_METERS,
+        STORAGE_KEY_TRANSACTIONS,
+        STORAGE_KEY_PERIOD_REPORTS,
+        STORAGE_KEY_CHECKPOINT,
+        'air_system_customers_v5',
+        'air_system_meters_v5',
+        'air_system_transactions_v5',
+        'air_system_period_reports_v5',
+        'air_system_checkpoint_v5'
+      ].forEach(key => localStorage.removeItem(key));
+    } catch {}
+    clearOfflineQueue();
+    clearOfflineDeadLetters();
+    clearPrivatePhotoCache();
+
+    setCustomers(INITIAL_CUSTOMERS);
+    setMeterRecords(INITIAL_METER_RECORDS);
+    setTransactions(INITIAL_TRANSACTIONS);
+    setPeriodReports(INITIAL_PERIOD_REPORTS);
     setCheckpoint(null);
-    try { localStorage.removeItem(STORAGE_KEY_CHECKPOINT); } catch {}
-    showToast('Data dikembalikan ke awal.', 'success', 'Reset Berhasil');
+    setTargetCustomerId('');
+    setActiveReceiptTx(null);
+    setIsReceiptModalOpen(false);
+    setIsRolloverModalOpen(false);
+    setIsReconciliationModalOpen(false);
+
+    showToast(`Seluruh data operasional berhasil direset total. Cadangan tersimpan di ${backupFileName}.`, 'success', 'Reset Berhasil');
+    return { success: true, message: 'Seluruh data operasional berhasil direset total.' };
   };
 
   const unpaidCustomersCount = customers.filter(c => c.status === 'BELUM LUNAS').length;
@@ -1900,7 +2043,7 @@ export default function App() {
             {activeTab === 'pembayaran' && <PembayaranView customers={customers} meterRecords={meterRecords} transactions={transactions} settings={settings} onProcessPayment={handleProcessPayment} selectedCustomerId={targetCustomerId} onPrintReceipt={handlePrintReceipt} onNavigateToHistory={() => isAdmin && setActiveTab('riwayat')} onShowToast={showToast} userRole={currentUser.role} currentUserName={currentUser.namaLengkap} />}
             {activeTab === 'laporan' && <LaporanView settings={settings} customers={customers} meterRecords={meterRecords} transactions={transactions} archivedReports={periodReports} onArchiveCurrentPeriod={handleArchiveCurrentPeriod} onShowToast={showToast} userRole={currentUser.role} />}
             {isAdmin && activeTab === 'riwayat' && <RiwayatPembayaranView transactions={transactions} meterRecords={meterRecords} settings={settings} onPrintReceipt={handlePrintReceipt} onRevisePayment={handleRevisePayment} onCancelPayment={handleCancelPayment} onOpenReconciliation={() => setIsReconciliationModalOpen(true)} onShowToast={showToast} userRole={currentUser.role} />}
-            {activeTab === 'setting' && <SettingView settings={settings} customers={isAdmin ? customers : []} meterRecords={isAdmin ? meterRecords : []} transactions={isAdmin ? transactions : []} periodReports={isAdmin ? periodReports : []} onUpdateSettings={handleUpdateSettings} onExportJson={handleExportJson} onImportJson={handleImportJson} onResetDefault={handleResetDefault} syncConfig={syncConfig} onUpdateSyncConfig={setSyncConfig} onOpenSyncModal={() => isAdmin && setIsSyncModalOpen(true)} onOpenRollover={() => isAdmin && setIsRolloverModalOpen(true)} onOpenGuide={() => setIsGuideModalOpen(true)} onDownloadSheet={isAdmin ? handleDownloadSheet : undefined} onOpenAppsScriptHub={isAdmin ? () => setActiveTab('apps_script') : undefined} onOpenHistory={isAdmin ? () => setActiveTab('riwayat') : undefined} currentUser={currentUser} users={isAdmin ? users : []} onAddUser={isAdmin ? handleAddUser : undefined} onUpdateUser={isAdmin ? handleUpdateUser : undefined} onDeleteUser={isAdmin ? handleDeleteUser : undefined} onForceLogoutUser={isAdmin ? handleForceLogoutUser : undefined} onRefreshUsers={isAdmin ? handleRefreshUsers : undefined} onChangeOwnPassword={handleChangeOwnPassword} onLogout={handleLogout} onRequestConfirm={requestConfirm} onShowToast={showToast} />}
+            {activeTab === 'setting' && <SettingView settings={settings} customers={isAdmin ? customers : []} meterRecords={isAdmin ? meterRecords : []} transactions={isAdmin ? transactions : []} periodReports={isAdmin ? periodReports : []} onUpdateSettings={handleUpdateSettings} onExportJson={handleExportJson} onImportJson={handleImportJson} onResetDefault={isAdmin ? handleResetDefault : undefined} syncConfig={syncConfig} onUpdateSyncConfig={setSyncConfig} onOpenSyncModal={() => isAdmin && setIsSyncModalOpen(true)} onOpenRollover={() => isAdmin && setIsRolloverModalOpen(true)} onOpenGuide={() => setIsGuideModalOpen(true)} onDownloadSheet={isAdmin ? handleDownloadSheet : undefined} onOpenAppsScriptHub={isAdmin ? () => setActiveTab('apps_script') : undefined} onOpenHistory={isAdmin ? () => setActiveTab('riwayat') : undefined} currentUser={currentUser} users={isAdmin ? users : []} onAddUser={isAdmin ? handleAddUser : undefined} onUpdateUser={isAdmin ? handleUpdateUser : undefined} onDeleteUser={isAdmin ? handleDeleteUser : undefined} onForceLogoutUser={isAdmin ? handleForceLogoutUser : undefined} onRefreshUsers={isAdmin ? handleRefreshUsers : undefined} onChangeOwnPassword={handleChangeOwnPassword} onLogout={handleLogout} onRequestConfirm={requestConfirm} onShowToast={showToast} />}
             {isAdmin && activeTab === 'apps_script' && <AppsScriptHubView settings={settings} customers={customers} meterRecords={meterRecords} transactions={transactions} onDownloadTemplate={handleDownloadSheet} />}
           </Suspense>
         </main>

@@ -94,7 +94,7 @@ function doPost(e) {
   }
 
   var action = data.action;
-  var token = data.token || (e && e.parameter && e.parameter.token) || "";
+  var token = data.token || data.sessionToken || (e && e.parameter && e.parameter.token) || "";
 
   // H7 (Tanpa kunci login 15 menit): tolak request tanpa sesi valid SEBELUM antre LockService
   if (action !== "login" && action !== "logout" && !getSessionByToken(token)) {
@@ -363,6 +363,24 @@ function doPost(e) {
       var authSync = requireAuth(token, "admin");
       activeSession = authSync.ok ? authSync.session : null;
       res = authSync.ok ? sinkronkanSemuaDataDariApp(data) : authSync.response;
+    } else if (action === "resetAllData") {
+      var resetToken = data.sessionToken || data.token || "";
+      var authResetAll = requireAuth(resetToken, "admin");
+      if (!authResetAll.ok) {
+        if (authResetAll.response && authResetAll.response.forbidden) {
+          res = {
+            success: false,
+            status: "error",
+            forbidden: true,
+            message: "Verifikasi gagal: Password Admin salah atau akses ditolak."
+          };
+        } else {
+          res = authResetAll.response;
+        }
+      } else {
+        activeSession = authResetAll.session;
+        res = resetAllDataApi_(data, authResetAll.session);
+      }
     } else {
       res = { success: false, status: "error", message: "Action POST tidak valid: " + action };
     }
@@ -381,7 +399,8 @@ function doPost(e) {
       "updateSettings",
       "rolloverPeriod",
       "syncAllData",
-      "syncDatabase"
+      "syncDatabase",
+      "resetAllData"
     ];
     var auditActions = writeActions.concat([
       "addUser",
@@ -682,6 +701,32 @@ function verifyPasswordGas(inputPassword, storedCellValue) {
     return constantTimeEquals_(hashPasswordGas(candidate), stored);
   }
   return constantTimeEquals_(candidate, stored);
+}
+
+function normalizeSha256Hash_(rawHash) {
+  var s = String(rawHash || "").trim().toLowerCase();
+  if (!s) return "";
+  if (s.indexOf("sha256:") === 0) {
+    var hexPrefixed = s.slice(7);
+    return /^[0-9a-f]{64}$/.test(hexPrefixed) ? "sha256:" + hexPrefixed : "";
+  }
+  return /^[0-9a-f]{64}$/.test(s) ? "sha256:" + s : "";
+}
+
+function verifyPasswordHashGas_(inputHash, storedCellValue) {
+  var normalizedInput = normalizeSha256Hash_(inputHash);
+  var stored = String(storedCellValue || "").trim();
+  if (!normalizedInput || !stored) return false;
+  var storedHash = "";
+  if (stored.indexOf("sha256:") === 0) {
+    storedHash = normalizeSha256Hash_(stored);
+  } else if (/^[0-9a-f]{64}$/i.test(stored)) {
+    storedHash = "sha256:" + stored.toLowerCase();
+  } else {
+    storedHash = hashPasswordGas(stored);
+  }
+  if (!storedHash) return false;
+  return constantTimeEquals_(normalizedInput, storedHash);
 }
 
 function validasiPasswordBaru_(password, username) {
@@ -1341,6 +1386,111 @@ function forceLogoutUserApi_(data, actor) {
       sebelum: { username: foundUsername, status: "active" },
       sesudah: { username: foundUsername, status: "Offline" },
       alasan: String(data.alasan || data.reason || "")
+    }
+  };
+}
+
+function resetAllDataApi_(data, session) {
+  var genericError = "Verifikasi gagal: Password Admin salah atau akses ditolak.";
+  if (!session || String(session.role || "").trim().toLowerCase() !== "admin") {
+    return {
+      success: false,
+      status: "error",
+      forbidden: true,
+      message: genericError
+    };
+  }
+
+  var adminUsername = String((data && data.adminUsername) || "").trim();
+  var passwordHash = String((data && data.passwordHash) || "").trim();
+  var sessionUsername = String(session.username || "").trim();
+  if (!adminUsername || !passwordHash || !sessionUsername) {
+    return { success: false, status: "error", message: genericError };
+  }
+
+  var cache = CacheService.getScriptCache();
+  var failKey = "AIR_RESET_FAIL_" + cacheKeyHash_(sessionUsername);
+  var failState = getLoginFailState_(cache, failKey);
+  var nowMs = Date.now();
+  if (failState.lockedUntil > nowMs) {
+    var waitSec = Math.max(1, Math.ceil((failState.lockedUntil - nowMs) / 1000));
+    return {
+      success: false,
+      status: "error",
+      rateLimited: true,
+      retryAfterSeconds: waitSec,
+      message: genericError + " Coba lagi dalam " + formatLockoutWait_(waitSec) + "."
+    };
+  }
+
+  if (adminUsername.toLowerCase() !== sessionUsername.toLowerCase()) {
+    recordLoginFailure_(cache, failKey);
+    return { success: false, status: "error", message: genericError };
+  }
+
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheetUsers = ensureUsersSheet(ss);
+  var rows = sheetUsers.getDataRange().getValues();
+  var verifiedRow = null;
+
+  for (var i = 1; i < rows.length; i++) {
+    var rowUser = String(rows[i][1] || "").trim();
+    var rowRole = String(rows[i][3] || "").trim().toLowerCase();
+    if (rowUser && rowUser.toLowerCase() === adminUsername.toLowerCase()) {
+      if (rowRole === "admin" && verifyPasswordHashGas_(passwordHash, rows[i][2])) {
+        verifiedRow = {
+          username: rowUser,
+          rowNumber: i + 1,
+          storedRaw: String(rows[i][2] || "").trim()
+        };
+      }
+      break;
+    }
+  }
+
+  if (!verifiedRow) {
+    constantTimeEquals_(
+      normalizeSha256Hash_(passwordHash) || "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    );
+    var failRes = recordLoginFailure_(cache, failKey);
+    if (failRes.limited && failRes.waitSeconds > 0) {
+      return {
+        success: false,
+        status: "error",
+        rateLimited: true,
+        retryAfterSeconds: failRes.waitSeconds,
+        message: genericError + " Coba lagi dalam " + formatLockoutWait_(failRes.waitSeconds) + "."
+      };
+    }
+    return { success: false, status: "error", message: genericError };
+  }
+
+  try {
+    cache.remove(failKey);
+  } catch (eClearFail) {}
+
+  // Tingkatkan format password plaintext lama di sheet USERS setelah verifikasi berhasil
+  if (verifiedRow.storedRaw && verifiedRow.storedRaw.indexOf("sha256:") !== 0) {
+    sheetUsers.getRange(verifiedRow.rowNumber, 3).setNumberFormat("@").setValue(normalizeSha256Hash_(passwordHash));
+  }
+
+  var resetSummary = resetSemuaDataOperasional_(ss);
+  return {
+    success: true,
+    status: "success",
+    message: "Seluruh data operasional berhasil direset total.",
+    clearedSheets: resetSummary.clearedSheets,
+    _audit: {
+      entityType: "SYSTEM",
+      entityId: ss.getId(),
+      sebelum: resetSummary.beforeCounts,
+      sesudah: "RESET_ALL_DATA",
+      alasan: "Reset data operasional via aplikasi web",
+      meta: {
+        adminUsername: verifiedRow.username,
+        clearedSheets: resetSummary.clearedSheets
+      }
     }
   };
 }

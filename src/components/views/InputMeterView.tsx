@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { Customer, MeterRecord, PaymentTransaction, SystemSettings, UserRole } from '../../types';
 import { formatPeriode, formatRupiah, formatNumber, generateWhatsAppMessage, isSafeImageSrc, isSafeMeterPhotoRef, isDrivePhotoRef, safeOpenWhatsApp } from '../../utils/formatters';
-import { fetchPrivateMeterPhoto, estimateBase64Bytes, MAX_METER_PHOTO_BYTES } from '../../utils/photoLoader';
+import { fetchPrivateMeterPhoto, estimateBase64Bytes, compressMeterPhoto } from '../../utils/photoLoader';
 import { MeterRevisionModal } from '../modals/MeterRevisionModal';
 import { RevisionLogModal } from '../modals/RevisionLogModal';
 
@@ -94,6 +94,8 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
   const [thumbLoadError, setThumbLoadError] = useState('');
   const [photoRemoved, setPhotoRemoved] = useState(false);
   const [photoErrorMsg, setPhotoErrorMsg] = useState('');
+  const [compressedPhotoKb, setCompressedPhotoKb] = useState<number | null>(null);
+  const [isCompressingPhoto, setIsCompressingPhoto] = useState(false);
   const [activePhotoModal, setActivePhotoModal] = useState<string | null>(null);
   const [resolvedModalSrc, setResolvedModalSrc] = useState<string | undefined>(undefined);
   const [isLoadingModalPhoto, setIsLoadingModalPhoto] = useState(false);
@@ -101,7 +103,8 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
 
   const [saveSuccessMsg, setSaveSuccessMsg] = useState('');
   const [saveErrorMsg, setSaveErrorMsg] = useState('');
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
+  const galleryInputRef = useRef<HTMLInputElement>(null);
   const prevMeterStateRef = useRef<{ id: string; isRecorded: boolean }>({
     id: selectedCustomerId,
     isRecorded: Boolean(activeMeterRecord?.isRecorded)
@@ -124,9 +127,9 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
       setFotoMeter(undefined);
       setPhotoRemoved(false);
       setPhotoErrorMsg('');
-      if (fileInputRef.current) {
-        fileInputRef.current.value = '';
-      }
+      setCompressedPhotoKb(null);
+      if (cameraInputRef.current) cameraInputRef.current.value = '';
+      if (galleryInputRef.current) galleryInputRef.current.value = '';
     }
     prevMeterStateRef.current = { id: selectedCustomerId, isRecorded: currentRecorded };
   }, [selectedCustomerId, activeMeterRecord?.isRecorded]);
@@ -206,6 +209,9 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
     setFotoMeter(getMeterPhotoSrc(m));
     setPhotoRemoved(false);
     setPhotoErrorMsg('');
+    setCompressedPhotoKb(null);
+    if (cameraInputRef.current) cameraInputRef.current.value = '';
+    if (galleryInputRef.current) galleryInputRef.current.value = '';
     setSaveSuccessMsg('');
     setSaveErrorMsg('');
   };
@@ -225,114 +231,50 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
   const isPemakaianSpike = pemakaian > batasLonjakan;
   const isMeterSmaller = inputMeterKini !== '' && numMeterKini < meterLalu;
 
-  const handlePhotoCapture = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const resetPhotoInputs = (inputEl?: HTMLInputElement | null) => {
+    if (inputEl) inputEl.value = '';
+    if (cameraInputRef.current) cameraInputRef.current.value = '';
+    if (galleryInputRef.current) galleryInputRef.current.value = '';
+  };
+
+  const handlePhotoCapture = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const inputEl = e.target;
     const file = inputEl.files?.[0];
     if (!file) return;
 
-    const resetInput = () => {
-      inputEl.value = '';
-      if (fileInputRef.current) {
-        fileInputRef.current.value = '';
-      }
-    };
-
-    const reportPhotoError = (message: string) => {
+    setPhotoErrorMsg('');
+    setIsCompressingPhoto(true);
+    try {
+      const compressed = await compressMeterPhoto(file, { maxDimension: 800, quality: 0.65 });
+      setFotoMeter(compressed.dataUrl);
+      setCompressedPhotoKb(compressed.sizeKb);
+      setPhotoRemoved(false);
+      setPhotoErrorMsg('');
+    } catch (err: any) {
+      const message = err?.message || 'Gagal memproses gambar. Silakan pilih foto lain.';
       setPhotoErrorMsg(message);
-      resetInput();
       if (onShowToast) {
         onShowToast(message, 'warning', 'Foto Tidak Valid');
       }
-    };
-
-    const mime = typeof file.type === 'string' ? file.type.trim().toLowerCase() : '';
-    const isRasterImageMime = mime.startsWith('image/') && mime !== 'image/svg+xml';
-    const isRasterImageExt = /\.(jpe?g|png|webp|gif|bmp|heic|heif|avif)$/i.test(file.name || '');
-    if (!isRasterImageMime && !(mime === '' && isRasterImageExt)) {
-      reportPhotoError('File yang dipilih bukan gambar. Pilih foto berformat JPG, PNG, atau WebP.');
-      return;
+    } finally {
+      setIsCompressingPhoto(false);
+      resetPhotoInputs(inputEl);
     }
-
-    setPhotoErrorMsg('');
-    const reader = new FileReader();
-    reader.onerror = () => {
-      reportPhotoError('Gagal membaca file gambar. Silakan coba pilih foto lain.');
-    };
-    reader.onload = (event) => {
-      const result = event.target?.result;
-      if (typeof result !== 'string') {
-        reportPhotoError('Data gambar tidak valid. Silakan coba pilih foto lain.');
-        return;
-      }
-      const img = new Image();
-      img.onerror = () => {
-        reportPhotoError('Gambar gagal dimuat atau rusak. Silakan pilih file foto yang lain.');
-      };
-      img.onload = () => {
-        try {
-          const maxDim = 480;
-          let width = img.naturalWidth || img.width;
-          let height = img.naturalHeight || img.height;
-          if (!width || !height) {
-            reportPhotoError('Dimensi gambar tidak valid. Silakan pilih foto lain.');
-            return;
-          }
-
-          if (width > height) {
-            if (width > maxDim) {
-              height = Math.round((height * maxDim) / width);
-              width = maxDim;
-            }
-          } else {
-            if (height > maxDim) {
-              width = Math.round((width * maxDim) / height);
-              height = maxDim;
-            }
-          }
-
-          const canvas = document.createElement('canvas');
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) {
-            reportPhotoError('Gagal memproses gambar di browser. Silakan coba lagi.');
-            return;
-          }
-
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, width, height);
-          ctx.drawImage(img, 0, 0, width, height);
-          const compressed = canvas.toDataURL('image/jpeg', 0.52);
-          if (!compressed || !compressed.startsWith('data:image/jpeg')) {
-            reportPhotoError('Gagal mengompresi gambar. Silakan pilih foto lain.');
-            return;
-          }
-          if (estimateBase64Bytes(compressed) > MAX_METER_PHOTO_BYTES) {
-            reportPhotoError('Ukuran foto setelah kompresi melebihi batas maksimal 400 KB. Pilih foto lain.');
-            return;
-          }
-
-          setFotoMeter(compressed);
-          setPhotoRemoved(false);
-          setPhotoErrorMsg('');
-          resetInput();
-        } catch {
-          reportPhotoError('Terjadi kesalahan saat memproses gambar. Silakan pilih foto lain.');
-        }
-      };
-      img.src = result;
-    };
-    reader.readAsDataURL(file);
   };
 
   const handleRemovePhoto = () => {
     setFotoMeter(undefined);
+    setCompressedPhotoKb(null);
     setPhotoRemoved(true);
     setPhotoErrorMsg('');
-    if (fileInputRef.current) {
-      fileInputRef.current.value = '';
-    }
+    resetPhotoInputs();
   };
+
+  const displayCompressedKb =
+    compressedPhotoKb ??
+    (fotoMeter && fotoMeter.startsWith('data:image/')
+      ? Math.max(1, Math.round(estimateBase64Bytes(fotoMeter) / 1024))
+      : null);
 
   const handleSaveCurrentMeter = (e: React.FormEvent) => {
     e.preventDefault();
@@ -694,9 +636,16 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
                         <ImageIcon className="w-4 h-4 text-slate-400" />
                       </div>
                     )}
-                    <div className="text-left">
-                      <span className="text-xs font-semibold text-cyan-300 block">Foto Terlampir</span>
-                      <span className="text-[11px] text-slate-400">
+                    <div className="text-left min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-semibold text-cyan-300">Foto Terlampir</span>
+                        {displayCompressedKb !== null && (
+                          <span className="text-[10px] font-mono tabular-nums font-semibold text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 rounded-md px-1.5 py-0.5 whitespace-nowrap">
+                            Terkompresi: ~{displayCompressedKb} KB
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-[11px] text-slate-400 block">
                         {isLoadingThumb ? 'Memuat foto privat...' : thumbLoadError ? 'Klik untuk coba muat ulang' : 'Klik untuk perbesar'}
                       </span>
                     </div>
@@ -704,29 +653,61 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
                   <button
                     type="button"
                     onClick={handleRemovePhoto}
-                    className="p-1.5 rounded-lg bg-rose-500/15 text-rose-300 hover:bg-rose-500/25 transition-colors cursor-pointer"
+                    className="p-1.5 rounded-lg bg-rose-500/15 text-rose-300 hover:bg-rose-500/25 transition-colors cursor-pointer shrink-0"
                     title="Hapus Foto"
                   >
                     <X className="w-4 h-4" />
                   </button>
                 </div>
               ) : (
-                <div>
+                <div className="space-y-2">
                   <input
-                    ref={fileInputRef}
+                    ref={cameraInputRef}
                     type="file"
                     accept="image/*"
+                    capture="environment"
                     onChange={handlePhotoCapture}
+                    disabled={isCompressingPhoto}
                     className="hidden"
                     id="camera-input-meter"
                   />
-                  <label
-                    htmlFor="camera-input-meter"
-                    className="w-full py-2 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-dashed border-slate-700 hover:border-cyan-500/60 text-slate-300 hover:text-white text-xs font-medium flex items-center justify-center gap-2 cursor-pointer transition-colors"
-                  >
-                    <Camera className="w-4 h-4 text-cyan-400" />
-                    <span>Ambil Foto / Pilih Gambar</span>
-                  </label>
+                  <input
+                    ref={galleryInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handlePhotoCapture}
+                    disabled={isCompressingPhoto}
+                    className="hidden"
+                    id="gallery-input-meter"
+                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <label
+                      htmlFor="camera-input-meter"
+                      aria-disabled={isCompressingPhoto}
+                      className={`py-2.5 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-dashed border-slate-700 hover:border-cyan-500/60 text-slate-200 hover:text-white text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors text-center ${
+                        isCompressingPhoto ? 'opacity-60 pointer-events-none' : ''
+                      }`}
+                    >
+                      <Camera className="w-4 h-4 text-cyan-400 shrink-0" />
+                      <span>Buka Kamera</span>
+                    </label>
+                    <label
+                      htmlFor="gallery-input-meter"
+                      aria-disabled={isCompressingPhoto}
+                      className={`py-2.5 px-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-dashed border-slate-700 hover:border-cyan-500/60 text-slate-200 hover:text-white text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors text-center ${
+                        isCompressingPhoto ? 'opacity-60 pointer-events-none' : ''
+                      }`}
+                    >
+                      <ImageIcon className="w-4 h-4 text-cyan-400 shrink-0" />
+                      <span>Pilih dari Galeri</span>
+                    </label>
+                  </div>
+                  {isCompressingPhoto && (
+                    <p className="text-[11px] text-cyan-300 flex items-center justify-center gap-1.5">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Mengompresi foto meteran...</span>
+                    </p>
+                  )}
                 </div>
               )}
 
@@ -766,7 +747,7 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
 
             <button
               type="submit"
-              disabled={isMeterSmaller || (activeMeterRecord?.isRecorded === true && !isAdmin)}
+              disabled={isMeterSmaller || isCompressingPhoto || (activeMeterRecord?.isRecorded === true && !isAdmin)}
               className={`w-full py-3 px-4 rounded-xl flex items-center justify-center gap-2 font-semibold text-sm transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                 activeMeterRecord?.isRecorded
                   ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'

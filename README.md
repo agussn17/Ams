@@ -1,20 +1,22 @@
 # AIR Management System
 
-Aplikasi web manajemen pencatatan meteran air, penagihan bulanan, kasir pembayaran, laporan keuangan multi-bulan (PDF & Excel), dan kwitansi digital yang terintegrasi dengan **Google Sheets & Google Apps Script**.
+Aplikasi web (PWA) manajemen pencatatan meteran air, penagihan bulanan, kasir pembayaran, laporan keuangan multi-bulan (PDF & Excel), dan kwitansi digital yang terintegrasi dengan **Google Sheets, Google Drive, & Google Apps Script**.
 
-Dirancang responsif untuk **Desktop & Perangkat Mobile (HP)** dengan sistem **Autentikasi Pengguna (Username & Password)** serta pembagian hak akses berbasis peran (**Admin** dan **Petugas**).
+Dirancang responsif untuk **Desktop & Perangkat Mobile (HP Android/iOS)** dengan dukungan **Mode Offline (antrean otomatis)**, **Autentikasi Pengguna (Username & Password SHA-256)**, serta pembagian hak akses berbasis peran (**Admin** dan **Petugas**).
 
 ---
 
 ## Fitur Utama
 
-1. **Autentikasi & Hak Akses Berbasis Peran (`Admin` vs `Petugas`)**
-   - **Admin**: Akses penuh ke seluruh fitur, termasuk Dashboard keuangan lengkap, Data Pelanggan, Input & Revisi Meter, Pembayaran, Riwayat Transaksi (termasuk void/revisi kas & rekonsiliasi kas), Laporan & Arsip Periode, Pengaturan Sistem, Manajemen Pengguna (`USERS`), serta Kode Google Apps Script.
+1. **Autentikasi, Keamanan & Hak Akses Berbasis Peran (`Admin` vs `Petugas`)**
+   - **Admin**: Akses penuh ke seluruh fitur, termasuk Dashboard keuangan lengkap, Data Pelanggan, Input & Revisi Meter, Pembayaran, Riwayat Transaksi (termasuk void/revisi kas & rekonsiliasi kas), Laporan & Arsip Periode, Pengaturan Sistem, Manajemen Pengguna (`USERS`), Reset Data Operasional, serta Kode Google Apps Script.
    - **Petugas**: Fokus pada operasional lapangan (Dashboard tugas ringkas tanpa metrik kas keseluruhan, Data Pelanggan, Input Meter Cepat, Catat Pembayaran & Kwitansi per pelanggan, serta Laporan Pemakaian).
+   - Dilengkapi proteksi *rate-limiting* login bertingkat, token sesi otomatis, dan pencatatan jejak audit (`AUDIT_LOG`).
 
-2. **Pencatatan Meteran & Deteksi Anomali**
+2. **Pencatatan Meteran, Foto Bukti & Deteksi Anomali**
    - Input angka meter bulanan dengan kalkulasi otomatis pemakaian ($m^3$), biaya air, akumulasi tunggakan sebelumnya, dan total tagihan.
-   - Peringatan otomatis apabila angka meter lebih kecil dari meter lalu atau lonjakan pemakaian tidak wajar.
+   - Peringatan dan konfirmasi ulang otomatis apabila angka meter lebih kecil dari meter lalu atau terjadi lonjakan pemakaian melebihi batas wajar (`SETTING!B8`).
+   - Kompresi foto meteran otomatis di browser dan unggah langsung ke folder Google Drive (`FOTO METER AIR`) dengan tautan tersimpan di sheet `INPUT METER`.
    - Dukungan revisi/reset catatan meter (khusus Admin) lengkap dengan jejak log audit.
 
 3. **Kasir Pembayaran, Cicilan & Kwitansi**
@@ -25,24 +27,26 @@ Dirancang responsif untuk **Desktop & Perangkat Mobile (HP)** dengan sistem **Au
 4. **Laporan Multi-Bulan & Tutup Periode**
    - Rekapitulasi periode berjalan dan arsip/rekonstruksi periode sebelumnya.
    - Ekspor laporan ke **PDF** maupun **Excel (`.xlsx`)** per periode atau gabungan seluruh bulan.
-   - Tutup periode bulanan (rollover) otomatis memindahkan Meter Kini menjadi Meter Awal bulan berikutnya dan membawa sisa tunggakan.
+   - Tutup periode bulanan (rollover) otomatis mengarsipkan data bulan berjalan (`ARSIP METER` & `ARSIP PELANGGAN`), memindahkan Meter Kini menjadi Meter Awal bulan berikutnya, dan membawa sisa tunggakan.
 
-5. **Integrasi Google Sheets & Cadangan Data (Backup JSON)**
-   - Terhubung langsung ke Google Spreadsheet melalui REST API (`Api.gs`) dengan autentikasi token sesi dan hashing password (`SHA-256`).
-   - Fitur ekspor/impor cadangan data JSON, titik pulih lokal, dan unduh template Excel multi-sheet.
+5. **Mode Offline, PWA & Cadangan Data (Backup JSON)**
+   - Dapat dipasang langsung ke layar utama HP Android/Desktop sebagai aplikasi (**PWA**).
+   - Transaksi dan pencatatan meter saat sinyal terputus otomatis masuk ke antrean offline dan tersinkronisasi saat perangkat kembali online.
+   - Fitur ekspor/impor cadangan data JSON, unduh template Excel multi-sheet, serta fitur **Reset Data Default** yang mengunduh cadangan JSON otomatis sebelum mengosongkan data operasional.
 
 ---
 
-## Struktur Google Sheets (8 Sheet Terintegrasi)
+## Struktur Google Sheets (9 Sheet Terintegrasi)
 
 1. **`DASHBOARD`** — Ringkasan KPI tarif, periode aktif, total pelanggan, pemakaian air, tagihan berjalan, kas masuk (formula tunggal yang mengecualikan transaksi batal/revisi), dan sisa tunggakan.
 2. **`DATA PELANGGAN`** — Master data pelanggan (`ID`, `Nama Pelanggan`, `Meter Awal`, `Tunggakan`, `Status`).
-3. **`INPUT METER`** — Pencatatan meter periode aktif dengan kalkulasi otomatis pemakaian dan tagihan.
+3. **`INPUT METER`** — Pencatatan meter periode aktif (`A:K`) lengkap dengan kalkulasi otomatis pemakaian, pembekuan tarif per baris tercatat, tagihan, status, dan `LINK FOTO` Google Drive.
 4. **`PEMBAYARAN`** — Log transaksi pembayaran dan status pelunasan per tagihan.
-5. **`RIWAYAT PEMBAYARAN`** — Jurnal kas masuk, revisi meter, penyesuaian rekonsiliasi, dan transaksi dibatalkan.
+5. **`RIWAYAT PEMBAYARAN`** — Jurnal kas masuk (`A:L`), revisi meter, penyesuaian rekonsiliasi, transaksi dibatalkan, serta cap waktu server/klien (`SERVER_TS`, `CLIENT_TS`, `CATATAN`, `KASIR_USERNAME`).
 6. **`LAPORAN`** — Rekapitulasi tagihan dan pemakaian air hingga 500 pelanggan.
-7. **`SETTING`** — Konfigurasi sistem (`Tarif Default`, `Nama Usaha`, `Periode Aktif`, `Alamat Usaha`, `Kontak`, `Catatan Struk`, `Rekening Kasir`).
-8. **`USERS`** — Daftar akun login, hak akses, dan aktivitas terakhir (`ID`, `Username`, `Password`, `Role`, `Nama Lengkap`, `LAST_ACTIVE`); template unduhan menyediakan header tanpa mengekspor password.
+7. **`SETTING`** — Konfigurasi sistem (`Tarif Default`, `Nama Usaha`, `Periode Aktif`, `Alamat Usaha`, `Kontak / No WA`, `Catatan Struk`, `Rekening Kasir`, `Batas Lonjakan Pemakaian (m³)`, `Batas Selisih Rekonsiliasi`).
+8. **`USERS`** — Daftar akun login, hak akses, dan aktivitas terakhir (`ID`, `Username`, `Password`, `Role`, `Nama Lengkap`, `LAST_ACTIVE`); template unduhan hanya mengekspor header tanpa password.
+9. **`AUDIT_LOG`** — Log audit terstruktur (`Timestamp`, `RequestId`, `Username`, `Role`, `Aksi`, `EntityType`, `EntityId`, `Sebelum`, `Sesudah`, `Alasan`, `Meta`) untuk melacak setiap perubahan penting.
 
 ---
 
@@ -52,7 +56,7 @@ Panduan ini ditujukan bagi pemilik atau pengelola usaha yang ingin memperbarui d
 
 ### 1. Arsitektur Sistem (No-Code / Low-Code)
 - **Frontend (Antarmuka Aplikasi):** Diedit langsung melalui **Google AI Studio**, disimpan di repositori **GitHub**, dan di-hosting otomatis oleh **Cloudflare Pages**.
-- **Backend & Database:** Menggunakan **Google Sheets** sebagai basis data dan **Google Apps Script (GAS)** sebagai server API.
+- **Backend & Database:** Menggunakan **Google Sheets** sebagai basis data, **Google Drive** sebagai penyimpanan foto meteran, dan **Google Apps Script (GAS)** sebagai server API.
 
 ### 2. Cara Update Tampilan (Frontend)
 1. Buka project aplikasi Anda di **Google AI Studio**.
@@ -62,7 +66,7 @@ Panduan ini ditujukan bagi pemilik atau pengelola usaha yang ingin memperbarui d
 
 ### 3. Cara Update Server / Database (Backend)
 1. Buka aplikasi, login sebagai **Admin**, lalu masuk ke menu **Setting > Pengaturan Google Apps Script URL > Alat Setup & Developer > Lihat Kode Apps Script** (atau langsung lihat file di root project AI Studio).
-2. Salin (*Copy*) kode terbaru pada masing-masing file di root project: `Setup.gs`, `Code.gs`, dan `Api.gs`.
+2. Salin (*Copy*) kode terbaru pada masing-masing file di root project: `Setup.gs`, `Code.gs`, `Api.gs`, dan `Migrasi.gs`.
 3. Buka Google Spreadsheet Anda, lalu masuk ke editor Apps Script melalui menu **Ekstensi > Apps Script** dan tempel (*Paste*) kode terbaru ke file yang sesuai.
 4. Klik tombol **Deploy** (*Terapkan*) > **Manage deployments** (*Kelola penerapan*) > klik ikon **Edit (Pensil)** > pada pilihan versi pilih **"New version"** (*Versi baru*) > klik **Deploy**.
 
@@ -77,7 +81,7 @@ Panduan ini ditujukan bagi pemilik atau pengelola usaha yang ingin memperbarui d
 ## Panduan Pengembang / Developer (Lokal & Produksi)
 
 ### Prasyarat
-- [Node.js](https://nodejs.org/) versi 18 atau lebih baru.
+- [Node.js](https://nodejs.org) versi 18 atau lebih baru.
 - `npm` (atau package manager yang kompatibel).
 
 ### Menjalankan Secara Lokal
@@ -99,7 +103,7 @@ Buka browser dan akses `http://localhost:3000`.
 ```bash
 npm run build
 ```
-Hasil build statis berada di folder `dist/`, siap di-deploy ke **Vercel**, **Netlify**, **Cloudflare Pages**, atau web server statis lainnya.
+Hasil build statis berada di folder `dist/`, siap di-deploy ke **Cloudflare Pages**, **Vercel**, **Netlify**, atau web server statis lainnya.
 
 ---
 
@@ -109,11 +113,12 @@ Untuk menghubungkan aplikasi dengan Google Spreadsheet Anda secara online:
 
 1. Buat Google Spreadsheet baru (buka `sheets.new` di browser).
 2. Klik menu **Ekstensi** > **Apps Script**.
-3. Buat 3 file skrip di editor Apps Script sesuai file di root project (`Setup.gs`, `Code.gs`, `Api.gs`), atau salin langsung dari menu **Pengaturan > Pengaturan Google Apps Script URL > Alat Setup & Developer > Lihat Kode Apps Script** di dalam aplikasi:
-   - **`Setup.gs`** — Inisialisasi otomatis ke-8 sheet termasuk sheet `USERS`.
+3. Buat 4 file skrip di editor Apps Script sesuai file di root project (`Setup.gs`, `Code.gs`, `Api.gs`, `Migrasi.gs`), atau salin langsung dari menu **Setting > Pengaturan Google Apps Script URL > Alat Setup & Developer > Lihat Kode Apps Script** di dalam aplikasi:
+   - **`Setup.gs`** — Inisialisasi otomatis ke-9 sheet (termasuk `USERS` dan `AUDIT_LOG`) tanpa menghapus data yang sudah ada.
    - **`Code.gs`** — Menu kustom `💧 AIR System` dan seluruh logika operasional Google Sheets.
    - **`Api.gs`** — Endpoint `doGet` & `doPost` Web App dengan autentikasi login, token sesi, hashing password, dan sinkronisasi data.
-4. Di editor Apps Script, pilih file `Setup.gs`, pilih fungsi **`setupSemuaSheet`** pada dropdown fungsi di bagian atas, lalu klik **Jalankan** (*Run*) dan berikan izin akses Spreadsheet.
+   - **`Migrasi.gs`** — Skrip migrasi skema V2 (`migrasiV2DryRun` & `migrasiV2`) untuk memperbarui spreadsheet versi lama secara aman.
+4. Di editor Apps Script, pilih file `Setup.gs`, pilih fungsi **`setupSemuaSheet`** pada dropdown fungsi di bagian atas, lalu klik **Jalankan** (*Run*) dan berikan izin akses Spreadsheet & Drive.
 5. Klik tombol **Terapkan** (*Deploy*) > **Penerapan baru** (*New deployment*):
    - Jenis: **Aplikasi Web** (*Web app*)
    - Jalankan sebagai (*Execute as*): **Saya** (*Me*)
@@ -126,4 +131,4 @@ Untuk menghubungkan aplikasi dengan Google Spreadsheet Anda secara online:
 
 Tidak ada kredensial bawaan yang disimpan di dalam kode. Saat pertama kali dibuka tanpa URL Web App dan belum ada akun lokal, halaman login akan menyediakan formulir untuk membuat akun **Admin** pertama (password langsung di-hash dengan `SHA-256`) atau memasukkan URL Web App yang sudah aktif.
 
-> **Penting:** Tambahkan akun Admin dan Petugas tambahan melalui menu **Setting > Manajemen Pengguna** atau langsung pada sheet `USERS` di Google Sheets. Gunakan password unik yang kuat untuk setiap akun.
+> **Penting:** Tambahkan akun Admin dan Petugas tambahan melalui menu **Setting > Manajemen Pengguna** atau langsung pada sheet `USERS` di Google Sheets. Gunakan password unik minimal 8 karakter untuk setiap akun.

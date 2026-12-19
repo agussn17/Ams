@@ -604,7 +604,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
             <span>Pengaturan Akun</span>
           </h2>
           <p className="text-xs text-slate-400 mt-1">
-            Kelola keamanan password akun Anda dan akses panduan penggunaan aplikasi.
+            Kelola keamanan password dan sesi akun Anda.
           </p>
         </div>
 
@@ -630,14 +630,6 @@ export const SettingView: React.FC<SettingViewProps> = ({
                 <span>Ganti Password Saya</span>
               </button>
             )}
-            <button
-              type="button"
-              onClick={onOpenGuide}
-              className="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold px-4 py-2.5 rounded-xl flex items-center gap-2 transition-colors cursor-pointer"
-            >
-              <BookOpen className="w-4 h-4 text-purple-400" />
-              <span>Panduan</span>
-            </button>
             {canInstall && (
               <button
                 type="button"

@@ -429,6 +429,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   </div>
                 </div>
               </div>
+
+              <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 space-y-2 text-xs">
+                <p className="font-semibold text-emerald-400 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>Tips Praktis Lapangan</span>
+                </p>
+                <ul className="space-y-1.5 text-slate-300 list-disc pl-4">
+                  <li>
+                    <strong className="text-white">Teliti Sebelum Simpan:</strong> Akun Petugas tidak memiliki akses tombol Revisi—jika terlanjur salah input angka meter atau nominal bayar, segera hubungi Admin untuk koreksi.
+                  </li>
+                  <li>
+                    <strong className="text-white">Cek Peringatan Lonjakan:</strong> Periksa ulang digit meteran jika muncul peringatan pemakaian tinggi (&gt; {settings.batasLonjakan || 40} m³) agar tidak kelebihan angka nol.
+                  </li>
+                  <li>
+                    <strong className="text-white">Lampirkan Foto Meteran:</strong> Biasakan memotret angka meter fisik saat mencatat agar tersedia bukti visual jika perlu dicek Admin.
+                  </li>
+                </ul>
+              </div>
             </div>
 
             <button

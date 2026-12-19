@@ -1,11 +1,13 @@
-const PAGE_CACHE = 'air-pages-v1';
-const ASSET_CACHE = 'air-assets-v1';
+const PAGE_CACHE = 'air-pages-v2';
+const ASSET_CACHE = 'air-assets-v2';
 const CACHE_PREFIX = 'air-';
 const PRECACHE_ASSETS = [
   '/manifest.webmanifest',
   '/air-icon.svg',
   '/icon-192.png',
-  '/icon-512.png'
+  '/icon-512.png',
+  '/apple-touch-icon.png',
+  '/favicon.png'
 ];
 
 self.addEventListener('install', (event) => {

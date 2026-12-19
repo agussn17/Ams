@@ -5,14 +5,15 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>AIR Management System</title>
     <meta name="description" content="Sistem manajemen distribusi air terpadu." />
-    <meta name="theme-color" content="#0ea5e9" />
+    <meta name="theme-color" content="#0891b2" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <meta property="og:title" content="AIR Management System" />
     <meta property="og:description" content="Sistem manajemen distribusi air terpadu." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" type="image/svg+xml" href="/air-icon.svg" />
-    <link rel="apple-touch-icon" href="/icon-192.png" />
+    <link rel="icon" type="image/png" sizes="64x64" href="/favicon.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
@@ -35,6 +36,12 @@
             ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
             : preference;
       })();
+    </script>
+    <script>
+      window.addEventListener('beforeinstallprompt', (e) => {
+        e.preventDefault();
+        window.__deferredInstallPrompt = e;
+      });
     </script>
   </head>
   <body class="bg-slate-900 text-slate-100 antialiased selection:bg-cyan-500 selection:text-white min-h-screen">

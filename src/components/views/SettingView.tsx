@@ -42,6 +42,7 @@ import {
 import { formatPeriode, formatRupiah } from '../../utils/formatters';
 import { filterTransactionsByPeriod } from '../../utils/periodReports';
 import { MIN_PASSWORD_LENGTH, validateNewPassword } from '../../utils/auth';
+import { usePwaInstall } from '../../hooks/usePwaInstall';
 
 interface SettingViewProps {
   settings: SystemSettings;
@@ -123,6 +124,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
   onShowToast
 }) => {
   const isAdmin = !currentUser || currentUser.role === 'admin';
+  const { canInstall, promptInstall } = usePwaInstall();
   const formattedActivePeriode = formatPeriode(settings.periodeAktif) || settings.periodeAktif;
   const [formSettings, setFormSettings] = useState<SystemSettings>({
     ...settings,
@@ -636,6 +638,18 @@ export const SettingView: React.FC<SettingViewProps> = ({
               <BookOpen className="w-4 h-4 text-purple-400" />
               <span>Panduan</span>
             </button>
+            {canInstall && (
+              <button
+                type="button"
+                onClick={() => {
+                  void promptInstall();
+                }}
+                className="bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 hover:border-cyan-500/40 text-xs font-semibold px-4 py-2.5 rounded-xl flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                <Download className="w-4 h-4" />
+                <span>Install Aplikasi</span>
+              </button>
+            )}
             {onLogout && (
               <button
                 type="button"
@@ -770,6 +784,24 @@ export const SettingView: React.FC<SettingViewProps> = ({
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-white">Riwayat Transaksi</p>
                 <p className="text-[11px] text-slate-400 truncate">Log lengkap &amp; pembatalan</p>
+              </div>
+            </button>
+          )}
+
+          {canInstall && (
+            <button
+              type="button"
+              onClick={() => {
+                void promptInstall();
+              }}
+              className="flex items-center gap-3 p-3.5 rounded-xl bg-slate-950 hover:bg-slate-800/80 border border-slate-800 hover:border-cyan-500/40 text-left transition-colors cursor-pointer"
+            >
+              <div className="w-9 h-9 rounded-lg bg-cyan-500/15 text-cyan-400 flex items-center justify-center shrink-0">
+                <Download className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-white">Install Aplikasi</p>
+                <p className="text-[11px] text-slate-400 truncate">Pasang ke layar utama</p>
               </div>
             </button>
           )}

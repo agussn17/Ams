@@ -10,7 +10,8 @@ import {
   Loader2,
   ShieldCheck,
   Globe,
-  UserPlus
+  UserPlus,
+  Download
 } from 'lucide-react';
 import { AppUser, AuthSessionUser } from '../types';
 import {
@@ -22,6 +23,7 @@ import {
   verifyLocalUserPassword
 } from '../utils/auth';
 import { ThemeSwitcher } from './ThemeSwitcher';
+import { usePwaInstall } from '../hooks/usePwaInstall';
 
 interface LoginViewProps {
   webAppUrl?: string;
@@ -48,6 +50,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const normalizedUrl = (webAppUrl || '').trim();
   const hasValidRemote = isValidHttpUrl(normalizedUrl);
   const needsFirstRunSetup = !hasValidRemote && localUsers.length === 0;
+  const { canInstall, promptInstall } = usePwaInstall();
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -490,6 +493,21 @@ export const LoginView: React.FC<LoginViewProps> = ({
               )}
             </button>
           </form>
+        )}
+
+        {canInstall && (
+          <div className="pt-4 border-t border-slate-800">
+            <button
+              type="button"
+              onClick={() => {
+                void promptInstall();
+              }}
+              className="w-full bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 hover:border-cyan-500/40 font-semibold py-2.5 px-4 rounded-xl transition-colors flex items-center justify-center gap-2 text-xs cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              <span>Install Aplikasi</span>
+            </button>
+          </div>
         )}
       </div>
     </main>

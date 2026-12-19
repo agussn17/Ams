@@ -9,9 +9,10 @@ import {
   User,
   History,
   X,
-  ArrowRight
+  ArrowRight,
+  Edit3
 } from 'lucide-react';
-import { Customer, MeterRecord, PaymentTransaction, SystemSettings, UserRole } from '../../types';
+import { Customer, MeterRecord, PaymentTransaction, RevisionRequest, SystemSettings, UserRole } from '../../types';
 import {
   formatPeriode,
   formatTanggal,
@@ -21,12 +22,22 @@ import {
   isRevisionLogMethod,
   safeOpenWhatsApp
 } from '../../utils/formatters';
-import { filterTransactionsByPeriod } from '../../utils/periodReports';
+import { filterTransactionsByPeriod, getTxMonthKey, periodNameToKey } from '../../utils/periodReports';
+import { PaymentRevisionModal } from '../modals/PaymentRevisionModal';
 
 interface PembayaranViewProps {
   customers: Customer[];
   meterRecords: MeterRecord[];
   transactions?: PaymentTransaction[];
+  revisionRequests?: RevisionRequest[];
+  onSubmitRevisionRequest?: (payload: {
+    tipe: 'REVISI_BAYAR' | 'BATAL_BAYAR';
+    targetId: string;
+    namaPelanggan: string;
+    dataLama: Record<string, unknown>;
+    dataBaru: Record<string, unknown>;
+    alasan: string;
+  }) => void;
   settings: SystemSettings;
   onProcessPayment: (transaction: PaymentTransaction) => void;
   selectedCustomerId?: string;
@@ -41,6 +52,8 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
   customers,
   meterRecords,
   transactions = [],
+  revisionRequests = [],
+  onSubmitRevisionRequest,
   settings,
   onProcessPayment,
   selectedCustomerId: initialId,
@@ -55,6 +68,16 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
   );
   const [historySearch, setHistorySearch] = useState('');
   const [showAllPeriods, setShowAllPeriods] = useState(false);
+  const [revisionTx, setRevisionTx] = useState<PaymentTransaction | null>(null);
+  const [isRevisionModalOpen, setIsRevisionModalOpen] = useState(false);
+  const pendingTxIds = useMemo(
+    () => new Set(
+      revisionRequests
+        .filter(r => r.status === 'PENDING' && (r.tipe === 'REVISI_BAYAR' || r.tipe === 'BATAL_BAYAR'))
+        .map(r => String(r.targetId || '').trim().toUpperCase())
+    ),
+    [revisionRequests]
+  );
 
   useEffect(() => {
     if (initialId) {
@@ -562,6 +585,19 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                   ) : (
                     filteredHistory.map((tx) => {
                       const isVoid = tx.isCancelled || tx.statusPembayaran === 'DIBATALKAN';
+                      const isAdjustment = String(tx.metode || '').toUpperCase() === 'PENYESUAIAN';
+                      const isRevLog = isRevisionLogMethod(tx.metode);
+                      const txKey = getTxMonthKey(tx);
+                      const activeKey = periodNameToKey(displayPeriode);
+                      const isActivePeriod = Boolean(txKey && activeKey && txKey === activeKey);
+                      const canRequestRevision =
+                        userRole === 'petugas' &&
+                        !isVoid &&
+                        !isAdjustment &&
+                        !isRevLog &&
+                        isActivePeriod &&
+                        Boolean(onSubmitRevisionRequest);
+                      const hasPendingRev = pendingTxIds.has(String(tx.noTransaksi || '').trim().toUpperCase());
                       return (
                         <tr
                           key={tx.noTransaksi}
@@ -606,6 +642,26 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                           </td>
                           <td className="py-2.5 px-3 text-center whitespace-nowrap">
                             <div className="flex items-center justify-center gap-1.5">
+                              {canRequestRevision && (
+                                hasPendingRev ? (
+                                  <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-semibold">
+                                    Menunggu ACC
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setRevisionTx(tx);
+                                      setIsRevisionModalOpen(true);
+                                    }}
+                                    className="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-[10px] font-semibold flex items-center gap-1 cursor-pointer"
+                                    title="Ajukan Revisi ke Admin"
+                                  >
+                                    <Edit3 className="w-3 h-3" />
+                                    <span className="hidden xl:inline">Ajukan Revisi</span>
+                                  </button>
+                                )
+                              )}
                               <button
                                 type="button"
                                 onClick={() => onPrintReceipt(tx)}
@@ -634,6 +690,27 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Modal Pengajuan Revisi Pembayaran (Non-Admin Request Mode) */}
+      <PaymentRevisionModal
+        isOpen={isRevisionModalOpen}
+        onClose={() => {
+          setIsRevisionModalOpen(false);
+          setRevisionTx(null);
+        }}
+        transaction={revisionTx}
+        customerBalance={
+          revisionTx
+            ? (meterRecords.find(m => m.id === revisionTx.idPelanggan)?.sisaTagihan ??
+              customers.find(c => c.id === revisionTx.idPelanggan)?.tunggakan)
+            : undefined
+        }
+        settings={settings}
+        onSaveRevision={() => {}}
+        onCancelTransaction={() => {}}
+        onSubmitRevisionRequest={onSubmitRevisionRequest}
+        userRole={userRole}
+      />
     </div>
   );
 };

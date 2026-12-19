@@ -20,7 +20,7 @@ import {
   Loader2,
   ExternalLink
 } from 'lucide-react';
-import { Customer, MeterRecord, PaymentTransaction, SystemSettings, UserRole } from '../../types';
+import { Customer, MeterRecord, PaymentTransaction, RevisionRequest, SystemSettings, UserRole } from '../../types';
 import { formatPeriode, formatRupiah, formatNumber, generateWhatsAppMessage, isSafeMeterPhotoRef, safeOpenWhatsApp } from '../../utils/formatters';
 import { estimateBase64Bytes, compressMeterPhoto } from '../../utils/photoLoader';
 import { useResolvedMeterPhoto } from '../../hooks/useResolvedMeterPhoto';
@@ -44,6 +44,15 @@ interface InputMeterViewProps {
   onSelectCustomerForPayment: (customerId: string) => void;
   initialSelectedCustomerId?: string;
   transactions?: PaymentTransaction[];
+  revisionRequests?: RevisionRequest[];
+  onSubmitRevisionRequest?: (payload: {
+    tipe: 'REVISI_METER' | 'RESET_METER';
+    targetId: string;
+    namaPelanggan: string;
+    dataLama: Record<string, unknown>;
+    dataBaru: Record<string, unknown>;
+    alasan: string;
+  }) => void;
   onRequestConfirm?: (title: string, message: string, onConfirm: () => void, confirmText?: string, isDanger?: boolean) => void;
   onShowToast?: (message: string, type?: 'success' | 'error' | 'warning' | 'info', title?: string) => void;
   userRole?: UserRole;
@@ -62,6 +71,8 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
   onSelectCustomerForPayment,
   initialSelectedCustomerId,
   transactions = [],
+  revisionRequests = [],
+  onSubmitRevisionRequest,
   onRequestConfirm,
   onShowToast,
   userRole = 'admin',
@@ -70,6 +81,12 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
   authToken
 }) => {
   const isAdmin = userRole === 'admin';
+  const isPencatat = userRole === 'pencatat';
+  const pendingMeterIds = new Set(
+    revisionRequests
+      .filter(r => r.status === 'PENDING' && (r.tipe === 'REVISI_METER' || r.tipe === 'RESET_METER'))
+      .map(r => String(r.targetId || '').trim().toUpperCase())
+  );
   const [searchTerm, setSearchTerm] = useState('');
   const [filterMode, setFilterMode] = useState<'all' | 'unrecorded' | 'recorded' | 'revised'>('all');
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>(
@@ -426,8 +443,27 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
           )}
 
           {activeMeterRecord?.isRecorded && !isAdmin && (
-            <div className="p-3 bg-slate-950 border border-slate-800 rounded-xl text-xs text-slate-300">
-              Catatan meter periode ini sudah tersimpan ({activeMeterRecord.meterKini} m³). Perubahan/revisi hanya dapat dilakukan oleh Admin.
+            <div className="p-3 bg-slate-950 border border-slate-800 rounded-xl text-xs text-slate-300 space-y-2">
+              <p>
+                Catatan meter periode ini sudah tersimpan ({formatNumber(activeMeterRecord.meterKini)} m³). Perubahan langsung hanya oleh Admin.
+              </p>
+              {pendingMeterIds.has(activeMeterRecord.id.trim().toUpperCase()) ? (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[11px] font-semibold">
+                  <History className="w-3 h-3" />
+                  <span>Menunggu ACC Admin</span>
+                </span>
+              ) : (
+                onSubmitRevisionRequest && (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenRevision(activeMeterRecord)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-[11px] font-semibold transition-colors cursor-pointer"
+                  >
+                    <Edit3 className="w-3 h-3" />
+                    <span>Ajukan Revisi</span>
+                  </button>
+                )
+              )}
             </div>
           )}
 
@@ -721,21 +757,24 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
 
           {activeMeterRecord && (
             <div className="pt-3 border-t border-slate-800 flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => onSelectCustomerForPayment(selectedCustomerId)}
-                className="flex-1 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-400 py-2.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <CreditCard className="w-3.5 h-3.5" />
-                <span>Lanjut ke Pembayaran</span>
-              </button>
+              {!isPencatat && (
+                <button
+                  type="button"
+                  onClick={() => onSelectCustomerForPayment(selectedCustomerId)}
+                  className="flex-1 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-400 py-2.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <CreditCard className="w-3.5 h-3.5" />
+                  <span>Lanjut ke Pembayaran</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => handleSendWA(activeMeterRecord)}
-                className="p-2.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-400 rounded-xl transition-colors cursor-pointer"
+                className={`${isPencatat ? 'flex-1 flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-semibold' : 'p-2.5'} bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-400 rounded-xl transition-colors cursor-pointer`}
                 title="Kirim Tagihan WhatsApp"
               >
                 <Send className="w-4 h-4" />
+                {isPencatat && <span>Kirim Rincian WhatsApp</span>}
               </button>
             </div>
           )}
@@ -924,6 +963,20 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
                                     <Edit3 className="w-3 h-3" />
                                     <span className="hidden xl:inline">Revisi</span>
                                   </button>
+                                ) : pendingMeterIds.has(m.id.trim().toUpperCase()) ? (
+                                  <span className="px-2 py-1 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-semibold whitespace-nowrap">
+                                    Menunggu ACC
+                                  </span>
+                                ) : onSubmitRevisionRequest ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenRevision(m)}
+                                    className="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 transition-colors flex items-center gap-1 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                                    title="Ajukan Revisi ke Admin"
+                                  >
+                                    <Edit3 className="w-3 h-3" />
+                                    <span className="hidden xl:inline">Ajukan Revisi</span>
+                                  </button>
                                 ) : (
                                   <span className="px-2 py-1 text-[11px] font-semibold text-emerald-400">
                                     Selesai
@@ -947,14 +1000,16 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
                               >
                                 <Send className="w-3 h-3" />
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => onSelectCustomerForPayment(m.id)}
-                                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-400 transition-colors cursor-pointer"
-                                title="Bayar"
-                              >
-                                <CreditCard className="w-3 h-3" />
-                              </button>
+                              {!isPencatat && (
+                                <button
+                                  type="button"
+                                  onClick={() => onSelectCustomerForPayment(m.id)}
+                                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-400 transition-colors cursor-pointer"
+                                  title="Bayar"
+                                >
+                                  <CreditCard className="w-3 h-3" />
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -993,6 +1048,8 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
           setSaveSuccessMsg(`Pencatatan meter pelanggan ${id} telah dibatalkan.`);
           setTimeout(() => setSaveSuccessMsg(''), 4500);
         }}
+        onSubmitRevisionRequest={onSubmitRevisionRequest}
+        userRole={userRole}
         webAppUrl={webAppUrl}
         authToken={authToken}
         currentUserName={currentUserName}

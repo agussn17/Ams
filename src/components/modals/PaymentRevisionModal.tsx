@@ -7,7 +7,7 @@ import {
   Ban,
   Receipt
 } from 'lucide-react';
-import { PaymentTransaction, SystemSettings } from '../../types';
+import { PaymentTransaction, SystemSettings, UserRole } from '../../types';
 import { formatRupiah, formatNumber, formatPeriode } from '../../utils/formatters';
 import { getTxMonthKey, periodNameToKey } from '../../utils/periodReports';
 
@@ -27,6 +27,15 @@ interface PaymentRevisionModalProps {
     allowClosedPeriod?: boolean
   ) => void;
   onCancelTransaction: (noTransaksi: string, reason: string, allowClosedPeriod?: boolean) => void;
+  onSubmitRevisionRequest?: (payload: {
+    tipe: 'REVISI_BAYAR' | 'BATAL_BAYAR';
+    targetId: string;
+    namaPelanggan: string;
+    dataLama: Record<string, unknown>;
+    dataBaru: Record<string, unknown>;
+    alasan: string;
+  }) => void;
+  userRole?: UserRole;
 }
 
 const COMMON_PAYMENT_REASONS = [
@@ -45,8 +54,11 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
   customerBalance,
   settings,
   onSaveRevision,
-  onCancelTransaction
+  onCancelTransaction,
+  onSubmitRevisionRequest,
+  userRole = 'admin'
 }) => {
+  const isRequestMode = userRole !== 'admin';
   const [jumlahBayar, setJumlahBayar] = useState<string>(
     transaction?.jumlahBayar && transaction.jumlahBayar > 0 ? String(transaction.jumlahBayar) : ''
   );
@@ -146,6 +158,29 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
       return;
     }
 
+    if (isRequestMode && onSubmitRevisionRequest) {
+      onSubmitRevisionRequest({
+        tipe: 'REVISI_BAYAR',
+        targetId: transaction.noTransaksi,
+        namaPelanggan: transaction.namaPelanggan,
+        dataLama: {
+          jumlahBayar: oldBayar,
+          metode: transaction.metode,
+          kasir: transaction.kasir,
+          keterangan: transaction.keterangan
+        },
+        dataBaru: {
+          jumlahBayar: numBayar,
+          metode,
+          kasir,
+          keterangan
+        },
+        alasan: finalReason
+      });
+      onClose();
+      return;
+    }
+
     onSaveRevision(
       transaction.noTransaksi,
       numBayar,
@@ -172,6 +207,29 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
       setErrorMsg(`Centang persetujuan pembatalan periode tertutup (${txMonthKey}) sebelum melanjutkan.`);
       return;
     }
+    if (isRequestMode && onSubmitRevisionRequest) {
+      onSubmitRevisionRequest({
+        tipe: 'BATAL_BAYAR',
+        targetId: transaction.noTransaksi,
+        namaPelanggan: transaction.namaPelanggan,
+        dataLama: {
+          jumlahBayar: oldBayar,
+          metode: transaction.metode,
+          kasir: transaction.kasir,
+          keterangan: transaction.keterangan
+        },
+        dataBaru: {
+          jumlahBayar: 0,
+          metode: transaction.metode,
+          kasir: transaction.kasir,
+          keterangan: `Dibatalkan: ${trimmedCancelReason}`
+        },
+        alasan: trimmedCancelReason
+      });
+      setIsCancelConfirmOpen(false);
+      onClose();
+      return;
+    }
     onCancelTransaction(
       transaction.noTransaksi,
       trimmedCancelReason,
@@ -191,7 +249,7 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
             </div>
             <div>
               <h3 className="text-base font-bold text-white flex items-center gap-2">
-                <span>Revisi Catatan Pembayaran</span>
+                <span>{isRequestMode ? 'Ajukan Revisi Pembayaran' : 'Revisi Catatan Pembayaran'}</span>
                 <span className="text-xs font-mono bg-slate-800 text-slate-300 border border-slate-700 px-2 py-0.5 rounded-full">
                   {transaction.noTransaksi}
                 </span>
@@ -215,6 +273,15 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
             <div className="p-3 bg-rose-500/15 border border-rose-500/40 rounded-xl text-xs text-rose-300 flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
               <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {isRequestMode && (
+            <div className="p-3 bg-cyan-500/10 border border-cyan-500/30 rounded-xl text-xs text-cyan-200 flex items-start gap-2">
+              <History className="w-4 h-4 shrink-0 text-cyan-400 mt-0.5" />
+              <span>
+                Perubahan tidak langsung mengubah kas utama. Pengajuan akan dikirim ke antrean <strong>Persetujuan Admin</strong> untuk ditinjau terlebih dahulu.
+              </span>
             </div>
           )}
 
@@ -479,9 +546,13 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
               <div className="flex items-start gap-2.5">
                 <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
                 <div>
-                  <h4 className="text-xs font-bold text-white">Konfirmasi Batalkan Transaksi Ini (Void)</h4>
+                  <h4 className="text-xs font-bold text-white">
+                    {isRequestMode ? 'Ajukan Pembatalan Transaksi' : 'Konfirmasi Batalkan Transaksi Ini (Void)'}
+                  </h4>
                   <p className="text-[11px] text-slate-300 mt-0.5">
-                    Uang masuk sebesar <strong className="text-emerald-400">{formatRupiah(transaction.jumlahBayar)}</strong> akan dibatalkan, dan tagihan pelanggan <strong className="text-white">{transaction.namaPelanggan}</strong> akan dikembalikan utuh ke status belum bayar.
+                    {isRequestMode
+                      ? <>Pengajuan ini meminta Admin membatalkan pembayaran <strong className="text-emerald-400">{formatRupiah(transaction.jumlahBayar)}</strong> milik <strong className="text-white">{transaction.namaPelanggan}</strong>.</>
+                      : <>Uang masuk sebesar <strong className="text-emerald-400">{formatRupiah(transaction.jumlahBayar)}</strong> akan dibatalkan, dan tagihan pelanggan <strong className="text-white">{transaction.namaPelanggan}</strong> akan dikembalikan utuh ke status belum bayar.</>}
                   </p>
                 </div>
               </div>
@@ -521,22 +592,22 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
                   className="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-rose-600 hover:bg-rose-500 disabled:bg-slate-700 disabled:text-slate-400 disabled:cursor-not-allowed text-white flex items-center gap-1.5"
                 >
                   <Ban className="w-3.5 h-3.5" />
-                  <span>Ya, Batalkan Transaksi</span>
+                  <span>{isRequestMode ? 'Ya, Ajukan Pembatalan' : 'Ya, Batalkan Transaksi'}</span>
                 </button>
               </div>
             </div>
           ) : (
-            <div className="pt-2 border-t border-slate-700/60 flex items-center justify-between">
+            <div className="pt-2 border-t border-slate-700/60 flex flex-wrap items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={() => setIsCancelConfirmOpen(true)}
                 className="text-xs text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5"
               >
                 <Ban className="w-3.5 h-3.5" />
-                <span>Batalkan Transaksi (Void)</span>
+                <span>{isRequestMode ? 'Ajukan Pembatalan Transaksi' : 'Batalkan Transaksi (Void)'}</span>
               </button>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 ml-auto">
                 <button
                   type="button"
                   onClick={onClose}
@@ -550,7 +621,7 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
                   className="bg-cyan-600 hover:bg-cyan-500 disabled:bg-slate-700 disabled:text-slate-400 disabled:shadow-none disabled:cursor-not-allowed text-white font-bold px-5 py-2 rounded-xl text-xs flex items-center gap-1.5 shadow-lg shadow-cyan-600/20 cursor-pointer"
                 >
                   <Save className="w-4 h-4" />
-                  <span>Simpan Revisi Pembayaran</span>
+                  <span>{isRequestMode ? 'Kirim Pengajuan' : 'Simpan Revisi Pembayaran'}</span>
                 </button>
               </div>
             </div>

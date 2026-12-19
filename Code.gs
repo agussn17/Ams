@@ -2114,7 +2114,8 @@ function resetSemuaDataOperasional_(ss) {
     "DATA PELANGGAN",
     "INPUT METER",
     "PEMBAYARAN",
-    "RIWAYAT PEMBAYARAN"
+    "RIWAYAT PEMBAYARAN",
+    "PENGAJUAN_REVISI"
   ];
   var beforeCounts = {};
   var clearedSheets = [];

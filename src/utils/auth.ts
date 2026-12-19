@@ -40,7 +40,10 @@ export async function verifyLocalUserPassword(plainText: string, user: AppUser):
 }
 
 export function normalizeUserRole(role: unknown): UserRole {
-  return String(role || '').trim().toLowerCase() === 'admin' ? 'admin' : 'petugas';
+  const normalized = String(role || '').trim().toLowerCase();
+  if (normalized === 'admin') return 'admin';
+  if (normalized === 'pencatat') return 'pencatat';
+  return 'petugas';
 }
 
 export function stripUserSecrets(user: AppUser): Omit<AppUser, 'passwordHash'> {

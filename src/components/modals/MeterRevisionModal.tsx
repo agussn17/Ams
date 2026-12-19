@@ -12,7 +12,7 @@ import {
   Image as ImageIcon,
   ExternalLink
 } from 'lucide-react';
-import { Customer, MeterRecord, SystemSettings } from '../../types';
+import { Customer, MeterRecord, SystemSettings, UserRole } from '../../types';
 import { formatRupiah, formatNumber, isSafeMeterPhotoRef } from '../../utils/formatters';
 import { compressMeterPhoto } from '../../utils/photoLoader';
 import { useResolvedMeterPhoto } from '../../hooks/useResolvedMeterPhoto';
@@ -32,6 +32,15 @@ interface MeterRevisionModalProps {
     petugas?: string
   ) => void;
   onResetRecord: (id: string, reason: string) => void;
+  onSubmitRevisionRequest?: (payload: {
+    tipe: 'REVISI_METER' | 'RESET_METER';
+    targetId: string;
+    namaPelanggan: string;
+    dataLama: Record<string, unknown>;
+    dataBaru: Record<string, unknown>;
+    alasan: string;
+  }) => void;
+  userRole?: UserRole;
   webAppUrl?: string;
   authToken?: string;
   currentUserName?: string;
@@ -53,10 +62,13 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
   settings,
   onSaveRevision,
   onResetRecord,
+  onSubmitRevisionRequest,
+  userRole = 'admin',
   webAppUrl,
   authToken,
   currentUserName
 }) => {
+  const isRequestMode = userRole !== 'admin';
   const [meterKini, setMeterKini] = useState<string>(record?.meterKini !== undefined ? String(record.meterKini) : '');
   const [meterLalu, setMeterLalu] = useState<string>(record?.meterLalu !== undefined ? String(record.meterLalu) : '');
   const [isEditMeterLalu, setIsEditMeterLalu] = useState(false);
@@ -166,6 +178,29 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
       return;
     }
 
+    if (isRequestMode && onSubmitRevisionRequest) {
+      onSubmitRevisionRequest({
+        tipe: 'REVISI_METER',
+        targetId: record.id,
+        namaPelanggan: record.nama,
+        dataLama: {
+          meterLalu: record.meterLalu,
+          meterKini: record.meterKini,
+          pemakaian: oldPemakaian,
+          totalTagihan: record.totalTagihan
+        },
+        dataBaru: {
+          meterLalu: numMeterLalu,
+          meterKini: numMeterKini,
+          pemakaian: newPemakaian,
+          totalTagihan: newTotalTagihan
+        },
+        alasan: finalReason
+      });
+      onClose();
+      return;
+    }
+
     onSaveRevision(
       record.id,
       numMeterKini,
@@ -187,6 +222,29 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
       setErrorMsg('Alasan pembatalan catatan meter wajib diisi minimal 5 karakter.');
       return;
     }
+    if (isRequestMode && onSubmitRevisionRequest) {
+      onSubmitRevisionRequest({
+        tipe: 'RESET_METER',
+        targetId: record.id,
+        namaPelanggan: record.nama,
+        dataLama: {
+          meterLalu: record.meterLalu,
+          meterKini: record.meterKini,
+          pemakaian: oldPemakaian,
+          totalTagihan: record.totalTagihan
+        },
+        dataBaru: {
+          meterLalu: record.meterLalu,
+          meterKini: record.meterLalu,
+          pemakaian: 0,
+          totalTagihan: tunggakanLalu
+        },
+        alasan: trimmedResetReason
+      });
+      setIsResetConfirmOpen(false);
+      onClose();
+      return;
+    }
     onResetRecord(record.id, trimmedResetReason);
     setIsResetConfirmOpen(false);
     onClose();
@@ -202,7 +260,7 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
             </div>
             <div>
               <h3 className="text-base font-bold text-white flex items-center gap-2">
-                <span>Revisi & Koreksi Catatan Meter</span>
+                <span>{isRequestMode ? 'Ajukan Revisi Meter' : 'Revisi & Koreksi Catatan Meter'}</span>
                 <span className="text-xs font-mono bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 px-2 py-0.5 rounded-full">
                   {record.id}
                 </span>
@@ -226,6 +284,15 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
             <div className="p-3 bg-rose-500/15 border border-rose-500/40 rounded-xl text-xs text-rose-300 flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
               <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {isRequestMode && (
+            <div className="p-3 bg-cyan-500/10 border border-cyan-500/30 rounded-xl text-xs text-cyan-200 flex items-start gap-2">
+              <History className="w-4 h-4 shrink-0 text-cyan-400 mt-0.5" />
+              <span>
+                Perubahan tidak langsung mengubah data utama. Pengajuan akan masuk ke antrean <strong>Persetujuan Admin</strong> untuk ditinjau terlebih dahulu.
+              </span>
             </div>
           )}
 
@@ -436,9 +503,9 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
                 <Camera className="w-4 h-4 text-cyan-400" />
-                <span>Foto Bukti Fisik Meteran (Opsional)</span>
+                <span>{isRequestMode ? 'Foto Bukti Meteran (Hanya Lihat)' : 'Foto Bukti Fisik Meteran (Opsional)'}</span>
               </span>
-              {fotoMeter && (
+              {!isRequestMode && fotoMeter && (
                 <button
                   type="button"
                   onClick={() => {
@@ -480,12 +547,14 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
                     {thumbPhoto.isLoading ? 'Memuat foto...' : 'Foto bukti terlampir'}
                   </span>
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                    <label
-                      htmlFor="camera-revision"
-                      className="text-[11px] text-cyan-400 hover:text-cyan-300 cursor-pointer underline"
-                    >
-                      Ganti dengan foto baru
-                    </label>
+                    {!isRequestMode && (
+                      <label
+                        htmlFor="camera-revision"
+                        className="text-[11px] text-cyan-400 hover:text-cyan-300 cursor-pointer underline"
+                      >
+                        Ganti dengan foto baru
+                      </label>
+                    )}
                     {thumbPhoto.driveViewUrl && (
                       <a
                         href={thumbPhoto.driveViewUrl}
@@ -500,6 +569,10 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
                   </div>
                 </div>
               </div>
+            ) : isRequestMode ? (
+              <p className="text-[11px] text-slate-400 italic py-1">
+                Tidak ada foto bukti meteran yang terlampir.
+              </p>
             ) : (
               <label
                 htmlFor="camera-revision"
@@ -510,16 +583,18 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
               </label>
             )}
 
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*"
-              onChange={handlePhotoCapture}
-              className="hidden"
-              id="camera-revision"
-            />
+            {!isRequestMode && (
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handlePhotoCapture}
+                className="hidden"
+                id="camera-revision"
+              />
+            )}
 
-            {photoErrorMsg && (
+            {!isRequestMode && photoErrorMsg && (
               <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5 flex items-start gap-1.5">
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-400 mt-0.5" />
                 <span>{photoErrorMsg}</span>
@@ -621,9 +696,13 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
               <div className="flex items-start gap-2.5">
                 <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
                 <div>
-                  <h4 className="text-xs font-bold text-white">Konfirmasi Batalkan Catatan Meter</h4>
+                  <h4 className="text-xs font-bold text-white">
+                    {isRequestMode ? 'Ajukan Pembatalan Catatan Meter' : 'Konfirmasi Batalkan Catatan Meter'}
+                  </h4>
                   <p className="text-[11px] text-slate-300 mt-0.5">
-                    Tindakan ini akan mengembalikan status pelanggan <strong className="text-white">{record.nama}</strong> menjadi <strong>"Belum Dicatat"</strong> dan mengosongkan angka meter kini.
+                    {isRequestMode
+                      ? <>Pengajuan ini meminta Admin mengembalikan status pelanggan <strong className="text-white">{record.nama}</strong> menjadi <strong>"Belum Dicatat"</strong>.</>
+                      : <>Tindakan ini akan mengembalikan status pelanggan <strong className="text-white">{record.nama}</strong> menjadi <strong>"Belum Dicatat"</strong> dan mengosongkan angka meter kini.</>}
                   </p>
                 </div>
               </div>
@@ -667,22 +746,22 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
                   onClick={handleConfirmReset}
                   className="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-rose-600 hover:bg-rose-500 disabled:bg-slate-700 disabled:text-slate-400 disabled:cursor-not-allowed text-white"
                 >
-                  Ya, Batalkan Catatan
+                  {isRequestMode ? 'Ya, Ajukan Pembatalan' : 'Ya, Batalkan Catatan'}
                 </button>
               </div>
             </div>
           ) : (
-            <div className="pt-2 border-t border-slate-700/60 flex items-center justify-between">
+            <div className="pt-2 border-t border-slate-700/60 flex flex-wrap items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={() => setIsResetConfirmOpen(true)}
                 className="text-xs text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                <span>Batal Catat (Reset ke Belum Dicatat)</span>
+                <span>{isRequestMode ? 'Ajukan Pembatalan Catatan' : 'Batal Catat (Reset ke Belum Dicatat)'}</span>
               </button>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 ml-auto">
                 <button
                   type="button"
                   onClick={onClose}
@@ -696,7 +775,7 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
                   className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-5 py-2 rounded-xl text-xs flex items-center gap-1.5 shadow-lg shadow-amber-500/20 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <Save className="w-4 h-4" />
-                  <span>Simpan Perubahan</span>
+                  <span>{isRequestMode ? 'Kirim Pengajuan' : 'Simpan Perubahan'}</span>
                 </button>
               </div>
             </div>

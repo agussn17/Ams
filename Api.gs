@@ -230,6 +230,14 @@ function doPost(e) {
       var authPay = requireAuth(token);
       if (!authPay.ok) {
         res = authPay.response;
+      } else if (String(authPay.session.role || "").trim().toLowerCase() === "pencatat") {
+        activeSession = authPay.session;
+        res = {
+          success: false,
+          status: "error",
+          forbidden: true,
+          message: "Akses ditolak. Akun Pencatat hanya dapat mencatat meter air."
+        };
       } else {
         activeSession = authPay.session;
         res = prosesPembayaran(
@@ -366,6 +374,18 @@ function doPost(e) {
         activeSession = authResetAll.session;
         res = resetAllDataApi_(data, authResetAll.session);
       }
+    } else if (action === "submitRevisionRequest") {
+      var authSubRev = requireAuth(token);
+      activeSession = authSubRev.ok ? authSubRev.session : null;
+      res = authSubRev.ok ? submitRevisionRequestApi_(data, authSubRev.session) : authSubRev.response;
+    } else if (action === "approveRevisionRequest") {
+      var authAppRev = requireAuth(token, "admin");
+      activeSession = authAppRev.ok ? authAppRev.session : null;
+      res = authAppRev.ok ? approveRevisionRequestApi_(data, authAppRev.session) : authAppRev.response;
+    } else if (action === "rejectRevisionRequest") {
+      var authRejRev = requireAuth(token, "admin");
+      activeSession = authRejRev.ok ? authRejRev.session : null;
+      res = authRejRev.ok ? rejectRevisionRequestApi_(data, authRejRev.session) : authRejRev.response;
     } else {
       res = { success: false, status: "error", message: "Action POST tidak valid: " + action };
     }
@@ -385,7 +405,10 @@ function doPost(e) {
       "rolloverPeriod",
       "syncAllData",
       "syncDatabase",
-      "resetAllData"
+      "resetAllData",
+      "submitRevisionRequest",
+      "approveRevisionRequest",
+      "rejectRevisionRequest"
     ];
     var auditActions = writeActions.concat([
       "addUser",
@@ -882,8 +905,7 @@ function loginUserApi(usernameInput, passwordInput) {
         sheetUsers.getRange(i + 1, 3).setNumberFormat("@").setValue(hashPasswordGas(password));
       }
 
-      var roleRaw = String(rows[i][3] || "petugas").trim().toLowerCase();
-      var role = roleRaw === "admin" ? "admin" : "petugas";
+      var role = normalizeRoleGas_(rows[i][3]);
       var userObj = {
         id: String(rows[i][0] || ("U" + ("00" + i).slice(-3))),
         username: rowUser,
@@ -1035,11 +1057,10 @@ function ambilDaftarUsers() {
   var users = [];
   for (var i = 1; i < rows.length; i++) {
     if (rows[i][0] || rows[i][1]) {
-      var roleRaw = String(rows[i][3] || "petugas").trim().toLowerCase();
       users.push({
         id: String(rows[i][0] || ("U" + ("00" + i).slice(-3))),
         username: String(rows[i][1] || ""),
-        role: roleRaw === "admin" ? "admin" : "petugas",
+        role: normalizeRoleGas_(rows[i][3]),
         namaLengkap: String(rows[i][4] || rows[i][1] || ""),
         lastActive: rows[i][5] instanceof Date
           ? Utilities.formatDate(rows[i][5], "Asia/Jakarta", "yyyy-MM-dd'T'HH:mm:ss'+07:00'")
@@ -1058,8 +1079,7 @@ function tambahUserBaru(data) {
   var username = String(data.username || "").trim();
   var password = String(data.password || "");
   var namaLengkap = String(data.namaLengkap || "").trim();
-  var roleRaw = String(data.role || "petugas").trim().toLowerCase();
-  var role = roleRaw === "admin" ? "admin" : "petugas";
+  var role = normalizeRoleGas_(data.role);
 
   if (!username || !password || !namaLengkap) {
     return {
@@ -1212,7 +1232,7 @@ function updateUserApi(data, session) {
   var currentRowData = rows[foundRow - 1];
   var existingId = String(currentRowData[0] || "");
   var existingUsername = String(currentRowData[1] || "").trim();
-  var existingRole = String(currentRowData[3] || "petugas").trim().toLowerCase() === "admin" ? "admin" : "petugas";
+  var existingRole = normalizeRoleGas_(currentRowData[3]);
   var existingNama = String(currentRowData[4] || existingUsername);
 
   if (session && (
@@ -1226,7 +1246,7 @@ function updateUserApi(data, session) {
     };
   }
 
-  var nextRole = roleRaw ? (roleRaw === "admin" ? "admin" : "petugas") : existingRole;
+  var nextRole = roleRaw ? normalizeRoleGas_(roleRaw) : existingRole;
   if (existingRole === "admin" && nextRole !== "admin" && adminCount <= 1) {
     return {
       success: false,
@@ -1568,7 +1588,7 @@ function changeOwnPasswordApi_(data, session, currentToken) {
   var existingId = String(rowData[0] || sessionId || "");
   var existingUsername = String(rowData[1] || session.username || "").trim();
   var storedPass = rowData[2];
-  var existingRole = String(rowData[3] || session.role || "petugas").trim().toLowerCase() === "admin" ? "admin" : "petugas";
+  var existingRole = normalizeRoleGas_(rowData[3] || session.role);
   var existingNama = String(rowData[4] || session.namaLengkap || existingUsername);
 
   if (!verifyPasswordGas(currentPassword, storedPass)) {
@@ -2595,8 +2615,469 @@ function ambilDataPelanggan() {
   return { status: "success", customers: customers };
 }
 
+function normalizeRoleGas_(roleRaw) {
+  var r = String(roleRaw || "").trim().toLowerCase();
+  if (r === "admin") return "admin";
+  if (r === "pencatat") return "pencatat";
+  return "petugas";
+}
+
+function isPencatatSession_(session) {
+  return Boolean(session && String(session.role || "").trim().toLowerCase() === "pencatat");
+}
+
+function isNonAdminSession_(session) {
+  if (!session) return false;
+  var r = String(session.role || "").trim().toLowerCase();
+  return r === "petugas" || r === "pencatat";
+}
+
 function isPetugasSession_(session) {
-  return Boolean(session && String(session.role || "").trim().toLowerCase() === "petugas");
+  return isNonAdminSession_(session);
+}
+
+var REVISION_REQUEST_TYPES_ = ["REVISI_METER", "RESET_METER", "REVISI_BAYAR", "BATAL_BAYAR"];
+var REVISION_REQUEST_HEADERS_ = [
+  "ID_AJUAN", "TIMESTAMP", "TIPE", "TARGET_ID", "NAMA_PELANGGAN", "PERIODE",
+  "DATA_LAMA_JSON", "DATA_BARU_JSON", "ALASAN", "PEMOHON_USERNAME",
+  "PEMOHON_NAMA", "PEMOHON_ROLE", "STATUS", "ADMIN_NAMA", "ADMIN_TIMESTAMP", "CATATAN_ADMIN"
+];
+
+function ensureRevisionRequestsSheet_(ss) {
+  var targetSs = ss || SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = targetSs.getSheetByName("PENGAJUAN_REVISI");
+  if (!sheet) {
+    sheet = targetSs.insertSheet("PENGAJUAN_REVISI");
+  }
+  if (sheet.getMaxColumns() < 16) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), 16 - sheet.getMaxColumns());
+  }
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange("A1:P1").setValues([REVISION_REQUEST_HEADERS_]);
+    sheet.getRange("A1:P1")
+      .setFontWeight("bold")
+      .setBackground("#0f172a")
+      .setFontColor("#38bdf8")
+      .setHorizontalAlignment("center");
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+function stripDataImages_(val) {
+  if (val === null || val === undefined) return val;
+  if (typeof val === "string") {
+    return val.indexOf("data:image/") === 0 ? "" : val;
+  }
+  if (Array.isArray(val)) {
+    return val.map(stripDataImages_);
+  }
+  if (typeof val === "object") {
+    var out = {};
+    var keys = Object.keys(val);
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      if (k === "fotoMeter" && typeof val[k] === "string" && val[k].indexOf("data:image/") === 0) {
+        continue;
+      }
+      out[k] = stripDataImages_(val[k]);
+    }
+    return out;
+  }
+  return val;
+}
+
+function safeParseJsonObj_(raw) {
+  if (raw && typeof raw === "object") return raw;
+  try {
+    var parsed = JSON.parse(String(raw || "{}"));
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function formatRevisionRequestRow_(row) {
+  return {
+    idAjuan: String(row[0] || "").trim(),
+    timestamp: String(row[1] || "").trim(),
+    tipe: String(row[2] || "").trim().toUpperCase(),
+    targetId: String(row[3] || "").trim(),
+    namaPelanggan: String(row[4] || "").trim(),
+    periode: String(row[5] || "").trim(),
+    dataLama: safeParseJsonObj_(row[6]),
+    dataBaru: safeParseJsonObj_(row[7]),
+    alasan: String(row[8] || "").trim(),
+    pemohonUsername: String(row[9] || "").trim(),
+    pemohonNama: String(row[10] || "").trim(),
+    pemohonRole: normalizeRoleGas_(row[11]),
+    status: String(row[12] || "PENDING").trim().toUpperCase(),
+    adminNama: String(row[13] || "").trim() || undefined,
+    adminTimestamp: String(row[14] || "").trim() || undefined,
+    catatanAdmin: String(row[15] || "").trim() || undefined
+  };
+}
+
+function ambilPengajuanRevisi_(ss) {
+  var targetSs = ss || SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = targetSs.getSheetByName("PENGAJUAN_REVISI");
+  if (!sheet || sheet.getLastRow() < 2) return [];
+  var rows = sheet.getDataRange().getValues();
+  var list = [];
+  for (var i = 1; i < rows.length; i++) {
+    if (rows[i][0]) {
+      list.push(formatRevisionRequestRow_(rows[i]));
+    }
+  }
+  list.reverse();
+  return list;
+}
+
+function scopeRevisionRequestsForSession_(list, session) {
+  var arr = Array.isArray(list) ? list : [];
+  if (isNonAdminSession_(session)) {
+    var sesUser = String(session.username || "").trim().toLowerCase();
+    return arr.filter(function(item) {
+      return String(item.pemohonUsername || "").trim().toLowerCase() === sesUser;
+    });
+  }
+  var pending = [];
+  var processed = [];
+  for (var i = 0; i < arr.length; i++) {
+    if (String(arr[i].status || "").toUpperCase() === "PENDING") {
+      pending.push(arr[i]);
+    } else if (processed.length < 50) {
+      processed.push(arr[i]);
+    }
+  }
+  return pending.concat(processed);
+}
+
+function submitRevisionRequestApi_(data, session) {
+  var tipe = String((data && data.tipe) || "").trim().toUpperCase();
+  if (REVISION_REQUEST_TYPES_.indexOf(tipe) === -1) {
+    return { success: false, status: "error", message: "Tipe pengajuan revisi tidak valid: " + tipe };
+  }
+  var sesRole = normalizeRoleGas_(session && session.role);
+  if (sesRole === "pencatat" && tipe !== "REVISI_METER" && tipe !== "RESET_METER") {
+    return {
+      success: false,
+      status: "error",
+      forbidden: true,
+      message: "Akses ditolak. Akun Pencatat hanya dapat mengajukan revisi atau pembatalan catatan meter."
+    };
+  }
+  var targetId = String((data && data.targetId) || "").trim();
+  if (!targetId) {
+    return { success: false, status: "error", message: "Target ID pelanggan atau nomor transaksi wajib diisi." };
+  }
+  var alasan = String((data && (data.alasan || data.reason)) || "").trim();
+  if (alasan.length < 5) {
+    return { success: false, status: "error", message: "Alasan pengajuan revisi wajib diisi minimal 5 karakter." };
+  }
+
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var settingRes = ambilSettings();
+  var periodeAktif = String((data && data.periode) || (settingRes.settings && settingRes.settings.periodeAktif) || "").trim();
+  var activeKey = periodToMonthKeySheet(settingRes.settings && settingRes.settings.periodeAktif);
+
+  if (sesRole === "petugas" && (tipe === "REVISI_BAYAR" || tipe === "BATAL_BAYAR")) {
+    var sheetRiwayat = ss.getSheetByName("RIWAYAT PEMBAYARAN");
+    var foundTx = null;
+    if (sheetRiwayat && sheetRiwayat.getLastRow() >= 2) {
+      var rRows = sheetRiwayat.getDataRange().getValues();
+      for (var r = 1; r < rRows.length; r++) {
+        if (String(rRows[r][0] || "").trim().toUpperCase() === targetId.toUpperCase()) {
+          foundTx = {
+            noTransaksi: String(rRows[r][0] || "").trim(),
+            tanggal: formatTanggalSheet(rRows[r][1]),
+            metode: String(rRows[r][6] || "").trim(),
+            kasir: String(rRows[r][7] || "").trim(),
+            _kasirUsername: String(rRows[r][11] || "").trim()
+          };
+          break;
+        }
+      }
+    }
+    if (!foundTx) {
+      return { success: false, status: "error", message: "Transaksi '" + targetId + "' tidak ditemukan." };
+    }
+    var txKey = getTxMonthKeySheet(foundTx.tanggal, foundTx.noTransaksi);
+    if (activeKey && txKey && txKey !== activeKey) {
+      return { success: false, status: "error", forbidden: true, message: "Petugas hanya dapat mengajukan revisi transaksi pada periode aktif." };
+    }
+    if (!isTxOwnedBySession_(foundTx, session)) {
+      return { success: false, status: "error", forbidden: true, message: "Anda hanya dapat mengajukan revisi untuk transaksi yang Anda catat sendiri." };
+    }
+  }
+
+  var sheet = ensureRevisionRequestsSheet_(ss);
+  var requestedId = String((data && data.idAjuan) || "").trim();
+  var targetUpper = targetId.toUpperCase();
+  if (sheet.getLastRow() >= 2) {
+    var existingRows = sheet.getDataRange().getValues();
+    for (var i = 1; i < existingRows.length; i++) {
+      var eId = String(existingRows[i][0] || "").trim();
+      var eTipe = String(existingRows[i][2] || "").trim().toUpperCase();
+      var eTarget = String(existingRows[i][3] || "").trim().toUpperCase();
+      var eStatus = String(existingRows[i][12] || "").trim().toUpperCase();
+      if (requestedId && eId && eId === requestedId) {
+        return {
+          success: true,
+          status: "success",
+          alreadyProcessed: true,
+          request: formatRevisionRequestRow_(existingRows[i]),
+          message: "Pengajuan revisi sudah tercatat sebelumnya."
+        };
+      }
+      if (eTarget === targetUpper && eTipe === tipe && eStatus === "PENDING") {
+        return {
+          success: false,
+          status: "error",
+          code: "DUPLICATE_PENDING",
+          message: "Masih ada pengajuan " + tipe.replace(/_/g, " ") + " yang menunggu persetujuan Admin untuk " + targetId + "."
+        };
+      }
+    }
+  }
+
+  var now = new Date();
+  var ts = Utilities.formatDate(now, "Asia/Jakarta", "yyyy-MM-dd HH:mm:ss");
+  var idAjuan = requestedId || ("REV-" + Utilities.formatDate(now, "Asia/Jakarta", "yyyyMMdd-HHmmss") + "-" + Math.random().toString(36).slice(2, 6).toUpperCase());
+  var dataLama = stripDataImages_(safeParseJsonObj_(data && data.dataLama));
+  var dataBaru = stripDataImages_(safeParseJsonObj_(data && data.dataBaru));
+  var namaPelanggan = String((data && data.namaPelanggan) || "").trim();
+  var pemohonUsername = String((session && session.username) || "").trim();
+  var pemohonNama = String((session && session.namaLengkap) || pemohonUsername || "Petugas").trim();
+
+  var newRow = [
+    safeCell_(idAjuan),
+    ts,
+    tipe,
+    safeCell_(targetId),
+    safeCell_(namaPelanggan),
+    safeCell_(periodeAktif),
+    JSON.stringify(dataLama),
+    JSON.stringify(dataBaru),
+    safeCell_(alasan),
+    safeCell_(pemohonUsername),
+    safeCell_(pemohonNama),
+    sesRole,
+    "PENDING",
+    "",
+    "",
+    ""
+  ];
+  var nextRow = sheet.getLastRow() + 1;
+  sheet.getRange(nextRow, 1, 1, 16).setNumberFormat("@").setValues([newRow]);
+  SpreadsheetApp.flush();
+
+  var reqObj = formatRevisionRequestRow_([
+    idAjuan, ts, tipe, targetId, namaPelanggan, periodeAktif,
+    JSON.stringify(dataLama), JSON.stringify(dataBaru), alasan,
+    pemohonUsername, pemohonNama, sesRole, "PENDING", "", "", ""
+  ]);
+
+  return {
+    success: true,
+    status: "success",
+    request: reqObj,
+    message: "Pengajuan revisi berhasil dikirim ke Admin untuk ditinjau.",
+    _audit: {
+      entityType: "REVISION_REQUEST",
+      entityId: idAjuan,
+      sebelum: dataLama,
+      sesudah: { tipe: tipe, targetId: targetId, dataBaru: dataBaru, status: "PENDING" },
+      alasan: alasan
+    }
+  };
+}
+
+function approveRevisionRequestApi_(data, session) {
+  var idAjuan = String((data && data.idAjuan) || "").trim();
+  if (!idAjuan) {
+    return { success: false, status: "error", message: "ID pengajuan revisi wajib diisi." };
+  }
+  var catatanAdmin = String((data && data.catatanAdmin) || "").trim();
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ensureRevisionRequestsSheet_(ss);
+  if (sheet.getLastRow() < 2) {
+    return { success: false, status: "error", message: "Pengajuan revisi tidak ditemukan." };
+  }
+
+  var rows = sheet.getDataRange().getValues();
+  var foundRow = -1;
+  var existingObj = null;
+  for (var i = 1; i < rows.length; i++) {
+    if (String(rows[i][0] || "").trim() === idAjuan) {
+      foundRow = i + 1;
+      existingObj = formatRevisionRequestRow_(rows[i]);
+      break;
+    }
+  }
+  if (foundRow === -1 || !existingObj) {
+    return { success: false, status: "error", message: "Pengajuan revisi '" + idAjuan + "' tidak ditemukan." };
+  }
+  if (existingObj.status !== "PENDING") {
+    return {
+      success: true,
+      status: "success",
+      alreadyProcessed: true,
+      request: existingObj,
+      message: "Pengajuan revisi sudah diproses sebelumnya (" + existingObj.status + ")."
+    };
+  }
+
+  var adminName = String((session && (session.namaLengkap || session.username)) || "Admin").trim();
+  var combinedReason = "[Disetujui Admin " + adminName + " | Ajuan " + existingObj.pemohonNama + "]: " + existingObj.alasan;
+  var newData = existingObj.dataBaru || {};
+  var execRes = null;
+
+  try {
+    if (existingObj.tipe === "REVISI_METER") {
+      var targetMeter = newData.meterKini !== undefined ? Number(newData.meterKini) : Number(newData.meterKiniBaru);
+      var targetMeterLalu = newData.meterLalu !== undefined ? Number(newData.meterLalu) : undefined;
+      execRes = revisiMeterPelanggan(
+        existingObj.targetId,
+        targetMeter,
+        combinedReason,
+        adminName,
+        targetMeterLalu,
+        idAjuan,
+        undefined,
+        true
+      );
+    } else if (existingObj.tipe === "RESET_METER") {
+      execRes = batalCatatMeter(existingObj.targetId, combinedReason);
+    } else if (existingObj.tipe === "REVISI_BAYAR") {
+      execRes = revisiPembayaranApi({
+        noTransaksi: existingObj.targetId,
+        jumlahBayarBaru: Number(newData.jumlahBayar !== undefined ? newData.jumlahBayar : newData.jumlahBayarBaru),
+        metode: newData.metode,
+        kasir: newData.kasir || existingObj.pemohonNama,
+        keterangan: newData.keterangan,
+        alasan: combinedReason,
+        allowClosedPeriod: data.allowClosedPeriod === true
+      }, session);
+    } else if (existingObj.tipe === "BATAL_BAYAR") {
+      execRes = batalkanPembayaran(
+        existingObj.targetId,
+        combinedReason,
+        session,
+        data.allowClosedPeriod === true
+      );
+    } else {
+      return { success: false, status: "error", message: "Tipe pengajuan tidak dikenal: " + existingObj.tipe };
+    }
+  } catch (errExec) {
+    return {
+      success: false,
+      status: "error",
+      message: "Gagal mengeksekusi pengajuan revisi: " + errExec.toString()
+    };
+  }
+
+  if (execRes && (execRes.success === false || execRes.status === "error")) {
+    return {
+      success: false,
+      status: "error",
+      message: execRes.message || "Gagal mengeksekusi perubahan revisi pada data utama."
+    };
+  }
+
+  var adminTs = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM-dd HH:mm:ss");
+  sheet.getRange(foundRow, 13, 1, 4).setNumberFormat("@").setValues([[
+    "APPROVED",
+    safeCell_(adminName),
+    adminTs,
+    safeCell_(catatanAdmin)
+  ]]);
+  SpreadsheetApp.flush();
+
+  existingObj.status = "APPROVED";
+  existingObj.adminNama = adminName;
+  existingObj.adminTimestamp = adminTs;
+  existingObj.catatanAdmin = catatanAdmin || undefined;
+
+  return {
+    success: true,
+    status: "success",
+    request: existingObj,
+    executionResult: execRes,
+    message: "Pengajuan revisi disetujui dan perubahan telah diterapkan ke Google Sheets.",
+    _audit: {
+      entityType: "REVISION_REQUEST",
+      entityId: idAjuan,
+      sebelum: { status: "PENDING", tipe: existingObj.tipe, targetId: existingObj.targetId },
+      sesudah: { status: "APPROVED", dataBaru: newData, catatanAdmin: catatanAdmin },
+      alasan: combinedReason
+    }
+  };
+}
+
+function rejectRevisionRequestApi_(data, session) {
+  var idAjuan = String((data && data.idAjuan) || "").trim();
+  if (!idAjuan) {
+    return { success: false, status: "error", message: "ID pengajuan revisi wajib diisi." };
+  }
+  var catatanAdmin = String((data && (data.catatanAdmin || data.alasan || data.reason)) || "").trim();
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ensureRevisionRequestsSheet_(ss);
+  if (sheet.getLastRow() < 2) {
+    return { success: false, status: "error", message: "Pengajuan revisi tidak ditemukan." };
+  }
+
+  var rows = sheet.getDataRange().getValues();
+  var foundRow = -1;
+  var existingObj = null;
+  for (var i = 1; i < rows.length; i++) {
+    if (String(rows[i][0] || "").trim() === idAjuan) {
+      foundRow = i + 1;
+      existingObj = formatRevisionRequestRow_(rows[i]);
+      break;
+    }
+  }
+  if (foundRow === -1 || !existingObj) {
+    return { success: false, status: "error", message: "Pengajuan revisi '" + idAjuan + "' tidak ditemukan." };
+  }
+  if (existingObj.status !== "PENDING") {
+    return {
+      success: true,
+      status: "success",
+      alreadyProcessed: true,
+      request: existingObj,
+      message: "Pengajuan revisi sudah diproses sebelumnya (" + existingObj.status + ")."
+    };
+  }
+
+  var adminName = String((session && (session.namaLengkap || session.username)) || "Admin").trim();
+  var adminTs = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM-dd HH:mm:ss");
+  sheet.getRange(foundRow, 13, 1, 4).setNumberFormat("@").setValues([[
+    "REJECTED",
+    safeCell_(adminName),
+    adminTs,
+    safeCell_(catatanAdmin)
+  ]]);
+  SpreadsheetApp.flush();
+
+  existingObj.status = "REJECTED";
+  existingObj.adminNama = adminName;
+  existingObj.adminTimestamp = adminTs;
+  existingObj.catatanAdmin = catatanAdmin || undefined;
+
+  return {
+    success: true,
+    status: "success",
+    request: existingObj,
+    message: "Pengajuan revisi telah ditolak.",
+    _audit: {
+      entityType: "REVISION_REQUEST",
+      entityId: idAjuan,
+      sebelum: { status: "PENDING", tipe: existingObj.tipe, targetId: existingObj.targetId },
+      sesudah: { status: "REJECTED", catatanAdmin: catatanAdmin },
+      alasan: catatanAdmin || "Ditolak oleh Admin " + adminName
+    }
+  };
 }
 
 function isTxOwnedBySession_(tx, session) {
@@ -2679,6 +3160,16 @@ function ambilTransaksiPerBulan(periodeFilter, session) {
     ? allTransactions.filter(function(t) { return getTxMonthKeySheet(t.tanggal, t.noTransaksi) === targetKey; })
     : allTransactions;
 
+  if (isPencatatSession_(session)) {
+    return {
+      status: "success",
+      periode: targetPeriode,
+      monthKey: targetKey,
+      count: 0,
+      transactions: []
+    };
+  }
+
   if (isPetugas) {
     filtered = filtered.filter(function(t) { return isTxOwnedBySession_(t, session); });
     return {
@@ -2760,16 +3251,18 @@ function clearAllDataCache_() {
 
 function finalizeAllDataForSession_(payloadResult, session) {
   if (!payloadResult) return payloadResult;
-  var isPetugas = isPetugasSession_(session);
+  var isNonAdmin = isNonAdminSession_(session);
+  var isPencatat = isPencatatSession_(session);
   var rawTx = Array.isArray(payloadResult.transactions) ? payloadResult.transactions : [];
-  if (isPetugas) {
+  var scopedRequests = scopeRevisionRequestsForSession_(payloadResult.revisionRequests, session);
+  if (isNonAdmin) {
     var activeKey = (payloadResult.activePeriodSummary && payloadResult.activePeriodSummary.monthKey) ||
       periodToMonthKeySheet((payloadResult.settings && payloadResult.settings.periodeAktif) || "");
-    var scopedTx = rawTx.filter(function(t) {
+    var scopedTx = isPencatat ? [] : rawTx.filter(function(t) {
       var inActivePeriod = !activeKey || getTxMonthKeySheet(t.tanggal, t.noTransaksi) === activeKey;
       return inActivePeriod && isTxOwnedBySession_(t, session);
     });
-    var scopedActiveCount = scopedTx.filter(function(t) {
+    var scopedActiveCount = isPencatat ? 0 : scopedTx.filter(function(t) {
       var method = String(t.metode || "").toUpperCase();
       return !t.isCancelled && method !== "REVISI METER" && method !== "REVISI PEMBAYARAN";
     }).length;
@@ -2780,7 +3273,8 @@ function finalizeAllDataForSession_(payloadResult, session) {
       settings: payloadResult.settings,
       customers: payloadResult.customers,
       meterRecords: payloadResult.meterRecords,
-      transactions: stripInternalTxFields_(scopedTx),
+      transactions: isPencatat ? [] : stripInternalTxFields_(scopedTx),
+      revisionRequests: scopedRequests,
       activePeriodSummary: {
         periode: (payloadResult.activePeriodSummary && payloadResult.activePeriodSummary.periode) ||
           (payloadResult.settings && payloadResult.settings.periodeAktif) || "",
@@ -2799,6 +3293,7 @@ function finalizeAllDataForSession_(payloadResult, session) {
     customers: payloadResult.customers,
     meterRecords: payloadResult.meterRecords,
     transactions: stripInternalTxFields_(rawTx),
+    revisionRequests: scopedRequests,
     activePeriodSummary: payloadResult.activePeriodSummary,
     hasOlderHistory: payloadResult.hasOlderHistory === true,
     includeAllHistory: payloadResult.includeAllHistory === true
@@ -2947,6 +3442,8 @@ function ambilSemuaData(periodeFilter, session, includeAllHistory) {
     return sum + (Number(t.jumlahBayar) || 0);
   }, 0);
   
+  var revisionRequests = ambilPengajuanRevisi_(ss);
+
   var payloadResult = {
     status: "success",
     apiVersion: API_VERSION,
@@ -2955,6 +3452,7 @@ function ambilSemuaData(periodeFilter, session, includeAllHistory) {
     customers: customers,
     meterRecords: meterRecords,
     transactions: returnedTransactions,
+    revisionRequests: revisionRequests,
     activePeriodSummary: {
       periode: periode,
       monthKey: activePeriodKey,

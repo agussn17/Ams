@@ -40,6 +40,7 @@ function setupSemuaSheetInternal_(forceReset) {
   setupSheetDashboard(ss, isForce);
   setupSheetUsers(ss, isForce);
   setupSheetAuditLog(ss, isForce);
+  setupSheetPengajuanRevisi(ss, isForce);
   SpreadsheetApp.flush();
 }
 
@@ -601,6 +602,67 @@ function setupSheetAuditLog(ss, forceReset) {
   sheet.setColumnWidth(9, 240);
   sheet.setColumnWidth(10, 240);
   sheet.setColumnWidth(11, 220);
+}
+
+// -------------------------------------------------------------
+// 10. SETUP SHEET: PENGAJUAN_REVISI (16 kolom: A:P)
+// -------------------------------------------------------------
+function setupSheetPengajuanRevisi(ss, forceReset) {
+  if (!ss) {
+    ss = SpreadsheetApp.getActiveSpreadsheet();
+  }
+  var sheet = getOrCreateSheet(ss, "PENGAJUAN_REVISI");
+  var isForce = forceReset === true;
+  var hasData = !isForce && sheet.getLastRow() > 1;
+  var headers = [[
+    "ID_AJUAN", "TIMESTAMP", "TIPE", "TARGET_ID", "NAMA_PELANGGAN", "PERIODE",
+    "DATA_LAMA_JSON", "DATA_BARU_JSON", "ALASAN", "PEMOHON_USERNAME",
+    "PEMOHON_NAMA", "PEMOHON_ROLE", "STATUS", "ADMIN_NAMA", "ADMIN_TIMESTAMP", "CATATAN_ADMIN"
+  ]];
+
+  if (sheet.getMaxColumns() < 16) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), 16 - sheet.getMaxColumns());
+  }
+
+  if (!hasData) {
+    sheet.clear();
+    sheet.getRange("A1:P1").setValues(headers);
+  } else {
+    var existingH = sheet.getRange("A1:P1").getValues()[0];
+    for (var i = 0; i < headers[0].length; i++) {
+      if (String(existingH[i] || "").trim() === "") {
+        sheet.getRange(1, i + 1).setValue(headers[0][i]);
+      }
+    }
+  }
+
+  sheet.getRange("A1:P1")
+    .setFontWeight("bold")
+    .setBackground("#0f172a")
+    .setFontColor("#38bdf8")
+    .setHorizontalAlignment("center");
+  sheet.setFrozenRows(1);
+
+  var lastRow = Math.max(500, sheet.getLastRow());
+  sheet.getRange("A2:F" + lastRow).setNumberFormat("@");
+  sheet.getRange("I2:P" + lastRow).setNumberFormat("@");
+
+  sheet.setColumnWidth(1, 185);
+  sheet.setColumnWidth(2, 165);
+  sheet.setColumnWidth(3, 130);
+  sheet.setColumnWidth(4, 145);
+  sheet.setColumnWidth(5, 180);
+  sheet.setColumnWidth(6, 130);
+  sheet.setColumnWidth(7, 240);
+  sheet.setColumnWidth(8, 240);
+  sheet.setColumnWidth(9, 240);
+  sheet.setColumnWidth(10, 140);
+  sheet.setColumnWidth(11, 160);
+  sheet.setColumnWidth(12, 100);
+  sheet.setColumnWidth(13, 110);
+  sheet.setColumnWidth(14, 150);
+  sheet.setColumnWidth(15, 165);
+  sheet.setColumnWidth(16, 220);
 }
 
 function getOrCreateSheet(ss, sheetName) {

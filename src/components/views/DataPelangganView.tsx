@@ -687,13 +687,15 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
                         </button>
 
                         {/* Bayar / Cicilan Button */}
-                        <button
-                          onClick={() => onSelectCustomerForPayment(c.id)}
-                          title="Catat Pembayaran"
-                          className="p-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 transition-colors"
-                        >
-                          <CreditCard className="w-3.5 h-3.5" />
-                        </button>
+                        {userRole !== 'pencatat' && (
+                          <button
+                            onClick={() => onSelectCustomerForPayment(c.id)}
+                            title="Catat Pembayaran"
+                            className="p-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 transition-colors"
+                          >
+                            <CreditCard className="w-3.5 h-3.5" />
+                          </button>
+                        )}
 
                         {/* WhatsApp Tagihan */}
                         <button

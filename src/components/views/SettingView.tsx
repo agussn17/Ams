@@ -614,8 +614,14 @@ export const SettingView: React.FC<SettingViewProps> = ({
               <p className="text-base font-bold text-white">{currentUser.namaLengkap}</p>
               <p className="text-xs text-slate-400 font-mono mt-0.5">@{currentUser.username}</p>
             </div>
-            <span className="px-2.5 py-1 rounded-md text-[11px] font-bold uppercase tracking-wider bg-amber-500/15 text-amber-300 border border-amber-500/30">
-              PETUGAS
+            <span
+              className={`px-2.5 py-1 rounded-md text-[11px] font-bold uppercase tracking-wider border ${
+                currentUser.role === 'pencatat'
+                  ? 'bg-teal-500/15 text-teal-300 border-teal-500/30'
+                  : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+              }`}
+            >
+              {currentUser.role === 'pencatat' ? 'PENCATAT' : 'PETUGAS'}
             </span>
           </div>
 
@@ -1129,6 +1135,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
                       className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3.5 py-2 text-xs text-white outline-none"
                     >
                       <option value="petugas">Petugas (Catat Meter &amp; Bayar)</option>
+                      <option value="pencatat">Pencatat Meter (Hanya Catat Meter)</option>
                       <option value="admin">Admin (Akses Penuh)</option>
                     </select>
                   </div>
@@ -1211,6 +1218,8 @@ export const SettingView: React.FC<SettingViewProps> = ({
                                   className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase ${
                                     u.role === 'admin'
                                       ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30'
+                                      : u.role === 'pencatat'
+                                      ? 'bg-teal-500/15 text-teal-300 border border-teal-500/30'
                                       : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
                                   }`}
                                 >
@@ -1594,6 +1603,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
                   className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3.5 py-2.5 text-xs text-white outline-none"
                 >
                   <option value="petugas">Petugas (Catat Meter &amp; Bayar)</option>
+                  <option value="pencatat">Pencatat Meter (Hanya Catat Meter)</option>
                   <option value="admin">Admin (Akses Penuh)</option>
                 </select>
               </div>

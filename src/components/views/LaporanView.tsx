@@ -261,7 +261,11 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
           <p className="text-xs text-slate-400 mt-1 flex items-center gap-1.5">
             <Info className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
             <span>
-              {isAdmin ? 'Rekapitulasi tagihan, pemakaian air, dan kas masuk periode ' : 'Ringkasan tagihan warga dan pembayaran Anda periode '}
+              {isAdmin
+                ? 'Rekapitulasi tagihan, pemakaian air, dan kas masuk periode '
+                : userRole === 'pencatat'
+                ? 'Ringkasan tagihan warga periode '
+                : 'Ringkasan tagihan warga dan pembayaran Anda periode '}
               <strong className="text-white">{displayPeriode}</strong>.
             </span>
           </p>
@@ -646,6 +650,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
       </div>
 
       {/* Rincian Pembayaran Masuk Periode Terpilih */}
+      {userRole !== 'pencatat' && (
       <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-lg">
         <div className="px-4 py-3 bg-slate-950/70 border-b border-slate-800 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -705,6 +710,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
           </table>
         </div>
       </div>
+      )}
 
       {/* Penyesuaian Rekonsiliasi Kas (Khusus Admin, terpisah dari Pembayaran Pelanggan) */}
       {isAdmin && reconciliationTxs.length > 0 && (

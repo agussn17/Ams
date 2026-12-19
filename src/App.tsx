@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useRef, Suspense } from 'react
 import {
   Customer, MeterRecord, PaymentTransaction, SystemSettings, GoogleSyncConfig,
   MeterRevisionLog, PaymentRevisionLog, ArchivedPeriodReport, CheckpointSnapshot,
-  AppUser, AuthSessionUser, UserRole
+  AppUser, AuthSessionUser, UserRole, RevisionRequest, RevisionRequestType
 } from './types';
 import {
   INITIAL_CUSTOMERS, INITIAL_METER_RECORDS, INITIAL_SETTINGS, INITIAL_TRANSACTIONS, INITIAL_PERIOD_REPORTS
@@ -45,6 +45,7 @@ const STORAGE_KEY_PERIOD_REPORTS = 'air_system_period_reports_v6';
 const STORAGE_KEY_CHECKPOINT = 'air_system_checkpoint_v6';
 const STORAGE_KEY_CURRENT_USER = 'air_system_current_user_v1';
 const STORAGE_KEY_USERS = 'air_system_users_v1';
+const STORAGE_KEY_REVISION_REQUESTS = 'air_system_revision_requests_v1';
 
 export default function App() {
   const [settings, setSettings] = useState<SystemSettings>(() => {
@@ -81,6 +82,15 @@ export default function App() {
       const parsed: PaymentTransaction[] = JSON.parse(saved);
       return Array.isArray(parsed) ? parsed.map(t => ({ ...t, tanggal: formatTanggal(t.tanggal) || t.tanggal })) : INITIAL_TRANSACTIONS;
     } catch { return INITIAL_TRANSACTIONS; }
+  });
+
+  const [revisionRequests, setRevisionRequests] = useState<RevisionRequest[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_REVISION_REQUESTS);
+      if (!saved) return [];
+      const parsed = JSON.parse(saved);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch { return []; }
   });
 
   const [syncConfig, setSyncConfig] = useState<GoogleSyncConfig>(() => {
@@ -207,7 +217,7 @@ export default function App() {
     setConfirmConfig({ isOpen: true, title, message, confirmText, isDanger, onConfirm: () => { setConfirmConfig(prev => ({ ...prev, isOpen: false })); onConfirm(); } });
   };
 
-  const handleApplySyncedData = (data: { customers?: Customer[]; meterRecords?: MeterRecord[]; transactions?: PaymentTransaction[]; settings?: SystemSettings; }) => {
+  const handleApplySyncedData = (data: { customers?: Customer[]; meterRecords?: MeterRecord[]; transactions?: PaymentTransaction[]; settings?: SystemSettings; revisionRequests?: RevisionRequest[]; }) => {
     const sourceCustomers = Array.isArray(data.customers) ? data.customers : customers;
     const nextCustomers = sourceCustomers.map(c => {
       const tunggakanVal = Math.max(0, Number(c.tunggakan) || 0);
@@ -249,6 +259,9 @@ export default function App() {
     setMeterRecords(nextMeters);
     if (Array.isArray(data.transactions)) {
       setTransactions(data.transactions.map(t => ({ ...t, tanggal: formatTanggal(t.tanggal) || t.tanggal })));
+    }
+    if (Array.isArray(data.revisionRequests)) {
+      setRevisionRequests(data.revisionRequests);
     }
     if (data.settings) setSettings(prev => ({ ...prev, ...data.settings, periodeAktif: formatPeriode(data.settings?.periodeAktif) || prev.periodeAktif }));
   };
@@ -373,6 +386,7 @@ export default function App() {
           customers: Array.isArray(d.customers) ? d.customers : [],
           meterRecords: Array.isArray(d.meterRecords) ? d.meterRecords : [],
           transactions: Array.isArray(d.transactions) ? d.transactions : [],
+          revisionRequests: Array.isArray(d.revisionRequests) ? d.revisionRequests : undefined,
           settings: d.settings
         });
         if (!options?.silent) {
@@ -442,6 +456,7 @@ export default function App() {
         customers: Array.isArray(d.customers) ? d.customers : [],
         meterRecords: Array.isArray(d.meterRecords) ? d.meterRecords : [],
         transactions: loadedTx,
+        revisionRequests: Array.isArray(d.revisionRequests) ? d.revisionRequests : undefined,
         settings: d.settings
       });
       showToast(
@@ -756,6 +771,7 @@ export default function App() {
         STORAGE_KEY_PERIOD_REPORTS,
         STORAGE_KEY_CHECKPOINT,
         STORAGE_KEY_SETTINGS,
+        STORAGE_KEY_REVISION_REQUESTS,
         'air_system_customers_v5',
         'air_system_meters_v5',
         'air_system_transactions_v5',
@@ -775,6 +791,7 @@ export default function App() {
     setCustomers(INITIAL_CUSTOMERS);
     setMeterRecords(INITIAL_METER_RECORDS);
     setTransactions(INITIAL_TRANSACTIONS);
+    setRevisionRequests([]);
     setPeriodReports(INITIAL_PERIOD_REPORTS);
     setCheckpoint(null);
     setSettings(INITIAL_SETTINGS);
@@ -1084,6 +1101,7 @@ export default function App() {
   useEffect(() => {
     if (currentUser && currentUser.role !== 'admin') {
       if (activeTab === 'apps_script' || activeTab === 'riwayat') setActiveTab('dashboard');
+      if (currentUser.role === 'pencatat' && activeTab === 'pembayaran') setActiveTab('dashboard');
     }
   }, [currentUser, activeTab]);
 
@@ -1101,10 +1119,12 @@ export default function App() {
         () => import('./components/views/DashboardView'),
         () => import('./components/views/DataPelangganView'),
         () => import('./components/views/InputMeterView'),
-        () => import('./components/views/PembayaranView'),
         () => import('./components/views/LaporanView'),
         () => import('./components/views/SettingView')
       ];
+      if (authenticatedRole !== 'pencatat') {
+        loaders.push(() => import('./components/views/PembayaranView'));
+      }
       if (authenticatedRole === 'admin') {
         loaders.push(
           () => import('./components/views/RiwayatPembayaranView'),
@@ -1167,6 +1187,7 @@ export default function App() {
     }
   }, [meterRecords, showToast, currentUser]);
   useEffect(() => { if (!currentUser) return; localStorage.setItem(STORAGE_KEY_TRANSACTIONS, JSON.stringify(transactions)); }, [transactions, currentUser]);
+  useEffect(() => { if (!currentUser) return; localStorage.setItem(STORAGE_KEY_REVISION_REQUESTS, JSON.stringify(revisionRequests)); }, [revisionRequests, currentUser]);
   useEffect(() => { localStorage.setItem(STORAGE_KEY_SYNC, JSON.stringify(syncConfig)); }, [syncConfig]);
   useEffect(() => { if (!currentUser) return; localStorage.setItem(STORAGE_KEY_PERIOD_REPORTS, JSON.stringify(periodReports)); }, [periodReports, currentUser]);
   useEffect(() => {
@@ -1441,6 +1462,10 @@ export default function App() {
   };
 
   const handleProcessPayment = (tx: PaymentTransaction) => {
+    if (currentUser?.role === 'pencatat') {
+      showToast('Akses ditolak. Akun Pencatat hanya dapat mencatat meter air.', 'error', 'Hak Akses Terbatas');
+      return;
+    }
     if (!requireWritableBackend('memproses pembayaran')) return;
     const bayar = Math.max(0, Number(tx.jumlahBayar) || 0);
     requestConfirm(
@@ -1805,6 +1830,126 @@ export default function App() {
     );
   };
 
+  const stripImageData = (obj: Record<string, unknown>): Record<string, unknown> => {
+    const clean: Record<string, unknown> = {};
+    Object.keys(obj || {}).forEach(k => {
+      const val = obj[k];
+      if (typeof val === 'string' && val.startsWith('data:image/')) return;
+      clean[k] = val;
+    });
+    return clean;
+  };
+
+  const handleSubmitRevisionRequest = (payload: {
+    tipe: RevisionRequestType;
+    targetId: string;
+    namaPelanggan: string;
+    dataLama: Record<string, unknown>;
+    dataBaru: Record<string, unknown>;
+    alasan: string;
+  }) => {
+    if (!currentUser) return;
+    if (!requireWritableBackend('mengirim pengajuan revisi')) return;
+    if (currentUser.role === 'pencatat' && payload.tipe !== 'REVISI_METER' && payload.tipe !== 'RESET_METER') {
+      showToast('Akses ditolak. Akun Pencatat hanya dapat mengajukan revisi catatan meter.', 'error', 'Hak Akses Terbatas');
+      return;
+    }
+    const cleanAlasan = String(payload.alasan || '').trim();
+    if (cleanAlasan.length < 5) {
+      showToast('Alasan pengajuan revisi wajib diisi minimal 5 karakter.', 'error', 'Alasan Terlalu Singkat');
+      return;
+    }
+    const targetUpper = String(payload.targetId || '').trim().toUpperCase();
+    const hasDuplicate = revisionRequests.some(
+      r => r.status === 'PENDING' && r.tipe === payload.tipe && String(r.targetId || '').trim().toUpperCase() === targetUpper
+    );
+    if (hasDuplicate) {
+      showToast('Masih ada pengajuan revisi yang menunggu persetujuan Admin untuk data ini.', 'warning', 'Menunggu ACC');
+      return;
+    }
+
+    const now = new Date();
+    const randSuffix = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID().slice(0, 6).toUpperCase()
+      : Math.random().toString(36).slice(2, 8).toUpperCase();
+    const idAjuan = `REV-${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}-${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}-${randSuffix}`;
+    const cleanLama = stripImageData(payload.dataLama);
+    const cleanBaru = stripImageData(payload.dataBaru);
+    const newReq: RevisionRequest = {
+      idAjuan,
+      timestamp: formatTanggal(now),
+      tipe: payload.tipe,
+      targetId: payload.targetId.trim(),
+      namaPelanggan: payload.namaPelanggan.trim(),
+      periode: formatPeriode(settings.periodeAktif) || settings.periodeAktif,
+      dataLama: cleanLama,
+      dataBaru: cleanBaru,
+      alasan: cleanAlasan,
+      pemohonUsername: currentUser.username,
+      pemohonNama: currentUser.namaLengkap,
+      pemohonRole: currentUser.role,
+      status: 'PENDING'
+    };
+
+    setRevisionRequests(prev => [newReq, ...prev]);
+    void sendOrQueueAction(syncConfig.webAppUrl, currentUser.token, {
+      action: 'submitRevisionRequest',
+      idAjuan,
+      tipe: newReq.tipe,
+      targetId: newReq.targetId,
+      namaPelanggan: newReq.namaPelanggan,
+      periode: newReq.periode,
+      dataLama: cleanLama,
+      dataBaru: cleanBaru,
+      alasan: cleanAlasan
+    });
+    showCenterPopup('Pengajuan Terkirim', `Menunggu persetujuan Admin untuk ${newReq.namaPelanggan} (${newReq.targetId}).`);
+  };
+
+  const handleApproveRevisionRequest = (idAjuan: string, catatanAdmin?: string) => {
+    if (!requireAdminAction('persetujuan pengajuan revisi')) return;
+    if (!requireWritableBackend('menyetujui pengajuan revisi')) return;
+    const req = revisionRequests.find(r => r.idAjuan === idAjuan);
+    if (!req || req.status !== 'PENDING') return;
+    const adminNama = currentUser?.namaLengkap || 'Admin';
+    const ts = formatTanggal(new Date());
+    const cleanNote = String(catatanAdmin || '').trim();
+
+    setRevisionRequests(prev =>
+      prev.map(r => r.idAjuan === idAjuan ? { ...r, status: 'APPROVED', adminNama, adminTimestamp: ts, catatanAdmin: cleanNote || undefined } : r)
+    );
+    void sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
+      action: 'approveRevisionRequest',
+      idAjuan,
+      catatanAdmin: cleanNote
+    }).then(() => {
+      if (!hasPendingOfflineActions() && !hasInflightActions()) {
+        void pullLatestDataRef.current({ force: true, silent: true });
+      }
+    });
+    showCenterPopup('Pengajuan Disetujui', `Perubahan untuk ${req.namaPelanggan} (${req.targetId}) sedang diterapkan.`);
+  };
+
+  const handleRejectRevisionRequest = (idAjuan: string, catatanAdmin?: string) => {
+    if (!requireAdminAction('penolakan pengajuan revisi')) return;
+    if (!requireWritableBackend('menolak pengajuan revisi')) return;
+    const req = revisionRequests.find(r => r.idAjuan === idAjuan);
+    if (!req || req.status !== 'PENDING') return;
+    const adminNama = currentUser?.namaLengkap || 'Admin';
+    const ts = formatTanggal(new Date());
+    const cleanNote = String(catatanAdmin || '').trim();
+
+    setRevisionRequests(prev =>
+      prev.map(r => r.idAjuan === idAjuan ? { ...r, status: 'REJECTED', adminNama, adminTimestamp: ts, catatanAdmin: cleanNote || undefined } : r)
+    );
+    void sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
+      action: 'rejectRevisionRequest',
+      idAjuan,
+      catatanAdmin: cleanNote
+    });
+    showCenterPopup('Pengajuan Ditolak', `Pengajuan untuk ${req.namaPelanggan} (${req.targetId}) telah ditolak.`);
+  };
+
   const handleReconcileCash = (targetAmount: number, kategori: string, alasan: string) => {
     if (!requireAdminAction('rekonsiliasi kas')) return;
     if (!requireWritableBackend('menjalankan rekonsiliasi kas')) return;
@@ -1913,7 +2058,11 @@ export default function App() {
     showToast(`Periode beralih ke "${cleanNewPeriod}".`, 'success', 'Pergantian Berhasil');
   };
 
-  const handleSelectCustomerForPayment = (customerId: string) => { setTargetCustomerId(customerId); setActiveTab('pembayaran'); };
+  const handleSelectCustomerForPayment = (customerId: string) => {
+    if (currentUser?.role === 'pencatat') return;
+    setTargetCustomerId(customerId);
+    setActiveTab('pembayaran');
+  };
   const handleOpenMeterModal = (customerId?: string) => { if (customerId) setTargetCustomerId(customerId); setActiveTab('input_meter'); };
   const handlePrintReceipt = (tx: PaymentTransaction) => { setActiveReceiptTx(tx); setIsReceiptModalOpen(true); };
   const handleDownloadSheet = async () => {
@@ -2081,6 +2230,7 @@ export default function App() {
         STORAGE_KEY_TRANSACTIONS,
         STORAGE_KEY_PERIOD_REPORTS,
         STORAGE_KEY_CHECKPOINT,
+        STORAGE_KEY_REVISION_REQUESTS,
         'air_system_customers_v5',
         'air_system_meters_v5',
         'air_system_transactions_v5',
@@ -2095,6 +2245,7 @@ export default function App() {
     setCustomers(INITIAL_CUSTOMERS);
     setMeterRecords(INITIAL_METER_RECORDS);
     setTransactions(INITIAL_TRANSACTIONS);
+    setRevisionRequests([]);
     setPeriodReports(INITIAL_PERIOD_REPORTS);
     setHasAllHistoryLoaded(false);
     setHasOlderHistory(false);
@@ -2186,10 +2337,10 @@ export default function App() {
         <Navigation activeTab={activeTab} onSelectTab={setActiveTab} unpaidCount={unpaidCustomersCount} userRole={currentUser.role} onLogout={handleLogout} />
         <main className="flex-1 min-w-0 w-full p-4 md:p-6 lg:p-8 pb-24 md:pb-8">
           <Suspense fallback={<div className="p-6 text-slate-400 text-sm">Memuat halaman...</div>}>
-            {activeTab === 'dashboard' && <DashboardView settings={settings} customers={customers} meterRecords={meterRecords} transactions={transactions} onNavigate={setActiveTab} onSelectCustomerForPayment={handleSelectCustomerForPayment} onOpenMeterModal={handleOpenMeterModal} onOpenReconciliation={() => isAdmin && setIsReconciliationModalOpen(true)} onShowToast={showToast} userRole={currentUser.role} />}
+            {activeTab === 'dashboard' && <DashboardView settings={settings} customers={customers} meterRecords={meterRecords} transactions={transactions} revisionRequests={revisionRequests} onApproveRevisionRequest={isAdmin ? handleApproveRevisionRequest : undefined} onRejectRevisionRequest={isAdmin ? handleRejectRevisionRequest : undefined} onNavigate={setActiveTab} onSelectCustomerForPayment={handleSelectCustomerForPayment} onOpenMeterModal={handleOpenMeterModal} onOpenReconciliation={() => isAdmin && setIsReconciliationModalOpen(true)} onShowToast={showToast} userRole={currentUser.role} />}
             {activeTab === 'pelanggan' && <DataPelangganView customers={customers} meterRecords={meterRecords} transactions={transactions} settings={settings} onAddCustomer={handleAddCustomer} onBulkAddCustomers={handleBulkAddCustomers} onUpdateCustomer={handleUpdateCustomer} onDeleteCustomer={handleDeleteCustomer} onSelectCustomerForPayment={handleSelectCustomerForPayment} onOpenMeterModal={handleOpenMeterModal} onRequestConfirm={requestConfirm} onShowToast={showToast} userRole={currentUser.role} />}
-            {activeTab === 'input_meter' && <InputMeterView customers={customers} meterRecords={meterRecords} settings={settings} onSaveMeter={handleSaveMeter} onReviseMeter={handleReviseMeter} onResetMeter={handleResetMeter} onSelectCustomerForPayment={handleSelectCustomerForPayment} initialSelectedCustomerId={targetCustomerId} transactions={transactions} onRequestConfirm={requestConfirm} onShowToast={showToast} userRole={currentUser.role} currentUserName={currentUser.namaLengkap} webAppUrl={syncConfig.webAppUrl} authToken={currentUser.token} />}
-            {activeTab === 'pembayaran' && <PembayaranView customers={customers} meterRecords={meterRecords} transactions={transactions} settings={settings} onProcessPayment={handleProcessPayment} selectedCustomerId={targetCustomerId} onPrintReceipt={handlePrintReceipt} onNavigateToHistory={() => isAdmin && setActiveTab('riwayat')} onShowToast={showToast} userRole={currentUser.role} currentUserName={currentUser.namaLengkap} />}
+            {activeTab === 'input_meter' && <InputMeterView customers={customers} meterRecords={meterRecords} settings={settings} onSaveMeter={handleSaveMeter} onReviseMeter={handleReviseMeter} onResetMeter={handleResetMeter} onSelectCustomerForPayment={handleSelectCustomerForPayment} initialSelectedCustomerId={targetCustomerId} transactions={transactions} revisionRequests={revisionRequests} onSubmitRevisionRequest={!isAdmin ? handleSubmitRevisionRequest : undefined} onRequestConfirm={requestConfirm} onShowToast={showToast} userRole={currentUser.role} currentUserName={currentUser.namaLengkap} webAppUrl={syncConfig.webAppUrl} authToken={currentUser.token} />}
+            {activeTab === 'pembayaran' && currentUser.role !== 'pencatat' && <PembayaranView customers={customers} meterRecords={meterRecords} transactions={transactions} revisionRequests={revisionRequests} onSubmitRevisionRequest={!isAdmin ? handleSubmitRevisionRequest : undefined} settings={settings} onProcessPayment={handleProcessPayment} selectedCustomerId={targetCustomerId} onPrintReceipt={handlePrintReceipt} onNavigateToHistory={() => isAdmin && setActiveTab('riwayat')} onShowToast={showToast} userRole={currentUser.role} currentUserName={currentUser.namaLengkap} />}
             {activeTab === 'laporan' && <LaporanView settings={settings} customers={customers} meterRecords={meterRecords} transactions={transactions} archivedReports={periodReports} onArchiveCurrentPeriod={handleArchiveCurrentPeriod} onShowToast={showToast} userRole={currentUser.role} onLoadAllHistory={isAdmin && Boolean((syncConfig.webAppUrl || '').trim()) ? handleLoadAllHistory : undefined} isLoadingAllHistory={isLoadingAllHistory} hasAllHistoryLoaded={hasAllHistoryLoaded} hasOlderHistory={hasOlderHistory} />}
             {isAdmin && activeTab === 'riwayat' && <RiwayatPembayaranView transactions={transactions} meterRecords={meterRecords} customers={customers} settings={settings} onPrintReceipt={handlePrintReceipt} onRevisePayment={handleRevisePayment} onCancelPayment={handleCancelPayment} onOpenReconciliation={() => setIsReconciliationModalOpen(true)} onShowToast={showToast} userRole={currentUser.role} onLoadAllHistory={Boolean((syncConfig.webAppUrl || '').trim()) ? handleLoadAllHistory : undefined} isLoadingAllHistory={isLoadingAllHistory} hasAllHistoryLoaded={hasAllHistoryLoaded} hasOlderHistory={hasOlderHistory} />}
             {activeTab === 'setting' && <SettingView settings={settings} customers={isAdmin ? customers : []} meterRecords={isAdmin ? meterRecords : []} transactions={isAdmin ? transactions : []} periodReports={isAdmin ? periodReports : []} onUpdateSettings={handleUpdateSettings} onExportJson={handleExportJson} onImportJson={handleImportJson} onResetDefault={isAdmin ? handleResetDefault : undefined} syncConfig={syncConfig} onUpdateSyncConfig={setSyncConfig} onOpenSyncModal={() => isAdmin && setIsSyncModalOpen(true)} onOpenRollover={() => isAdmin && setIsRolloverModalOpen(true)} onOpenGuide={() => setIsGuideModalOpen(true)} onDownloadSheet={isAdmin ? handleDownloadSheet : undefined} onOpenAppsScriptHub={isAdmin ? () => setActiveTab('apps_script') : undefined} onOpenHistory={isAdmin ? () => setActiveTab('riwayat') : undefined} currentUser={currentUser} users={isAdmin ? users : []} onAddUser={isAdmin ? handleAddUser : undefined} onUpdateUser={isAdmin ? handleUpdateUser : undefined} onDeleteUser={isAdmin ? handleDeleteUser : undefined} onForceLogoutUser={isAdmin ? handleForceLogoutUser : undefined} onRefreshUsers={isAdmin ? handleRefreshUsers : undefined} onChangeOwnPassword={handleChangeOwnPassword} onLogout={handleLogout} onRequestConfirm={requestConfirm} onShowToast={showToast} />}

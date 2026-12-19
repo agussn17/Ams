@@ -90,13 +90,16 @@ export const Navigation: React.FC<NavigationProps> = ({
     }
   ];
 
-  const visibleSidebarItems = allSidebarItems.filter(
-    (item) => !item.adminOnly || userRole === 'admin'
-  );
+  const visibleSidebarItems = allSidebarItems.filter((item) => {
+    if (item.adminOnly && userRole !== 'admin') return false;
+    if (item.id === 'pembayaran' && userRole === 'pencatat') return false;
+    return true;
+  });
 
   // Mobile bottom navigation:
   // Admin: Dashboard, Pelanggan, Meter, Bayar, Laporan, Setting (6 items)
   // Petugas: Dashboard, Pelanggan, Meter, Bayar, Laporan, Akun (6 items)
+  // Pencatat: Dashboard, Pelanggan, Meter, Laporan, Akun (5 items)
   const mobileBottomItems = visibleSidebarItems.filter((item) => item.id !== 'riwayat');
 
   return (

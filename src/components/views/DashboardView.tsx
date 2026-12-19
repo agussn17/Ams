@@ -14,9 +14,11 @@ import {
   Check,
   Scale,
   ClipboardList,
-  Gauge
+  Gauge,
+  FileEdit,
+  XCircle
 } from 'lucide-react';
-import { Customer, MeterRecord, PaymentTransaction, SystemSettings, UserRole } from '../../types';
+import { Customer, MeterRecord, PaymentTransaction, RevisionRequest, SystemSettings, UserRole } from '../../types';
 import {
   formatPeriode,
   formatRupiah,
@@ -32,6 +34,9 @@ interface DashboardViewProps {
   customers: Customer[];
   meterRecords: MeterRecord[];
   transactions: PaymentTransaction[];
+  revisionRequests?: RevisionRequest[];
+  onApproveRevisionRequest?: (idAjuan: string, catatanAdmin?: string) => void;
+  onRejectRevisionRequest?: (idAjuan: string, catatanAdmin?: string) => void;
   onNavigate: (tab: any) => void;
   onSelectCustomerForPayment: (customerId: string) => void;
   onOpenMeterModal: (customerId?: string) => void;
@@ -45,6 +50,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   customers,
   meterRecords,
   transactions,
+  revisionRequests = [],
+  onApproveRevisionRequest,
+  onRejectRevisionRequest,
   onNavigate,
   onSelectCustomerForPayment,
   onOpenMeterModal,
@@ -53,6 +61,60 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   userRole = 'admin'
 }) => {
   const isAdmin = userRole === 'admin';
+  const isPencatat = userRole === 'pencatat';
+  const pendingRequests = useMemo(
+    () => revisionRequests.filter(r => r.status === 'PENDING'),
+    [revisionRequests]
+  );
+  const myRequests = revisionRequests;
+  const [reviewingAction, setReviewingAction] = useState<{
+    idAjuan: string;
+    mode: 'approve' | 'reject';
+    catatan: string;
+  } | null>(null);
+
+  const getRequestTypeLabel = (tipe: RevisionRequest['tipe']) => {
+    switch (tipe) {
+      case 'REVISI_METER': return 'Revisi Meter';
+      case 'RESET_METER': return 'Batal Catat Meter';
+      case 'REVISI_BAYAR': return 'Revisi Pembayaran';
+      case 'BATAL_BAYAR': return 'Batal Transaksi';
+      default: return tipe;
+    }
+  };
+
+  const getRequestDiffSummary = (req: RevisionRequest) => {
+    const oldData = req.dataLama || {};
+    const newData = req.dataBaru || {};
+    if (req.tipe === 'REVISI_METER') {
+      const oldLalu = Number(oldData.meterLalu);
+      const newLalu = Number(newData.meterLalu);
+      const oldKini = Number(oldData.meterKini);
+      const newKini = Number(newData.meterKini);
+      const laluPart = Number.isFinite(oldLalu) && Number.isFinite(newLalu) && oldLalu !== newLalu
+        ? `Lalu ${formatNumber(oldLalu)}→${formatNumber(newLalu)}, `
+        : '';
+      return `${laluPart}Kini ${formatNumber(Number.isFinite(oldKini) ? oldKini : 0)} → ${formatNumber(Number.isFinite(newKini) ? newKini : 0)} m³`;
+    }
+    if (req.tipe === 'RESET_METER') {
+      const oldKini = Number(oldData.meterKini);
+      return `Meter ${formatNumber(Number.isFinite(oldKini) ? oldKini : 0)} m³ → Belum Dicatat`;
+    }
+    if (req.tipe === 'REVISI_BAYAR') {
+      const oldAmt = Number(oldData.jumlahBayar) || 0;
+      const newAmt = Number(newData.jumlahBayar) || 0;
+      const oldMethod = String(oldData.metode || '-');
+      const newMethod = String(newData.metode || '-');
+      return `${formatRupiah(oldAmt)} (${oldMethod}) → ${formatRupiah(newAmt)} (${newMethod})`;
+    }
+    if (req.tipe === 'BATAL_BAYAR') {
+      const oldAmt = Number(oldData.jumlahBayar) || 0;
+      const oldMethod = String(oldData.metode || '-');
+      return `Batalkan ${formatRupiah(oldAmt)} (${oldMethod})`;
+    }
+    return '';
+  };
+
   const displayPeriode = formatPeriode(settings.periodeAktif) || settings.periodeAktif;
   const activePeriodTransactions = useMemo(() => {
     return filterTransactionsByPeriod(transactions, displayPeriode).filter(t =>
@@ -169,16 +231,213 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <Droplets className="w-4 h-4 shrink-0" />
             <span>Input Meter Cepat</span>
           </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('pembayaran')}
-            className="flex-1 md:flex-initial bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs px-4 py-2.5 rounded-xl flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
-          >
-            <CreditCard className="w-4 h-4 shrink-0" />
-            <span>Catat Pembayaran</span>
-          </button>
+          {!isPencatat && (
+            <button
+              type="button"
+              onClick={() => onNavigate('pembayaran')}
+              className="flex-1 md:flex-initial bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs px-4 py-2.5 rounded-xl flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <CreditCard className="w-4 h-4 shrink-0" />
+              <span>Catat Pembayaran</span>
+            </button>
+          )}
         </div>
       </div>
+
+      {/* Antrean Persetujuan Revisi (Khusus Admin bila ada PENDING) */}
+      {isAdmin && pendingRequests.length > 0 && (
+        <div className="bg-slate-900 border border-amber-500/40 rounded-2xl p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0">
+                <FileEdit className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-sm sm:text-base font-bold text-white">
+                  Antrean Persetujuan Revisi
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  {pendingRequests.length} pengajuan dari petugas menunggu tinjauan Admin
+                </p>
+              </div>
+            </div>
+            <span className="px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[11px] font-bold">
+              {pendingRequests.length} Menunggu ACC
+            </span>
+          </div>
+
+          <div className="divide-y divide-slate-800 border border-slate-800 rounded-xl overflow-hidden">
+            {pendingRequests.map((req) => {
+              const isReviewing = reviewingAction?.idAjuan === req.idAjuan;
+              const isDangerType = req.tipe === 'RESET_METER' || req.tipe === 'BATAL_BAYAR';
+              return (
+                <div key={req.idAjuan} className="p-3.5 bg-slate-950/60 space-y-2.5">
+                  <div className="flex flex-col md:flex-row md:items-start justify-between gap-3">
+                    <div className="space-y-1 min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded border ${
+                          isDangerType
+                            ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                            : 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+                        }`}>
+                          {getRequestTypeLabel(req.tipe)}
+                        </span>
+                        <span className="font-mono text-xs font-bold text-white">
+                          {req.targetId}
+                        </span>
+                        <span className="text-xs font-semibold text-slate-200">
+                          {req.namaPelanggan}
+                        </span>
+                      </div>
+
+                      <p className="text-xs font-mono text-amber-300 font-semibold">
+                        {getRequestDiffSummary(req)}
+                      </p>
+
+                      <p className="text-[11px] text-slate-300">
+                        <span className="text-slate-400">Alasan:</span> {req.alasan}
+                      </p>
+
+                      <p className="text-[11px] text-slate-400">
+                        Diajukan oleh <strong className="text-slate-200">{req.pemohonNama}</strong>{' '}
+                        <span className="uppercase text-[10px] text-slate-500">({req.pemohonRole})</span>
+                        <span className="mx-1.5 text-slate-600">·</span>
+                        <span>{req.timestamp}</span>
+                      </p>
+                    </div>
+
+                    {!isReviewing && (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setReviewingAction({ idAjuan: req.idAjuan, mode: 'approve', catatan: '' })}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Setujui</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setReviewingAction({ idAjuan: req.idAjuan, mode: 'reject', catatan: '' })}
+                          className="px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          <span>Tolak</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {isReviewing && reviewingAction && (
+                    <div className={`p-3 rounded-xl border space-y-2 ${
+                      reviewingAction.mode === 'approve'
+                        ? 'bg-emerald-500/10 border-emerald-500/30'
+                        : 'bg-rose-500/10 border-rose-500/30'
+                    }`}>
+                      <p className="text-xs font-semibold text-white">
+                        {reviewingAction.mode === 'approve'
+                          ? 'Konfirmasi Setujui Pengajuan Revisi'
+                          : 'Konfirmasi Tolak Pengajuan Revisi'}
+                      </p>
+                      <input
+                        type="text"
+                        placeholder="Catatan Admin (opsional)..."
+                        value={reviewingAction.catatan}
+                        onChange={(e) => setReviewingAction({ ...reviewingAction, catatan: e.target.value })}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white placeholder-slate-500 outline-none focus:border-cyan-500"
+                      />
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setReviewingAction(null)}
+                          className="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-medium cursor-pointer"
+                        >
+                          Batal
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const note = reviewingAction.catatan.trim();
+                            if (reviewingAction.mode === 'approve') {
+                              onApproveRevisionRequest?.(req.idAjuan, note || undefined);
+                            } else {
+                              onRejectRevisionRequest?.(req.idAjuan, note || undefined);
+                            }
+                            setReviewingAction(null);
+                          }}
+                          className={`px-3.5 py-1 rounded-lg text-xs font-bold text-white cursor-pointer ${
+                            reviewingAction.mode === 'approve'
+                              ? 'bg-emerald-600 hover:bg-emerald-500'
+                              : 'bg-rose-600 hover:bg-rose-500'
+                          }`}
+                        >
+                          {reviewingAction.mode === 'approve' ? 'Ya, Setujui & Terapkan' : 'Ya, Tolak Pengajuan'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Status Pengajuan Revisi Saya (Khusus Non-Admin bila ada riwayat pengajuan) */}
+      {!isAdmin && myRequests.length > 0 && (
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-xl bg-cyan-500/15 text-cyan-400 flex items-center justify-center shrink-0">
+                <FileEdit className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-sm sm:text-base font-bold text-white">
+                  Status Pengajuan Revisi Saya
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Pantau status tinjauan Admin atas koreksi yang Anda ajukan
+                </p>
+              </div>
+            </div>
+            {pendingRequests.length > 0 && (
+              <span className="px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[11px] font-bold">
+                {pendingRequests.length} Menunggu ACC
+              </span>
+            )}
+          </div>
+
+          <div className="divide-y divide-slate-800 border border-slate-800 rounded-xl overflow-hidden">
+            {myRequests.slice(0, 5).map((req) => (
+              <div key={req.idAjuan} className="p-3 bg-slate-950/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-semibold text-white">{getRequestTypeLabel(req.tipe)}</span>
+                    <span className="font-mono text-cyan-400 font-bold">{req.targetId}</span>
+                    <span className="text-slate-300">· {req.namaPelanggan}</span>
+                  </div>
+                  <p className="font-mono text-[11px] text-slate-300">{getRequestDiffSummary(req)}</p>
+                  {req.catatanAdmin && (
+                    <p className="text-[11px] text-amber-300">
+                      Catatan Admin: {req.catatanAdmin}
+                    </p>
+                  )}
+                </div>
+
+                <span className={`self-start sm:self-center shrink-0 px-2.5 py-1 rounded-full text-[10px] font-bold border ${
+                  req.status === 'PENDING'
+                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                    : req.status === 'APPROVED'
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                    : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                }`}>
+                  {req.status === 'PENDING' ? 'Menunggu ACC' : req.status === 'APPROVED' ? 'Disetujui' : 'Ditolak'}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* KPI Cards: 2 kolom di HP, 4 kolom sejajar di Desktop */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -256,7 +515,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </p>
               <p className="mt-2 text-xs text-slate-400 flex items-center gap-1.5">
                 <TrendingUp className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                <span className="truncate">{activePeriodTransactions.length} Transaksi ({displayPeriode})</span>
+                <span className="truncate">{activePeriodTransactions.length} Transaksi · Bulan Ini</span>
               </p>
             </div>
 
@@ -277,25 +536,39 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           </>
         ) : (
-          /* Ringkasan Tugas Petugas (Pengganti Total Kas & Tunggakan) */
-          <div className="col-span-2 bg-slate-900 border border-amber-500/30 rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-3">
+          /* Ringkasan Tugas Petugas / Pencatat (Pengganti Total Kas & Tunggakan) */
+          <div className={`col-span-2 bg-slate-900 border rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-3 ${
+            isPencatat ? 'border-teal-500/30' : 'border-amber-500/30'
+          }`}>
             <div className="flex items-start justify-between gap-3">
               <div>
-                <span className="inline-block px-2 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30 text-[10px] font-bold uppercase tracking-wider">
-                  Mode Petugas
+                <span className={`inline-block px-2 py-0.5 rounded border text-[10px] font-bold uppercase tracking-wider ${
+                  isPencatat
+                    ? 'bg-teal-500/15 text-teal-400 border-teal-500/30'
+                    : 'bg-amber-500/15 text-amber-400 border-amber-500/30'
+                }`}>
+                  {isPencatat ? 'Mode Pencatat' : 'Mode Petugas'}
                 </span>
                 <h3 className="text-sm sm:text-base font-bold text-white mt-1.5">
-                  Tugas Hari Ini: Catat Meteran &amp; Pembayaran
+                  {isPencatat
+                    ? 'Tugas Hari Ini: Catat Meteran Air'
+                    : 'Tugas Hari Ini: Catat Meteran & Pembayaran'}
                 </h3>
                 <p className="text-xs text-slate-400 mt-1">
                   {unrecordedMetersCount > 0
                     ? `${unrecordedMetersCount} pelanggan belum dicatat meternya`
                     : 'Semua meter pelanggan periode ini sudah tercatat'}
-                  <span className="mx-1.5 text-slate-600">·</span>
-                  {belumLunasCount} warga memiliki tagihan berjalan
+                  {!isPencatat && (
+                    <>
+                      <span className="mx-1.5 text-slate-600">·</span>
+                      {belumLunasCount} warga memiliki tagihan berjalan
+                    </>
+                  )}
                 </p>
               </div>
-              <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0">
+              <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                isPencatat ? 'bg-teal-500/15 text-teal-400' : 'bg-amber-500/15 text-amber-400'
+              }`}>
                 <ClipboardList className="w-5 h-5" />
               </div>
             </div>
@@ -309,14 +582,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <Gauge className="w-3.5 h-3.5" />
                 <span>Mulai Input Meter</span>
               </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('pembayaran')}
-                className="px-3 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <CreditCard className="w-3.5 h-3.5" />
-                <span>Terima Pembayaran</span>
-              </button>
+              {!isPencatat && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('pembayaran')}
+                  className="px-3 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <CreditCard className="w-3.5 h-3.5" />
+                  <span>Terima Pembayaran</span>
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -409,22 +684,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   </div>
                 </div>
 
-                <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-start gap-2.5">
-                  <CreditCard className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                  <div>
-                    <p className="font-semibold text-white">2. Catat Pembayaran &amp; Struk</p>
-                    <p className="text-slate-400 mt-0.5">
-                      Klik tombol Bayar pada warga yang membayar lalu kirim kwitansi WhatsApp.
-                    </p>
+                {!isPencatat && (
+                  <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-start gap-2.5">
+                    <CreditCard className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="font-semibold text-white">2. Catat Pembayaran &amp; Struk</p>
+                      <p className="text-slate-400 mt-0.5">
+                        Klik tombol Bayar pada warga yang membayar lalu kirim kwitansi WhatsApp.
+                      </p>
+                    </div>
                   </div>
-                </div>
+                )}
 
                 <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-start gap-2.5">
                   <Users className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
                   <div>
-                    <p className="font-semibold text-white">3. Cek Tagihan Per Warga</p>
+                    <p className="font-semibold text-white">{isPencatat ? '2. Cek Status Warga' : '3. Cek Tagihan Per Warga'}</p>
                     <p className="text-slate-400 mt-0.5">
-                      Gunakan menu Pelanggan atau daftar di samping untuk melihat tagihan individu.
+                      Gunakan menu Pelanggan atau daftar di samping untuk melihat rincian per warga.
                     </p>
                   </div>
                 </div>
@@ -437,7 +714,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </p>
                 <ul className="space-y-1.5 text-slate-300 list-disc pl-4">
                   <li>
-                    <strong className="text-white">Teliti Sebelum Simpan:</strong> Akun Petugas tidak memiliki akses tombol Revisi—jika terlanjur salah input angka meter atau nominal bayar, segera hubungi Admin untuk koreksi.
+                    <strong className="text-white">Salah Input? Ajukan Revisi:</strong> Jika terlanjur salah mencatat {isPencatat ? 'angka meter' : 'angka meter atau nominal pembayaran'}, klik tombol <strong className="text-white">Ajukan Revisi</strong> agar Admin meninjau dan menyetujui perubahan.
                   </li>
                   <li>
                     <strong className="text-white">Cek Peringatan Lonjakan:</strong> Periksa ulang digit meteran jika muncul peringatan pemakaian tinggi (&gt; {settings.batasLonjakan || 40} m³) agar tidak kelebihan angka nol.
@@ -569,13 +846,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         <Send className="w-3.5 h-3.5" />
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => onSelectCustomerForPayment(c.id)}
-                        className="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold transition-colors cursor-pointer"
-                      >
-                        Bayar
-                      </button>
+                      {!isPencatat && (
+                        <button
+                          type="button"
+                          onClick={() => onSelectCustomerForPayment(c.id)}
+                          className="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold transition-colors cursor-pointer"
+                        >
+                          Bayar
+                        </button>
+                      )}
                     </div>
                   </div>
                 );

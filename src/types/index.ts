@@ -127,7 +127,29 @@ export interface CheckpointSnapshot {
   syncConfig?: GoogleSyncConfig;
 }
 
-export type UserRole = 'admin' | 'petugas';
+export type UserRole = 'admin' | 'petugas' | 'pencatat';
+
+export type RevisionRequestType = 'REVISI_METER' | 'RESET_METER' | 'REVISI_BAYAR' | 'BATAL_BAYAR';
+export type RevisionRequestStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+
+export interface RevisionRequest {
+  idAjuan: string;
+  timestamp: string;
+  tipe: RevisionRequestType;
+  targetId: string;
+  namaPelanggan: string;
+  periode: string;
+  dataLama: Record<string, unknown>;
+  dataBaru: Record<string, unknown>;
+  alasan: string;
+  pemohonUsername: string;
+  pemohonNama: string;
+  pemohonRole: UserRole;
+  status: RevisionRequestStatus;
+  adminNama?: string;
+  adminTimestamp?: string;
+  catatanAdmin?: string;
+}
 
 export interface AppUser {
   id: string;

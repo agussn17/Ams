@@ -21,13 +21,14 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   const displayPeriode = formatPeriode(settings.periodeAktif) || settings.periodeAktif;
   const isAdmin = currentUser?.role === 'admin';
+  const isPencatat = currentUser?.role === 'pencatat';
   const cleanSubtitle =
     (settings.namaUsaha || 'Distribusi Air')
       .replace(/\s*Kp\.\s*Maja/gi, '')
       .trim() || 'Distribusi Air';
 
   return (
-    <header className="bg-slate-900/95 backdrop-blur-md border-b border-slate-800 sticky top-0 z-40 px-4 sm:px-6 py-3">
+    <header className="bg-slate-900/95 backdrop-blur-md border-b border-slate-800 sticky top-0 z-40 px-4 sm:px-6 py-2.5 sm:py-3">
       <div className="w-full max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-2.5 sm:gap-4">
         {/* Logo & Nama Aplikasi */}
         <div className="flex items-center gap-3 min-w-0">
@@ -76,7 +77,11 @@ export const Header: React.FC<HeaderProps> = ({
                 <div className="flex items-center gap-1.5 sm:gap-2 bg-slate-950 border border-slate-800 rounded-xl px-2 sm:px-3 py-1 sm:py-1.5 min-w-0">
                   <UserCheck
                     className={`w-3.5 h-3.5 shrink-0 ${
-                      isAdmin ? 'text-sky-400' : 'text-amber-400'
+                      isAdmin
+                        ? 'text-sky-400'
+                        : isPencatat
+                        ? 'text-teal-400'
+                        : 'text-amber-400'
                     }`}
                   />
                   <div className="text-left leading-tight min-w-0">
@@ -87,10 +92,12 @@ export const Header: React.FC<HeaderProps> = ({
                       className={`inline-block mt-0.5 px-1.5 py-0.5 rounded text-[9px] sm:text-[10px] font-bold uppercase tracking-wider leading-none border ${
                         isAdmin
                           ? 'bg-sky-500/15 text-sky-400 border-sky-500/30'
+                          : isPencatat
+                          ? 'bg-teal-500/15 text-teal-300 border-teal-500/30'
                           : 'bg-amber-500/15 text-amber-400 border-amber-500/30'
                       }`}
                     >
-                      {isAdmin ? 'ADMIN' : 'PETUGAS'}
+                      {isAdmin ? 'ADMIN' : isPencatat ? 'PENCATAT' : 'PETUGAS'}
                     </span>
                   </div>
                 </div>

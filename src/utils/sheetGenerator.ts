@@ -192,6 +192,16 @@ export function downloadGoogleSheetsTemplate(
   ]));
   XLSX.utils.book_append_sheet(wb, wsAuditLog, 'AUDIT_LOG');
 
+  // 10. PENGAJUAN_REVISI (16 kolom: A:P)
+  const wsPengajuan = XLSX.utils.aoa_to_sheet(sanitizeExcelRows([
+    [
+      'ID_AJUAN', 'TIMESTAMP', 'TIPE', 'TARGET_ID', 'NAMA_PELANGGAN', 'PERIODE',
+      'DATA_LAMA_JSON', 'DATA_BARU_JSON', 'ALASAN', 'PEMOHON_USERNAME',
+      'PEMOHON_NAMA', 'PEMOHON_ROLE', 'STATUS', 'ADMIN_NAMA', 'ADMIN_TIMESTAMP', 'CATATAN_ADMIN'
+    ]
+  ]));
+  XLSX.utils.book_append_sheet(wb, wsPengajuan, 'PENGAJUAN_REVISI');
+
   // Generate filename & download
   const fileName = `AIR_Management_System_Template_${displayPeriode.replace(/\s+/g, '_')}.xlsx`;
   XLSX.writeFile(wb, fileName);

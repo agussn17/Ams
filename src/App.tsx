@@ -1087,6 +1087,53 @@ export default function App() {
     }
   }, [currentUser, activeTab]);
 
+  const isAuthenticated = Boolean(currentUser);
+  const authenticatedRole = currentUser?.role;
+  useEffect(() => {
+    if (!isAuthenticated || !authenticatedRole) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+    let cancelled = false;
+    const prefetchViews = () => {
+      if (cancelled) return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      const loaders: Array<() => Promise<unknown>> = [
+        () => import('./components/views/DashboardView'),
+        () => import('./components/views/DataPelangganView'),
+        () => import('./components/views/InputMeterView'),
+        () => import('./components/views/PembayaranView'),
+        () => import('./components/views/LaporanView'),
+        () => import('./components/views/SettingView')
+      ];
+      if (authenticatedRole === 'admin') {
+        loaders.push(
+          () => import('./components/views/RiwayatPembayaranView'),
+          () => import('./components/views/AppsScriptHubView')
+        );
+      }
+      loaders.forEach(load => {
+        void load().catch(() => {});
+      });
+    };
+
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const idleId = win.requestIdleCallback(prefetchViews, { timeout: 2500 });
+      return () => {
+        cancelled = true;
+        win.cancelIdleCallback?.(idleId);
+      };
+    }
+    const timerId = window.setTimeout(prefetchViews, 2000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timerId);
+    };
+  }, [isAuthenticated, authenticatedRole]);
+
   useEffect(() => {
     try {
       [
@@ -1845,13 +1892,13 @@ export default function App() {
 
     setCustomers(prev => prev.map(c => {
       const mRec = meterRecords.find(m => m.id === c.id);
-      const newMeterAwal = mRec && mRec.meterKini > 0 ? mRec.meterKini : c.meterAwal;
+      const newMeterAwal = mRec && mRec.isRecorded ? mRec.meterKini : c.meterAwal;
       const unpaidBalance = mRec ? Math.max(0, mRec.totalTagihan - (mRec.terbayar || 0)) : c.tunggakan;
       return { ...c, meterAwal: newMeterAwal, tunggakan: unpaidBalance, status: unpaidBalance <= 0 ? 'LUNAS' : 'BELUM LUNAS' };
     }));
 
     setMeterRecords(prev => prev.map(m => {
-      const newAwal = m.meterKini > 0 ? m.meterKini : m.meterLalu;
+      const newAwal = m.isRecorded ? m.meterKini : m.meterLalu;
             const unpaidBalance = Math.max(0, m.totalTagihan - (m.terbayar || 0));
       return { ...m, meterLalu: newAwal, meterKini: newAwal, pemakaian: 0, tarif: settings.tarifDefault, biayaAir: 0, tunggakanLalu: unpaidBalance, totalTagihan: unpaidBalance, status: unpaidBalance > 0 ? 'BELUM LUNAS' : 'BELUM INPUT', terbayar: 0, sisaTagihan: unpaidBalance, isRecorded: false, fotoMeter: undefined, fotoUrl: undefined, isRevised: false, revisionCount: 0 };
     }));

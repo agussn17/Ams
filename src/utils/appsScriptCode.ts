@@ -71,10 +71,25 @@ export function generateSetupGsCode(
       `    ["${escapeGsString(t.noTransaksi)}", "${escapeGsString(formatTanggal(t.tanggal) || t.tanggal)}", "${escapeGsString(t.idPelanggan)}", "${escapeGsString(t.namaPelanggan)}", ${Number(t.totalTagihan) || Number(t.jumlahBayar) || 0}, ${t.jumlahBayar}, ${t.sisaTunggakan}, "${escapeGsString(t.statusPembayaran)}", "${escapeGsString(`${t.keterangan || 'Pembayaran Air'} (${t.kasir || 'Admin Air'})`)}"]`
   );
 
+  const batasLonjakan =
+    Number(settings.batasLonjakan) > 0 ? Math.round(Number(settings.batasLonjakan)) : 40;
+  const batasSelisihRekonsiliasi =
+    typeof settings.batasSelisihRekonsiliasi === 'number' &&
+    Number.isFinite(settings.batasSelisihRekonsiliasi) &&
+    settings.batasSelisihRekonsiliasi >= 0
+      ? Math.round(settings.batasSelisihRekonsiliasi)
+      : 50000;
+
   return SETUP_GS_RAW
     .replace(/\["Tarif Default",\s*\d+\]/, () => `["Tarif Default", ${Number(settings.tarifDefault) || 0}]`)
     .replace(/\["Nama Usaha",\s*"[^"]*"\]/, () => `["Nama Usaha", "${escapeGsString(settings.namaUsaha)}"]`)
     .replace(/\["Periode Aktif",\s*[^\]]+\]/, () => `["Periode Aktif", "${escapeGsString(cleanPeriode)}"]`)
+    .replace(/\["Alamat Usaha",\s*"[^"]*"\]/, () => `["Alamat Usaha", "${escapeGsString(settings.alamatUsaha)}"]`)
+    .replace(/\["Kontak \/ No WA",\s*"[^"]*"\]/, () => `["Kontak / No WA", "${escapeGsString(settings.kontakHp)}"]`)
+    .replace(/\["Catatan Struk",\s*"[^"]*"\]/, () => `["Catatan Struk", "${escapeGsString(settings.catatanStruk)}"]`)
+    .replace(/\["Rekening Kasir",\s*"[^"]*"\]/, () => `["Rekening Kasir", "${escapeGsString(settings.namaBankRek)}"]`)
+    .replace(/\["Batas Lonjakan Pemakaian \(m³\)",\s*\d+\]/, () => `["Batas Lonjakan Pemakaian (m³)", ${batasLonjakan}]`)
+    .replace(/\["Batas Selisih Rekonsiliasi",\s*\d+\]/, () => `["Batas Selisih Rekonsiliasi", ${batasSelisihRekonsiliasi}]`)
     .replace(/var customerData = \[[\s\S]*?\];/, () => `var customerData = ${formatGsArray(customerRows)};`)
     .replace(/var meterData = \[[\s\S]*?\];/, () => `var meterData = ${formatGsArray(meterRows)};`)
     .replace(/var sample = \[[\s\S]*?\];/, () => `var sample = ${formatGsArray(pembayaranRows)};`)

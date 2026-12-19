@@ -499,7 +499,7 @@ function simpanFotoMeterKeDrive(idPelanggan, namaPelanggan, periodeText, fotoDat
     } catch (errShare) {
       console.error("Peringatan setSharing foto meter (" + idPelanggan + "): " + errShare.toString());
     }
-    return "drive:" + file.getId();
+    return "https://drive.google.com/file/d/" + file.getId() + "/view";
   } catch (errDrive) {
     console.error("Gagal upload foto meter ke Drive (" + idPelanggan + "): " + errDrive.toString());
     return "";

@@ -145,7 +145,7 @@ export default function App() {
 
   const [currentUser, setCurrentUser] = useState<AuthSessionUser | null>(() => {
     try {
-      const saved = localStorage.getItem(STORAGE_KEY_CURRENT_USER);
+      const saved = sessionStorage.getItem(STORAGE_KEY_CURRENT_USER);
       if (!saved) return null;
       const parsed = JSON.parse(saved);
       if (!parsed || typeof parsed !== 'object' || !parsed.username) return null;
@@ -254,6 +254,11 @@ export default function App() {
   };
 
   const [isAutoSyncing, setIsAutoSyncing] = useState(false);
+  const [hasAllHistoryLoaded, setHasAllHistoryLoaded] = useState(false);
+  const [hasOlderHistory, setHasOlderHistory] = useState(false);
+  const [isLoadingAllHistory, setIsLoadingAllHistory] = useState(false);
+  const hasAllHistoryLoadedRef = useRef(false);
+  hasAllHistoryLoadedRef.current = hasAllHistoryLoaded;
   const [backendApiVersion, setBackendApiVersion] = useState<number | null>(null);
   const [isCheckingApiVersion, setIsCheckingApiVersion] = useState(false);
   const backendApiVersionRef = useRef<number | null>(null);
@@ -325,7 +330,11 @@ export default function App() {
       const res = await fetch(activeUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ action: 'getAllData', token: activeToken })
+        body: JSON.stringify({
+          action: 'getAllData',
+          token: activeToken,
+          includeAllHistory: hasAllHistoryLoadedRef.current
+        })
       });
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);
@@ -356,6 +365,10 @@ export default function App() {
           serverDataVersionRef.current = d.dataVersion;
         }
         pendingVersionPullRef.current = false;
+        setHasOlderHistory(Boolean(d.hasOlderHistory));
+        if (d.includeAllHistory === true) {
+          setHasAllHistoryLoaded(true);
+        }
         applySyncedDataRef.current({
           customers: Array.isArray(d.customers) ? d.customers : [],
           meterRecords: Array.isArray(d.meterRecords) ? d.meterRecords : [],
@@ -374,6 +387,74 @@ export default function App() {
       setIsAutoSyncing(false);
     }
   }, [syncConfig.webAppUrl, currentUser?.token, showToast, checkBackendVersion, updateBackendApiVersion]);
+
+  const handleLoadAllHistory = useCallback(async () => {
+    const activeUrl = (syncConfig.webAppUrl || '').trim();
+    const activeToken = currentUser?.token || '';
+    if (!activeUrl || !/^https?:\/\//i.test(activeUrl) || !activeToken) {
+      showToast('Hubungkan Google Sheets terlebih dahulu untuk memuat riwayat lama.', 'warning', 'Belum Terhubung');
+      return;
+    }
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      showToast('Tidak dapat memuat riwayat lama saat offline.', 'warning', 'Sedang Offline');
+      return;
+    }
+    setIsLoadingAllHistory(true);
+    try {
+      const detectedVersion = backendApiVersionRef.current;
+      if (detectedVersion === null || detectedVersion >= REQUIRED_API_VERSION) {
+        await flushOfflineActions(activeUrl, activeToken);
+      }
+      if (hasPendingOfflineActions() || hasInflightActions()) {
+        showToast(
+          'Masih ada data offline yang belum terkirim. Selesaikan sinkronisasi terlebih dahulu sebelum memuat semua riwayat.',
+          'warning',
+          'Antrean Offline Belum Terkirim'
+        );
+        return;
+      }
+      const res = await fetch(activeUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'getAllData',
+          token: activeToken,
+          includeAllHistory: true
+        })
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const d = await res.json();
+      if (d && d.authRequired) {
+        window.dispatchEvent(new Event('auth-expired'));
+        return;
+      }
+      if (!d || d.status !== 'success') {
+        throw new Error((d && d.message) || 'Respons tidak valid.');
+      }
+      updateBackendApiVersion(d.apiVersion);
+      if (typeof d.dataVersion === 'number' && Number.isFinite(d.dataVersion)) {
+        serverDataVersionRef.current = d.dataVersion;
+      }
+      const loadedTx = Array.isArray(d.transactions) ? d.transactions : [];
+      setHasAllHistoryLoaded(true);
+      setHasOlderHistory(false);
+      applySyncedDataRef.current({
+        customers: Array.isArray(d.customers) ? d.customers : [],
+        meterRecords: Array.isArray(d.meterRecords) ? d.meterRecords : [],
+        transactions: loadedTx,
+        settings: d.settings
+      });
+      showToast(
+        `Seluruh riwayat berhasil dimuat (${loadedTx.length} transaksi dari Google Sheets).`,
+        'success',
+        'Riwayat Lengkap Dimuat'
+      );
+    } catch {
+      showToast('Gagal memuat semua riwayat dari Google Sheets.', 'error', 'Gagal Memuat Riwayat');
+    } finally {
+      setIsLoadingAllHistory(false);
+    }
+  }, [syncConfig.webAppUrl, currentUser?.token, showToast, updateBackendApiVersion]);
   const handleUpdateTarif = (newTarif: number) => {
     setSettings(prev => ({ ...prev, tarifDefault: newTarif }));
     setMeterRecords(prev => prev.map(m => {
@@ -665,6 +746,7 @@ export default function App() {
       void fetch(activeUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'logout', token: activeToken }) }).catch(() => {});
     }
     try {
+      sessionStorage.removeItem(STORAGE_KEY_CURRENT_USER);
       [
         STORAGE_KEY_CURRENT_USER,
         STORAGE_KEY_USERS,
@@ -686,6 +768,8 @@ export default function App() {
     serverDataVersionRef.current = null;
     pendingVersionPullRef.current = false;
     lastPullTimestampRef.current = 0;
+    setHasAllHistoryLoaded(false);
+    setHasOlderHistory(false);
     setCurrentUser(null);
     setUsers([]);
     setCustomers(INITIAL_CUSTOMERS);
@@ -1006,6 +1090,7 @@ export default function App() {
   useEffect(() => {
     try {
       [
+        STORAGE_KEY_CURRENT_USER,
         'air_system_customers_v5',
         'air_system_meters_v5',
         'air_system_transactions_v5',
@@ -1016,8 +1101,8 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (currentUser) localStorage.setItem(STORAGE_KEY_CURRENT_USER, JSON.stringify({ id: currentUser.id, username: currentUser.username, role: currentUser.role, namaLengkap: currentUser.namaLengkap, token: currentUser.token || '' }));
-    else localStorage.removeItem(STORAGE_KEY_CURRENT_USER);
+    if (currentUser) sessionStorage.setItem(STORAGE_KEY_CURRENT_USER, JSON.stringify({ id: currentUser.id, username: currentUser.username, role: currentUser.role, namaLengkap: currentUser.namaLengkap, token: currentUser.token || '' }));
+    else sessionStorage.removeItem(STORAGE_KEY_CURRENT_USER);
   }, [currentUser]);
   useEffect(() => { if (!currentUser) return; localStorage.setItem(STORAGE_KEY_USERS, JSON.stringify(users)); }, [users, currentUser]);
   useEffect(() => { if (!currentUser) return; localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(settings)); }, [settings, currentUser]);
@@ -1964,6 +2049,8 @@ export default function App() {
     setMeterRecords(INITIAL_METER_RECORDS);
     setTransactions(INITIAL_TRANSACTIONS);
     setPeriodReports(INITIAL_PERIOD_REPORTS);
+    setHasAllHistoryLoaded(false);
+    setHasOlderHistory(false);
     setCheckpoint(null);
     setTargetCustomerId('');
     setActiveReceiptTx(null);
@@ -2056,8 +2143,8 @@ export default function App() {
             {activeTab === 'pelanggan' && <DataPelangganView customers={customers} meterRecords={meterRecords} transactions={transactions} settings={settings} onAddCustomer={handleAddCustomer} onBulkAddCustomers={handleBulkAddCustomers} onUpdateCustomer={handleUpdateCustomer} onDeleteCustomer={handleDeleteCustomer} onSelectCustomerForPayment={handleSelectCustomerForPayment} onOpenMeterModal={handleOpenMeterModal} onRequestConfirm={requestConfirm} onShowToast={showToast} userRole={currentUser.role} />}
             {activeTab === 'input_meter' && <InputMeterView customers={customers} meterRecords={meterRecords} settings={settings} onSaveMeter={handleSaveMeter} onReviseMeter={handleReviseMeter} onResetMeter={handleResetMeter} onSelectCustomerForPayment={handleSelectCustomerForPayment} initialSelectedCustomerId={targetCustomerId} transactions={transactions} onRequestConfirm={requestConfirm} onShowToast={showToast} userRole={currentUser.role} currentUserName={currentUser.namaLengkap} webAppUrl={syncConfig.webAppUrl} authToken={currentUser.token} />}
             {activeTab === 'pembayaran' && <PembayaranView customers={customers} meterRecords={meterRecords} transactions={transactions} settings={settings} onProcessPayment={handleProcessPayment} selectedCustomerId={targetCustomerId} onPrintReceipt={handlePrintReceipt} onNavigateToHistory={() => isAdmin && setActiveTab('riwayat')} onShowToast={showToast} userRole={currentUser.role} currentUserName={currentUser.namaLengkap} />}
-            {activeTab === 'laporan' && <LaporanView settings={settings} customers={customers} meterRecords={meterRecords} transactions={transactions} archivedReports={periodReports} onArchiveCurrentPeriod={handleArchiveCurrentPeriod} onShowToast={showToast} userRole={currentUser.role} />}
-            {isAdmin && activeTab === 'riwayat' && <RiwayatPembayaranView transactions={transactions} meterRecords={meterRecords} customers={customers} settings={settings} onPrintReceipt={handlePrintReceipt} onRevisePayment={handleRevisePayment} onCancelPayment={handleCancelPayment} onOpenReconciliation={() => setIsReconciliationModalOpen(true)} onShowToast={showToast} userRole={currentUser.role} />}
+            {activeTab === 'laporan' && <LaporanView settings={settings} customers={customers} meterRecords={meterRecords} transactions={transactions} archivedReports={periodReports} onArchiveCurrentPeriod={handleArchiveCurrentPeriod} onShowToast={showToast} userRole={currentUser.role} onLoadAllHistory={isAdmin && Boolean((syncConfig.webAppUrl || '').trim()) ? handleLoadAllHistory : undefined} isLoadingAllHistory={isLoadingAllHistory} hasAllHistoryLoaded={hasAllHistoryLoaded} hasOlderHistory={hasOlderHistory} />}
+            {isAdmin && activeTab === 'riwayat' && <RiwayatPembayaranView transactions={transactions} meterRecords={meterRecords} customers={customers} settings={settings} onPrintReceipt={handlePrintReceipt} onRevisePayment={handleRevisePayment} onCancelPayment={handleCancelPayment} onOpenReconciliation={() => setIsReconciliationModalOpen(true)} onShowToast={showToast} userRole={currentUser.role} onLoadAllHistory={Boolean((syncConfig.webAppUrl || '').trim()) ? handleLoadAllHistory : undefined} isLoadingAllHistory={isLoadingAllHistory} hasAllHistoryLoaded={hasAllHistoryLoaded} hasOlderHistory={hasOlderHistory} />}
             {activeTab === 'setting' && <SettingView settings={settings} customers={isAdmin ? customers : []} meterRecords={isAdmin ? meterRecords : []} transactions={isAdmin ? transactions : []} periodReports={isAdmin ? periodReports : []} onUpdateSettings={handleUpdateSettings} onExportJson={handleExportJson} onImportJson={handleImportJson} onResetDefault={isAdmin ? handleResetDefault : undefined} syncConfig={syncConfig} onUpdateSyncConfig={setSyncConfig} onOpenSyncModal={() => isAdmin && setIsSyncModalOpen(true)} onOpenRollover={() => isAdmin && setIsRolloverModalOpen(true)} onOpenGuide={() => setIsGuideModalOpen(true)} onDownloadSheet={isAdmin ? handleDownloadSheet : undefined} onOpenAppsScriptHub={isAdmin ? () => setActiveTab('apps_script') : undefined} onOpenHistory={isAdmin ? () => setActiveTab('riwayat') : undefined} currentUser={currentUser} users={isAdmin ? users : []} onAddUser={isAdmin ? handleAddUser : undefined} onUpdateUser={isAdmin ? handleUpdateUser : undefined} onDeleteUser={isAdmin ? handleDeleteUser : undefined} onForceLogoutUser={isAdmin ? handleForceLogoutUser : undefined} onRefreshUsers={isAdmin ? handleRefreshUsers : undefined} onChangeOwnPassword={handleChangeOwnPassword} onLogout={handleLogout} onRequestConfirm={requestConfirm} onShowToast={showToast} />}
             {isAdmin && activeTab === 'apps_script' && <AppsScriptHubView settings={settings} customers={customers} meterRecords={meterRecords} transactions={transactions} onDownloadTemplate={handleDownloadSheet} />}
           </Suspense>

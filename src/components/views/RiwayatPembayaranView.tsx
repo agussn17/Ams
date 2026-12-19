@@ -13,7 +13,8 @@ import {
   Clock,
   Filter,
   Scale,
-  AlertTriangle
+  AlertTriangle,
+  RefreshCw
 } from 'lucide-react';
 import { Customer, MeterRecord, PaymentTransaction, SystemSettings, UserRole } from '../../types';
 import { formatPeriode, formatTanggal, formatRupiah, generateWhatsAppMessage, safeOpenWhatsApp } from '../../utils/formatters';
@@ -40,6 +41,10 @@ interface RiwayatPembayaranViewProps {
   onOpenReconciliation?: () => void;
   onShowToast?: (message: string, type?: 'success' | 'error' | 'warning' | 'info', title?: string) => void;
   userRole?: UserRole;
+  onLoadAllHistory?: () => void;
+  isLoadingAllHistory?: boolean;
+  hasAllHistoryLoaded?: boolean;
+  hasOlderHistory?: boolean;
 }
 
 export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
@@ -52,7 +57,11 @@ export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
   onCancelPayment,
   onOpenReconciliation,
   onShowToast,
-  userRole = 'admin'
+  userRole = 'admin',
+  onLoadAllHistory,
+  isLoadingAllHistory = false,
+  hasAllHistoryLoaded = false,
+  hasOlderHistory = false
 }) => {
   const isAdmin = userRole === 'admin';
   const displayActivePeriode = formatPeriode(settings.periodeAktif) || settings.periodeAktif;
@@ -296,6 +305,23 @@ export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
               )}
             </select>
           </div>
+
+          {isAdmin && onLoadAllHistory && !hasAllHistoryLoaded && (
+            <button
+              type="button"
+              onClick={onLoadAllHistory}
+              disabled={isLoadingAllHistory}
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border transition-colors disabled:opacity-50 cursor-pointer ${
+                hasOlderHistory
+                  ? 'bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border-cyan-500/40'
+                  : 'bg-slate-800/90 hover:bg-slate-700 text-slate-300 border-slate-700'
+              }`}
+              title="Muat seluruh riwayat transaksi (lebih dari 2 bulan lalu) dari Google Sheets"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isLoadingAllHistory ? 'animate-spin' : ''}`} />
+              <span>{isLoadingAllHistory ? 'Memuat...' : 'Muat Semua Riwayat'}</span>
+            </button>
+          )}
         </div>
 
         {/* Status & Method Filters */}

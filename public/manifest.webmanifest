@@ -6,8 +6,25 @@
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
+  "lang": "id",
+  "dir": "ltr",
+  "orientation": "portrait-primary",
+  "prefer_related_applications": false,
+  "categories": [
+    "business",
+    "finance",
+    "utilities"
+  ],
   "theme_color": "#0891b2",
   "background_color": "#0f172a",
+  "screenshots": [
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "form_factor": "narrow"
+    }
+  ],
   "icons": [
     {
       "src": "/icon-192.png",

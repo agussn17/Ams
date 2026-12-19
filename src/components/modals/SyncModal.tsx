@@ -18,7 +18,7 @@ import {
 import { GoogleSyncConfig, Customer, MeterRecord, PaymentTransaction, SystemSettings, UserRole } from '../../types';
 import { copyTextToClipboard, formatPeriode, formatTanggal, formatRupiah } from '../../utils/formatters';
 import { filterTransactionsByPeriod } from '../../utils/periodReports';
-import { flushOfflineActions } from '../../utils/offlineSync';
+import { flushOfflineActions, hasPendingOfflineActions } from '../../utils/offlineSync';
 import { API_GS_CODE, CODE_GS_CODE, MIGRASI_GS_CODE, SETUP_GS_CODE } from '../../utils/appsScriptCode';
 
 interface SyncModalProps {
@@ -148,6 +148,15 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     try {
       if (authToken && !isBackendOutdated && targetUrl === (syncConfig.webAppUrl || '').trim()) {
         await flushOfflineActions(targetUrl, authToken);
+      }
+
+      if (hasPendingOfflineActions()) {
+        setSyncStatus({
+          type: 'warning',
+          title: 'Antrean Offline Belum Terkirim',
+          message: 'Masih ada data offline yang belum tersinkronisasi ke server. Pastikan koneksi internet stabil dan coba lagi agar data lokal tidak tertimpa.'
+        });
+        return;
       }
 
       const response = await fetch(targetUrl, {

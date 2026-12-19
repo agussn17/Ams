@@ -13,7 +13,8 @@ import {
   Archive,
   History,
   FolderArchive,
-  Scale
+  Scale,
+  RefreshCw
 } from 'lucide-react';
 import {
   ArchivedPeriodReport,
@@ -44,6 +45,10 @@ interface LaporanViewProps {
   onArchiveCurrentPeriod?: () => void;
   onShowToast?: (message: string, type?: 'success' | 'error' | 'warning' | 'info', title?: string) => void;
   userRole?: UserRole;
+  onLoadAllHistory?: () => void;
+  isLoadingAllHistory?: boolean;
+  hasAllHistoryLoaded?: boolean;
+  hasOlderHistory?: boolean;
 }
 
 export const LaporanView: React.FC<LaporanViewProps> = ({
@@ -54,7 +59,11 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
   archivedReports = [],
   onArchiveCurrentPeriod,
   onShowToast,
-  userRole = 'admin'
+  userRole = 'admin',
+  onLoadAllHistory,
+  isLoadingAllHistory = false,
+  hasAllHistoryLoaded = false,
+  hasOlderHistory = false
 }) => {
   const isAdmin = userRole === 'admin';
   const [searchTerm, setSearchTerm] = useState('');
@@ -325,6 +334,22 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
           </div>
           {isAdmin && (
             <div className="flex flex-wrap items-center gap-2">
+              {onLoadAllHistory && !hasAllHistoryLoaded && (
+                <button
+                  type="button"
+                  onClick={onLoadAllHistory}
+                  disabled={isLoadingAllHistory}
+                  className={`text-[11px] font-semibold px-3 py-1.5 rounded-xl border flex items-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer ${
+                    hasOlderHistory
+                      ? 'bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border-cyan-500/40'
+                      : 'bg-slate-700/80 hover:bg-slate-600 text-slate-200 border-slate-600'
+                  }`}
+                  title="Muat seluruh riwayat transaksi (lebih dari 2 bulan lalu) dari Google Sheets"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isLoadingAllHistory ? 'animate-spin' : ''}`} />
+                  <span>{isLoadingAllHistory ? 'Memuat...' : 'Muat Semua Riwayat'}</span>
+                </button>
+              )}
               {selectedReport.isActive && onArchiveCurrentPeriod && (
                 <button
                   type="button"

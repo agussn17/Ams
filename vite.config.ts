@@ -12,6 +12,7 @@ export default defineConfig(() => {
       },
     },
     build: {
+      target: ['es2018', 'chrome70'],
       modulePreload: false,
       rollupOptions: {
         output: {

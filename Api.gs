@@ -201,7 +201,7 @@ function doPost(e) {
     } else if (action === "getAllData") {
       var authAll = requireAuth(token);
       activeSession = authAll.ok ? authAll.session : null;
-      res = authAll.ok ? ambilSemuaData(data.periode || "", authAll.session) : authAll.response;
+      res = authAll.ok ? ambilSemuaData(data.periode || "", authAll.session, data.includeAllHistory === true) : authAll.response;
     } else if (action === "getTransactions") {
       var authTx = requireAuth(token);
       activeSession = authTx.ok ? authTx.session : null;
@@ -935,8 +935,14 @@ function createSessionToken(userObj) {
       }
     }
     var remaining = Object.keys(map);
-    if (remaining.length >= 25) {
-      delete map[remaining[0]];
+    if (remaining.length >= 45) {
+      remaining.sort(function(a, b) {
+        return (Number(map[a] && map[a].expiresAt) || 0) - (Number(map[b] && map[b].expiresAt) || 0);
+      });
+      while (remaining.length >= 45) {
+        var oldestKey = remaining.shift();
+        delete map[oldestKey];
+      }
     }
     map[token] = sessionPayload;
     props.setProperty("AIR_SESSION_INDEX", JSON.stringify(map));
@@ -2721,20 +2727,33 @@ function naikkanDataVersion_() {
   return next;
 }
 
-function getAllDataCacheKey_(periodeFilter) {
+function shiftMonthKeySheet_(monthKey, deltaMonths) {
+  var m = String(monthKey || "").match(/^(\d{4})-(\d{2})$/);
+  if (!m) return "";
+  var year = parseInt(m[1], 10);
+  var month = parseInt(m[2], 10) - 1 + Number(deltaMonths || 0);
+  var d = new Date(Date.UTC(year, month, 1));
+  var yOut = d.getUTCFullYear();
+  var mOut = ("0" + (d.getUTCMonth() + 1)).slice(-2);
+  return yOut + "-" + mOut;
+}
+
+function getAllDataCacheKey_(periodeFilter, includeAllHistory) {
   var cleanKey = String(periodeFilter || "ALL").trim().toUpperCase().replace(/[^A-Z0-9]/g, "_");
-  return ALL_DATA_CACHE_PREFIX + getDataVersion_() + "_" + cleanKey;
+  var scopeSuffix = cleanKey === "ALL" ? (includeAllHistory === true ? "_FULL" : "_RECENT") : "";
+  return ALL_DATA_CACHE_PREFIX + getDataVersion_() + "_" + cleanKey + scopeSuffix;
 }
 
 function clearAllDataCache_() {
   try {
     var cache = CacheService.getScriptCache();
-    cache.remove(getAllDataCacheKey_(""));
+    cache.remove(getAllDataCacheKey_("", false));
+    cache.remove(getAllDataCacheKey_("", true));
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var sheetSetting = ss.getSheetByName("SETTING");
     if (sheetSetting) {
       var aktif = formatPeriodeSheet(sheetSetting.getRange("B3").getValue());
-      cache.remove(getAllDataCacheKey_(aktif));
+      cache.remove(getAllDataCacheKey_(aktif, false));
     }
   } catch (e) {}
 }
@@ -2767,7 +2786,9 @@ function finalizeAllDataForSession_(payloadResult, session) {
           (payloadResult.settings && payloadResult.settings.periodeAktif) || "",
         monthKey: activeKey,
         transactionCount: scopedActiveCount
-      }
+      },
+      hasOlderHistory: false,
+      includeAllHistory: false
     };
   }
   return {
@@ -2778,13 +2799,17 @@ function finalizeAllDataForSession_(payloadResult, session) {
     customers: payloadResult.customers,
     meterRecords: payloadResult.meterRecords,
     transactions: stripInternalTxFields_(rawTx),
-    activePeriodSummary: payloadResult.activePeriodSummary
+    activePeriodSummary: payloadResult.activePeriodSummary,
+    hasOlderHistory: payloadResult.hasOlderHistory === true,
+    includeAllHistory: payloadResult.includeAllHistory === true
   };
 }
 
-function ambilSemuaData(periodeFilter, session) {
-  var effectiveFilter = isPetugasSession_(session) ? "" : periodeFilter;
-  var cacheKey = getAllDataCacheKey_(effectiveFilter);
+function ambilSemuaData(periodeFilter, session, includeAllHistory) {
+  var isPetugas = isPetugasSession_(session);
+  var effectiveFilter = isPetugas ? "" : periodeFilter;
+  var effectiveIncludeAll = !isPetugas && includeAllHistory === true;
+  var cacheKey = getAllDataCacheKey_(effectiveFilter, effectiveIncludeAll);
   try {
     var cachedJson = CacheService.getScriptCache().get(cacheKey);
     if (cachedJson) {
@@ -2890,13 +2915,24 @@ function ambilSemuaData(periodeFilter, session) {
     }
   }
 
+  var activePeriodKey = periodToMonthKeySheet(periode);
   var filterPeriodName = effectiveFilter ? formatPeriodeSheet(effectiveFilter) : "";
   var filterKey = filterPeriodName ? periodToMonthKeySheet(filterPeriodName) : "";
-  var returnedTransactions = filterKey
-    ? allTransactions.filter(function(t) { return getTxMonthKeySheet(t.tanggal, t.noTransaksi) === filterKey; })
-    : allTransactions;
+  var returnedTransactions;
+  var hasOlderHistory = false;
+  if (filterKey) {
+    returnedTransactions = allTransactions.filter(function(t) { return getTxMonthKeySheet(t.tanggal, t.noTransaksi) === filterKey; });
+  } else if (effectiveIncludeAll || !activePeriodKey) {
+    returnedTransactions = allTransactions;
+  } else {
+    var cutoffMonthKey = shiftMonthKeySheet_(activePeriodKey, -2);
+    returnedTransactions = allTransactions.filter(function(t) {
+      var mk = getTxMonthKeySheet(t.tanggal, t.noTransaksi);
+      return !mk || mk >= cutoffMonthKey;
+    });
+    hasOlderHistory = returnedTransactions.length < allTransactions.length;
+  }
 
-  var activePeriodKey = periodToMonthKeySheet(periode);
   var activePeriodTx = activePeriodKey
     ? allTransactions.filter(function(t) {
       var method = String(t.metode || "").toUpperCase();
@@ -2924,7 +2960,9 @@ function ambilSemuaData(periodeFilter, session) {
       monthKey: activePeriodKey,
       transactionCount: activePeriodTx.length,
       totalKasMasuk: totalKasPeriodeAktif
-    }
+    },
+    hasOlderHistory: hasOlderHistory,
+    includeAllHistory: effectiveIncludeAll
   };
 
   try {

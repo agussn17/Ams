@@ -1,8 +1,9 @@
-const PAGE_CACHE = 'air-pages-v2';
-const ASSET_CACHE = 'air-assets-v2';
+const PAGE_CACHE = 'air-pages-v3';
+const ASSET_CACHE = 'air-assets-v3';
 const CACHE_PREFIX = 'air-';
 const PRECACHE_ASSETS = [
   '/manifest.webmanifest',
+  '/init.js',
   '/air-icon.svg',
   '/icon-192.png',
   '/icon-512.png',
@@ -54,7 +55,12 @@ self.addEventListener('fetch', (event) => {
       try {
         const response = await fetch(request);
         if (response.ok && response.headers.get('content-type')?.includes('text/html')) {
-          event.waitUntil(cache.put('/', response.clone()));
+          event.waitUntil(
+            Promise.all([
+              cache.put(request, response.clone()),
+              cache.put('/', response.clone())
+            ])
+          );
         }
         return response;
       } catch (error) {

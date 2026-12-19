@@ -207,14 +207,16 @@ export default function App() {
     setConfirmConfig({ isOpen: true, title, message, confirmText, isDanger, onConfirm: () => { setConfirmConfig(prev => ({ ...prev, isOpen: false })); onConfirm(); } });
   };
 
-  const handleApplySyncedData = (data: { customers: Customer[]; meterRecords: MeterRecord[]; transactions: PaymentTransaction[]; settings?: SystemSettings; }) => {
-    const nextCustomers = (data.customers && data.customers.length > 0 ? data.customers : customers).map(c => {
+  const handleApplySyncedData = (data: { customers?: Customer[]; meterRecords?: MeterRecord[]; transactions?: PaymentTransaction[]; settings?: SystemSettings; }) => {
+    const sourceCustomers = Array.isArray(data.customers) ? data.customers : customers;
+    const nextCustomers = sourceCustomers.map(c => {
       const tunggakanVal = Math.max(0, Number(c.tunggakan) || 0);
       return { ...c, meterAwal: Number(c.meterAwal) || 0, tunggakan: tunggakanVal, status: (tunggakanVal <= 0 ? 'LUNAS' : 'BELUM LUNAS') as 'LUNAS' | 'BELUM LUNAS' };
     });
     const custMap = new Map(nextCustomers.map(c => [c.id, c]));
 
-    const nextMeters = (data.meterRecords && data.meterRecords.length > 0 ? data.meterRecords : meterRecords).map(m => {
+    const sourceMeters = Array.isArray(data.meterRecords) ? data.meterRecords : meterRecords;
+    const nextMeters = sourceMeters.map(m => {
       const existing = meterRecords.find(old => old.id === m.id);
       const cust = custMap.get(m.id);
       const meterLalu = Number(m.meterLalu) || 0;
@@ -245,7 +247,9 @@ export default function App() {
 
     setCustomers(nextCustomers);
     setMeterRecords(nextMeters);
-    if (data.transactions) setTransactions(data.transactions.map(t => ({ ...t, tanggal: formatTanggal(t.tanggal) || t.tanggal })));
+    if (Array.isArray(data.transactions)) {
+      setTransactions(data.transactions.map(t => ({ ...t, tanggal: formatTanggal(t.tanggal) || t.tanggal })));
+    }
     if (data.settings) setSettings(prev => ({ ...prev, ...data.settings, periodeAktif: formatPeriode(data.settings?.periodeAktif) || prev.periodeAktif }));
   };
 
@@ -449,10 +453,22 @@ export default function App() {
     }
   };
 
+  const handleServerDataVersion = useCallback((version: number) => {
+    if (Number.isFinite(version)) {
+      if (serverDataVersionRef.current === null || version >= serverDataVersionRef.current) {
+        serverDataVersionRef.current = version;
+      }
+    }
+  }, []);
+
   useEffect(() => {
-    setOfflineContext({ username: currentUser?.username, periode: settings.periodeAktif });
+    setOfflineContext({
+      username: currentUser?.username,
+      periode: settings.periodeAktif,
+      onDataVersion: handleServerDataVersion
+    });
     if (!currentUser?.token) clearPrivatePhotoCache();
-  }, [currentUser?.username, currentUser?.token, settings.periodeAktif]);
+  }, [currentUser?.username, currentUser?.token, settings.periodeAktif, handleServerDataVersion]);
 
   const requestConfirmRef = useRef(requestConfirm);
   requestConfirmRef.current = requestConfirm;
@@ -495,16 +511,9 @@ export default function App() {
         );
         return;
       }
-      if (
-        detail?.code === 'OVERPAYMENT' ||
-        detail?.code === 'DELETE_PROTECTED' ||
-        detail?.action === 'processPayment' ||
-        detail?.action === 'saveMeter'
-      ) {
-        void pullLatestDataRef.current({ force: true, silent: true });
-      }
+      void pullLatestDataRef.current({ force: true, silent: true });
       showToast(
-        `${detail?.message || 'Aksi ditolak server.'} Tarik data terbaru lewat menu Sinkronisasi agar tampilan sama dengan Google Sheets.`,
+        `${detail?.message || 'Aksi ditolak server.'} Data terbaru sedang ditarik ulang agar tampilan tetap selaras dengan Google Sheets.`,
         'error',
         `Data tidak tersimpan (${detail?.action || 'aksi'})`
       );
@@ -701,6 +710,7 @@ export default function App() {
   }, [handleLogout, showToast]);
 
   useEffect(() => {
+    if (activeTab !== 'setting') return;
     if (currentUser?.role !== 'admin' || !currentUser?.token || !syncConfig.webAppUrl) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
@@ -1840,7 +1850,11 @@ export default function App() {
         if (Array.isArray(data.periodReports)) { const cleanReports = data.periodReports.map((r: ArchivedPeriodReport) => ({ ...r, periode: formatPeriode(r.periode) || r.periode, transactions: Array.isArray(r.transactions) ? r.transactions.map((t: PaymentTransaction) => ({ ...t, tanggal: formatTanggal(t.tanggal) || t.tanggal })) : [] })); setPeriodReports(cleanReports); localStorage.setItem(STORAGE_KEY_PERIOD_REPORTS, JSON.stringify(cleanReports)); }
         if (data.syncConfig && typeof data.syncConfig === 'object') { setSyncConfig(data.syncConfig); localStorage.setItem(STORAGE_KEY_SYNC, JSON.stringify(data.syncConfig)); }
         setTargetCustomerId('');
-        showToast(`Data berhasil dipulihkan (${data.customers.length} pelanggan).`, 'success', 'Pemulihan Sukses');
+        showToast(
+          `Data berhasil dipulihkan ke penyimpanan lokal (${data.customers.length} pelanggan). Bila ingin menyimpannya ke server, buka menu Sinkronisasi lalu tekan "Kirim ke Spreadsheet".`,
+          'info',
+          'Pemulihan Lokal Sukses'
+        );
       } else { showToast('Format JSON tidak sesuai standar.', 'error', 'Format Salah'); }
     } catch { showToast('Gagal membaca JSON cadangan.', 'error', 'Gagal'); }
   };
@@ -1854,11 +1868,11 @@ export default function App() {
       return { success: false, message: 'Password Admin wajib diisi.' };
     }
 
-    const passwordHash = await hashPasswordSha256(adminPassword);
     const activeUrl = (syncConfig.webAppUrl || '').trim();
     const hasRemote = Boolean(activeUrl && /^https?:\/\//i.test(activeUrl));
 
     if (!hasRemote) {
+      const passwordHash = await hashPasswordSha256(adminPassword);
       const localTarget = users.find(
         u => u.id === currentUser.id || u.username.toLowerCase() === currentUser.username.toLowerCase()
       );
@@ -1893,13 +1907,6 @@ export default function App() {
       if (!sessionToken) {
         return { success: false, message: 'Sesi login tidak aktif. Silakan login ulang terlebih dahulu.' };
       }
-    }
-
-    // Auto-download backup JSON lengkap tepat sebelum eksekusi penghapusan
-    const backupFileName = triggerJsonBackupDownload(formatResetBackupFilename(), false);
-
-    if (hasRemote) {
-      const sessionToken = currentUser.token || '';
       try {
         const res = await fetch(activeUrl, {
           method: 'POST',
@@ -1908,7 +1915,7 @@ export default function App() {
             action: 'resetAllData',
             sessionToken,
             adminUsername: currentUser.username,
-            passwordHash
+            adminPassword
           })
         });
         if (!res.ok) {
@@ -1931,6 +1938,9 @@ export default function App() {
         return { success: false, message: `Gagal koneksi ke server: ${err?.message || 'periksa internet Anda.'}` };
       }
     }
+
+    // Auto-download backup JSON lengkap hanya setelah verifikasi password berhasil
+    const backupFileName = triggerJsonBackupDownload(formatResetBackupFilename(), false);
 
     try {
       [
@@ -2047,14 +2057,14 @@ export default function App() {
             {activeTab === 'input_meter' && <InputMeterView customers={customers} meterRecords={meterRecords} settings={settings} onSaveMeter={handleSaveMeter} onReviseMeter={handleReviseMeter} onResetMeter={handleResetMeter} onSelectCustomerForPayment={handleSelectCustomerForPayment} initialSelectedCustomerId={targetCustomerId} transactions={transactions} onRequestConfirm={requestConfirm} onShowToast={showToast} userRole={currentUser.role} currentUserName={currentUser.namaLengkap} webAppUrl={syncConfig.webAppUrl} authToken={currentUser.token} />}
             {activeTab === 'pembayaran' && <PembayaranView customers={customers} meterRecords={meterRecords} transactions={transactions} settings={settings} onProcessPayment={handleProcessPayment} selectedCustomerId={targetCustomerId} onPrintReceipt={handlePrintReceipt} onNavigateToHistory={() => isAdmin && setActiveTab('riwayat')} onShowToast={showToast} userRole={currentUser.role} currentUserName={currentUser.namaLengkap} />}
             {activeTab === 'laporan' && <LaporanView settings={settings} customers={customers} meterRecords={meterRecords} transactions={transactions} archivedReports={periodReports} onArchiveCurrentPeriod={handleArchiveCurrentPeriod} onShowToast={showToast} userRole={currentUser.role} />}
-            {isAdmin && activeTab === 'riwayat' && <RiwayatPembayaranView transactions={transactions} meterRecords={meterRecords} settings={settings} onPrintReceipt={handlePrintReceipt} onRevisePayment={handleRevisePayment} onCancelPayment={handleCancelPayment} onOpenReconciliation={() => setIsReconciliationModalOpen(true)} onShowToast={showToast} userRole={currentUser.role} />}
+            {isAdmin && activeTab === 'riwayat' && <RiwayatPembayaranView transactions={transactions} meterRecords={meterRecords} customers={customers} settings={settings} onPrintReceipt={handlePrintReceipt} onRevisePayment={handleRevisePayment} onCancelPayment={handleCancelPayment} onOpenReconciliation={() => setIsReconciliationModalOpen(true)} onShowToast={showToast} userRole={currentUser.role} />}
             {activeTab === 'setting' && <SettingView settings={settings} customers={isAdmin ? customers : []} meterRecords={isAdmin ? meterRecords : []} transactions={isAdmin ? transactions : []} periodReports={isAdmin ? periodReports : []} onUpdateSettings={handleUpdateSettings} onExportJson={handleExportJson} onImportJson={handleImportJson} onResetDefault={isAdmin ? handleResetDefault : undefined} syncConfig={syncConfig} onUpdateSyncConfig={setSyncConfig} onOpenSyncModal={() => isAdmin && setIsSyncModalOpen(true)} onOpenRollover={() => isAdmin && setIsRolloverModalOpen(true)} onOpenGuide={() => setIsGuideModalOpen(true)} onDownloadSheet={isAdmin ? handleDownloadSheet : undefined} onOpenAppsScriptHub={isAdmin ? () => setActiveTab('apps_script') : undefined} onOpenHistory={isAdmin ? () => setActiveTab('riwayat') : undefined} currentUser={currentUser} users={isAdmin ? users : []} onAddUser={isAdmin ? handleAddUser : undefined} onUpdateUser={isAdmin ? handleUpdateUser : undefined} onDeleteUser={isAdmin ? handleDeleteUser : undefined} onForceLogoutUser={isAdmin ? handleForceLogoutUser : undefined} onRefreshUsers={isAdmin ? handleRefreshUsers : undefined} onChangeOwnPassword={handleChangeOwnPassword} onLogout={handleLogout} onRequestConfirm={requestConfirm} onShowToast={showToast} />}
             {isAdmin && activeTab === 'apps_script' && <AppsScriptHubView settings={settings} customers={customers} meterRecords={meterRecords} transactions={transactions} onDownloadTemplate={handleDownloadSheet} />}
           </Suspense>
         </main>
       </div>
       <Suspense fallback={null}>
-        {isReceiptModalOpen && activeReceiptTx && <ReceiptModal transaction={activeReceiptTx} settings={settings} onClose={() => setIsReceiptModalOpen(false)} />}
+        {isReceiptModalOpen && activeReceiptTx && <ReceiptModal transaction={activeReceiptTx} meterRecord={meterRecords.find(m => m.id === activeReceiptTx.idPelanggan)} settings={settings} onClose={() => setIsReceiptModalOpen(false)} />}
         {isAdmin && isRolloverModalOpen && <PeriodeRolloverModal settings={settings} customers={customers} meterRecords={meterRecords} onConfirmRollover={handleConfirmRollover} onClose={() => setIsRolloverModalOpen(false)} />}
         <UserGuideModal isOpen={isGuideModalOpen} onClose={() => setIsGuideModalOpen(false)} />
         {isAdmin && <CashReconciliationModal isOpen={isReconciliationModalOpen} onClose={() => setIsReconciliationModalOpen(false)} transactions={transactions} customers={customers} settings={settings} onReconcileCash={handleReconcileCash} />}

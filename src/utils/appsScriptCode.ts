@@ -52,7 +52,8 @@ export function generateSetupGsCode(
       "=IF(E${rowNum}=\\"\\"; \\"\\"; E${rowNum}*F${rowNum})",
       "=IFERROR(VLOOKUP(A${rowNum};'DATA PELANGGAN'!$A$2:$E;4;FALSE); 0)",
       "=IF(G${rowNum}=\\"\\"; H${rowNum}; G${rowNum}+H${rowNum})",
-      ""
+      "",
+      "${escapeGsString(m?.fotoUrl || '')}"
     ]`;
   });
 

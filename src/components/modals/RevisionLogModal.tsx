@@ -28,10 +28,10 @@ export const RevisionLogModal: React.FC<RevisionLogModalProps> = ({
   meterRecords,
   transactions
 }) => {
-  if (!isOpen) return null;
-
   const [activeTab, setActiveTab] = useState<'meter' | 'payment'>('meter');
   const [searchTerm, setSearchTerm] = useState('');
+
+  if (!isOpen) return null;
 
   // Collect all meter revisions
   const meterRevisions: Array<{
@@ -144,13 +144,25 @@ export const RevisionLogModal: React.FC<RevisionLogModalProps> = ({
     }
   });
 
+  const parseTimestampMs = (raw?: string): number => {
+    if (!raw || raw === '-') return 0;
+    const normalized = formatTanggal(raw);
+    const ymd = normalized && normalized.match(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})$/);
+    if (ymd) {
+      const parsedWib = new Date(`${ymd[1]}-${ymd[2]}-${ymd[3]}T${ymd[4]}:${ymd[5]}:${ymd[6]}+07:00`).getTime();
+      if (Number.isFinite(parsedWib)) return parsedWib;
+    }
+    const direct = new Date(raw).getTime();
+    return Number.isFinite(direct) ? direct : 0;
+  };
+
   const filteredMeterRevisions = meterRevisions
     .filter(r =>
       r.id.toLowerCase().includes(searchTerm.toLowerCase()) ||
       r.customerName.toLowerCase().includes(searchTerm.toLowerCase()) ||
       r.alasan.toLowerCase().includes(searchTerm.toLowerCase())
     )
-    .sort((a, b) => (formatTanggal(b.timestamp) || b.timestamp).localeCompare(formatTanggal(a.timestamp) || a.timestamp));
+    .sort((a, b) => parseTimestampMs(b.timestamp) - parseTimestampMs(a.timestamp));
 
   const filteredPaymentRevisions = paymentRevisions
     .filter(r =>
@@ -158,7 +170,7 @@ export const RevisionLogModal: React.FC<RevisionLogModalProps> = ({
       r.namaPelanggan.toLowerCase().includes(searchTerm.toLowerCase()) ||
       r.alasan.toLowerCase().includes(searchTerm.toLowerCase())
     )
-    .sort((a, b) => (formatTanggal(b.timestamp) || b.timestamp).localeCompare(formatTanggal(a.timestamp) || a.timestamp));
+    .sort((a, b) => parseTimestampMs(b.timestamp) - parseTimestampMs(a.timestamp));
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">

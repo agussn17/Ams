@@ -562,7 +562,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
                       <td className="py-3 px-3 font-mono font-bold text-cyan-300">{m.id}</td>
                       <td className="py-3 px-3 font-semibold text-white">{m.nama}</td>
                       <td className="py-3 px-2 text-right font-mono text-slate-400">{formatNumber(m.meterLalu)}</td>
-                      <td className="py-3 px-2 text-right font-mono text-slate-300">{m.meterKini > 0 ? formatNumber(m.meterKini) : '-'}</td>
+                      <td className="py-3 px-2 text-right font-mono text-slate-300">{m.isRecorded ? formatNumber(m.meterKini) : '-'}</td>
                       <td className="py-3 px-2 text-right font-mono font-bold text-cyan-300">
                         {m.pemakaian > 0 ? `${formatNumber(m.pemakaian)} m³` : '-'}
                       </td>

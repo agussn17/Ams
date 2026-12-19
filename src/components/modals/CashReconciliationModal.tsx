@@ -64,6 +64,11 @@ export const CashReconciliationModal: React.FC<CashReconciliationModalProps> = (
   const numTarget = Number(targetCashInput) || 0;
   const isTargetValid = Number.isFinite(numTarget) && numTarget >= 0;
   const selisih = totalKasSistem - numTarget;
+  const rawBatasSelisih = settings?.batasSelisihRekonsiliasi;
+  const batasSelisih = typeof rawBatasSelisih === 'number' && Number.isFinite(rawBatasSelisih) && rawBatasSelisih >= 0
+    ? rawBatasSelisih
+    : 50000;
+  const isOverSelisihLimit = Math.abs(selisih) > batasSelisih;
   const trimmedKategori = kategori.trim();
   const trimmedAlasan = alasan.trim();
   const isFormValid = isTargetValid && selisih !== 0 && trimmedKategori.length >= 2 && trimmedAlasan.length >= 10;
@@ -220,6 +225,16 @@ export const CashReconciliationModal: React.FC<CashReconciliationModalProps> = (
                   </p>
                 </div>
               </div>
+
+              {isOverSelisihLimit && (
+                <div role="alert" className="p-3 bg-rose-500/15 border border-rose-500/50 rounded-xl text-rose-200 flex items-start gap-2 text-[11px]">
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" />
+                  <span>
+                    <strong className="font-bold text-rose-100">Peringatan Selisih Besar:</strong>{' '}
+                    Selisih kas sebesar <strong className="font-mono">{formatRupiah(Math.abs(selisih))}</strong> melebihi batas wajar rekonsiliasi (<strong className="font-mono">{formatRupiah(batasSelisih)}</strong>). Periksa kembali uang fisik dan catatan transaksi sebelum menyimpan penyesuaian.
+                  </span>
+                </div>
+              )}
 
               <div className="space-y-3 bg-slate-900/80 p-3.5 rounded-xl border border-slate-700/80">
                 <div>

@@ -18,6 +18,7 @@ import {
   formatRupiah,
   formatNumber,
   generateWhatsAppMessage,
+  isRevisionLogMethod,
   safeOpenWhatsApp
 } from '../../utils/formatters';
 import { filterTransactionsByPeriod } from '../../utils/periodReports';
@@ -66,6 +67,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
   const displayPeriode = formatPeriode(settings.periodeAktif) || settings.periodeAktif;
 
   const pemakaian = activeMeter ? activeMeter.pemakaian : 0;
+  const activeTarif = activeMeter?.tarif && activeMeter.tarif > 0 ? activeMeter.tarif : settings.tarifDefault;
   const biayaAir = activeMeter ? activeMeter.biayaAir : 0;
   const tunggakanLalu = activeMeter ? activeMeter.tunggakanLalu : (activeCustomer ? activeCustomer.tunggakan : 0);
   const totalTagihan = activeMeter ? activeMeter.totalTagihan : tunggakanLalu;
@@ -150,7 +152,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
       meterLalu: custMeter?.meterLalu || 0,
       meterKini: custMeter?.meterKini || 0,
       pemakaian: custMeter?.pemakaian || 0,
-      tarif: settings.tarifDefault,
+      tarif: custMeter?.tarif && custMeter.tarif > 0 ? custMeter.tarif : settings.tarifDefault,
       biayaAir: custMeter?.biayaAir || 0,
       tunggakanLalu: custMeter?.tunggakanLalu || 0,
       totalTagihan: tx.totalTagihan,
@@ -252,7 +254,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                 <div className="flex justify-between items-center">
                   <span className="text-slate-400">Pemakaian ({displayPeriode})</span>
                   <span className="font-mono tabular-nums text-slate-300">
-                    {formatNumber(pemakaian)} m³ × {formatRupiah(settings.tarifDefault)} = <strong className="text-white">{formatRupiah(biayaAir)}</strong>
+                    {formatNumber(pemakaian)} m³ × {formatRupiah(activeTarif)} = <strong className="text-white">{formatRupiah(biayaAir)}</strong>
                   </span>
                 </div>
                 <div className="flex justify-between items-center">
@@ -502,7 +504,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                   <span>Riwayat Pembayaran Masuk</span>
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  {filteredHistory.filter(t => !t.isCancelled).length} transaksi aktif
+                  {filteredHistory.filter(t => !t.isCancelled && !isRevisionLogMethod(t.metode)).length} transaksi aktif
                   {userRole === 'admin' && (
                     <>
                       <span className="mx-1.5 text-slate-600">·</span>

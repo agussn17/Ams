@@ -92,6 +92,7 @@ export interface SystemSettings {
   catatanStruk: string;    // e.g. "Harap simpan bukti pembayaran ini."
   namaBankRek: string;     // e.g. "BRI: 1234-01-000123-50-1"
   batasLonjakan?: number;  // A8: Batas Lonjakan Pemakaian (m³) | B8: 40
+  batasSelisihRekonsiliasi?: number; // A9: Batas Selisih Rekonsiliasi (Rp) | B9: 50000
 }
 
 export interface GoogleSyncConfig {

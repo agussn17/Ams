@@ -1,9 +1,22 @@
 const PAGE_CACHE = 'air-pages-v1';
 const ASSET_CACHE = 'air-assets-v1';
 const CACHE_PREFIX = 'air-';
+const PRECACHE_ASSETS = [
+  '/manifest.webmanifest',
+  '/air-icon.svg',
+  '/icon-192.png',
+  '/icon-512.png'
+];
 
-self.addEventListener('install', () => {
-  self.skipWaiting();
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches
+      .open(ASSET_CACHE)
+      .then((cache) =>
+        Promise.allSettled(PRECACHE_ASSETS.map((asset) => cache.add(asset)))
+      )
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener('activate', (event) => {
@@ -54,7 +67,8 @@ self.addEventListener('fetch', (event) => {
   const isHashedAsset =
     url.pathname.startsWith('/assets/') &&
     /-[A-Za-z0-9_-]{8,}\.[^/]+$/.test(url.pathname);
-  if (!isHashedAsset) return;
+  const isPrecachedAsset = PRECACHE_ASSETS.includes(url.pathname);
+  if (!isHashedAsset && !isPrecachedAsset) return;
 
   event.respondWith((async () => {
     const cache = await caches.open(ASSET_CACHE);

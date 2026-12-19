@@ -129,6 +129,8 @@ export const SettingView: React.FC<SettingViewProps> = ({
     periodeAktif: formattedActivePeriode
   });
   const [tarifInput, setTarifInput] = useState<string>(String(settings.tarifDefault ?? 0));
+  const [batasLonjakanInput, setBatasLonjakanInput] = useState<string>(String(settings.batasLonjakan ?? 40));
+  const [batasSelisihInput, setBatasSelisihInput] = useState<string>(String(settings.batasSelisihRekonsiliasi ?? 50000));
   const [changeReason, setChangeReason] = useState<string>('');
   const [settingsError, setSettingsError] = useState<string>('');
   const [savedSuccess, setSavedSuccess] = useState(false);
@@ -180,6 +182,8 @@ export const SettingView: React.FC<SettingViewProps> = ({
       periodeAktif: formatPeriode(settings.periodeAktif) || settings.periodeAktif
     });
     setTarifInput(String(settings.tarifDefault ?? 0));
+    setBatasLonjakanInput(String(settings.batasLonjakan ?? 40));
+    setBatasSelisihInput(String(settings.batasSelisihRekonsiliasi ?? 50000));
   }, [settings]);
 
   useEffect(() => {
@@ -211,12 +215,16 @@ export const SettingView: React.FC<SettingViewProps> = ({
       setSettingsError('Alasan perubahan pengaturan wajib diisi minimal 5 karakter.');
       return;
     }
+    const parsedLonjakan = Number(batasLonjakanInput);
+    const parsedSelisih = Number(batasSelisihInput);
     setSettingsError('');
     onUpdateSettings(
       {
         ...formSettings,
         periodeAktif: formattedActivePeriode,
-        tarifDefault: Number(tarifInput) || 0
+        tarifDefault: Number(tarifInput) || 0,
+        batasLonjakan: Number.isFinite(parsedLonjakan) && parsedLonjakan > 0 ? Math.round(parsedLonjakan) : 40,
+        batasSelisihRekonsiliasi: Number.isFinite(parsedSelisih) && parsedSelisih >= 0 ? Math.round(parsedSelisih) : 50000
       },
       cleanReason
     );
@@ -806,6 +814,54 @@ export const SettingView: React.FC<SettingViewProps> = ({
                 className="w-full bg-slate-900 border border-slate-700 focus:border-cyan-400 rounded-lg px-3 py-2 text-lg font-bold text-cyan-300 font-mono tabular-nums outline-none"
                 required
               />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  Batas Lonjakan Pemakaian (m³)
+                </label>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min="1"
+                  step="1"
+                  value={batasLonjakanInput}
+                  onChange={(e) => {
+                    const cleaned = e.target.value.replace(/^0+(?=\d)/, '');
+                    if (e.target.value !== cleaned) e.target.value = cleaned;
+                    setBatasLonjakanInput(cleaned);
+                  }}
+                  placeholder="40"
+                  className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3.5 py-2 text-sm text-white font-mono tabular-nums outline-none"
+                />
+                <p className="text-[10px] text-slate-500 mt-1">
+                  Minta konfirmasi jika pemakaian &gt; batas (default 40 m³).
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  Batas Selisih Rekonsiliasi (Rp)
+                </label>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min="0"
+                  step="1"
+                  value={batasSelisihInput}
+                  onChange={(e) => {
+                    const cleaned = e.target.value.replace(/^0+(?=\d)/, '');
+                    if (e.target.value !== cleaned) e.target.value = cleaned;
+                    setBatasSelisihInput(cleaned);
+                  }}
+                  placeholder="50000"
+                  className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3.5 py-2 text-sm text-white font-mono tabular-nums outline-none"
+                />
+                <p className="text-[10px] text-slate-500 mt-1">
+                  Tampilkan peringatan jika selisih kas &gt; batas (default Rp 50.000).
+                </p>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

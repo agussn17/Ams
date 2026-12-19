@@ -366,7 +366,6 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
       setBulkErrors([]);
       setBulkReplaceAll(false);
       setBulkConfirmPhrase('');
-      onShowToast?.(`Berhasil memasukkan ${bulkParsedPreview.length} data pelanggan!`, 'success');
     };
 
     if (bulkReplaceAll && onRequestConfirm) {
@@ -468,8 +467,20 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
     setForceDeleteReason('');
   };
 
+  // Samakan sumber saldo tunggakan dengan DashboardView
+  const meterMap = new Map(meterRecords.map(m => [m.id, m]));
+  const customersWithSyncedDebt = customers.map(c => {
+    const m = meterMap.get(c.id);
+    const effectiveTunggakan = m ? Math.max(0, Number(m.sisaTagihan) || 0) : Math.max(0, Number(c.tunggakan) || 0);
+    return {
+      ...c,
+      tunggakan: effectiveTunggakan,
+      status: (effectiveTunggakan <= 0 ? 'LUNAS' : 'BELUM LUNAS') as 'LUNAS' | 'BELUM LUNAS'
+    };
+  });
+
   // Filter customers
-  const filteredCustomers = customers.filter(c => {
+  const filteredCustomers = customersWithSyncedDebt.filter(c => {
     const matchesSearch =
       c.id.toLowerCase().includes(searchTerm.toLowerCase()) ||
       c.nama.toLowerCase().includes(searchTerm.toLowerCase());
@@ -479,7 +490,7 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
   });
 
   const handleSendWA = (c: Customer) => {
-    const meter = meterRecords.find(m => m.id === c.id);
+    const meter = meterMap.get(c.id);
     const msg = generateWhatsAppMessage({
       namaUsaha: settings.namaUsaha,
       namaPelanggan: c.nama,
@@ -488,9 +499,9 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
       meterLalu: meter ? meter.meterLalu : c.meterAwal,
       meterKini: meter ? meter.meterKini : c.meterAwal,
       pemakaian: meter ? meter.pemakaian : 0,
-      tarif: (meter && meter.isRecorded && Number(meter.tarif) > 0) ? Number(meter.tarif) : settings.tarifDefault,
+      tarif: meter?.tarif && meter.tarif > 0 ? meter.tarif : settings.tarifDefault,
       biayaAir: meter ? meter.biayaAir : 0,
-      tunggakanLalu: c.tunggakan,
+      tunggakanLalu: meter ? meter.tunggakanLalu : c.tunggakan,
       totalTagihan: meter ? meter.totalTagihan : c.tunggakan,
       namaBankRek: settings.namaBankRek,
       catatan: settings.catatanStruk

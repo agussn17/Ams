@@ -19,7 +19,7 @@ import { GoogleSyncConfig, Customer, MeterRecord, PaymentTransaction, SystemSett
 import { copyTextToClipboard, formatPeriode, formatTanggal, formatRupiah } from '../../utils/formatters';
 import { filterTransactionsByPeriod } from '../../utils/periodReports';
 import { flushOfflineActions } from '../../utils/offlineSync';
-import { API_GS_CODE, CODE_GS_CODE } from '../../utils/appsScriptCode';
+import { API_GS_CODE, CODE_GS_CODE, MIGRASI_GS_CODE, SETUP_GS_CODE } from '../../utils/appsScriptCode';
 
 interface SyncModalProps {
   isOpen: boolean;
@@ -72,7 +72,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     title: '',
     message: ''
   });
-  const [copiedScript, setCopiedScript] = useState<'code' | 'api' | null>(null);
+  const [copiedScript, setCopiedScript] = useState<'setup' | 'code' | 'api' | 'migrasi' | null>(null);
   const [pushMode, setPushMode] = useState<'append-missing' | 'replace-master'>('append-missing');
   const [confirmPhrase, setConfirmPhrase] = useState('');
 
@@ -96,7 +96,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     );
   const totalKas = activePeriodTransactions.reduce((sum, t) => sum + (t.jumlahBayar || 0), 0);
 
-  const handleCopyScript = async (code: string, target: 'code' | 'api') => {
+  const handleCopyScript = async (code: string, target: 'setup' | 'code' | 'api' | 'migrasi') => {
     const ok = await copyTextToClipboard(code);
     if (ok) {
       setCopiedScript(target);
@@ -174,12 +174,14 @@ export const SyncModal: React.FC<SyncModalProps> = ({
 
       if (data && data.status === 'success') {
         onApiVersionDetected?.(data.apiVersion);
-        const pulledCustomers = data.customers || [];
-        const pulledMeters = data.meterRecords || [];
-        const pulledTransactions = (data.transactions || []).map((t: PaymentTransaction) => ({
-          ...t,
-          tanggal: formatTanggal(t.tanggal) || t.tanggal
-        }));
+        const pulledCustomers = Array.isArray(data.customers) ? data.customers : undefined;
+        const pulledMeters = Array.isArray(data.meterRecords) ? data.meterRecords : undefined;
+        const pulledTransactions = Array.isArray(data.transactions)
+          ? data.transactions.map((t: PaymentTransaction) => ({
+              ...t,
+              tanggal: formatTanggal(t.tanggal) || t.tanggal
+            }))
+          : undefined;
         const pulledSettings = data.settings
           ? {
               ...data.settings,
@@ -188,9 +190,9 @@ export const SyncModal: React.FC<SyncModalProps> = ({
           : undefined;
 
         onApplySyncedData({
-          customers: pulledCustomers.length > 0 ? pulledCustomers : customers,
-          meterRecords: pulledMeters.length > 0 ? pulledMeters : meterRecords,
-          transactions: pulledTransactions.length > 0 ? pulledTransactions : transactions,
+          customers: pulledCustomers !== undefined ? pulledCustomers : customers,
+          meterRecords: pulledMeters !== undefined ? pulledMeters : meterRecords,
+          transactions: pulledTransactions !== undefined ? pulledTransactions : transactions,
           settings: pulledSettings
         });
 
@@ -205,7 +207,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
         setSyncStatus({
           type: 'success',
           title: '✅ Tarik Data Berhasil!',
-          message: `Berhasil menarik ${pulledCustomers.length} data pelanggan, ${pulledMeters.length} meter, dan ${pulledTransactions.length} transaksi dari Google Sheets Anda.`
+          message: `Berhasil menarik ${(pulledCustomers ?? customers).length} data pelanggan, ${(pulledMeters ?? meterRecords).length} meter, dan ${(pulledTransactions ?? transactions).length} transaksi dari Google Sheets Anda.`
         });
       } else {
         throw new Error(data.message || 'Respons tidak memuat data yang valid.');
@@ -352,15 +354,24 @@ export const SyncModal: React.FC<SyncModalProps> = ({
         body: JSON.stringify(payload)
       });
 
+      if (!response.ok) {
+        throw new Error(`HTTP Error status: ${response.status} (${response.statusText || 'Gagal'})`);
+      }
+
       let resData: any = null;
       try {
         resData = await response.json();
       } catch {
-        // Some Apps Script redirects don't return JSON on POST
+        throw new Error('Respons server bukan JSON yang valid. Pastikan Web App Apps Script sudah di-deploy dengan akses "Siapa saja (Anyone)".');
       }
 
-      if (resData && resData.success === false) {
-        throw new Error(resData.message || 'Server menolak permintaan sinkronisasi.');
+      if (resData && resData.authRequired) {
+        window.dispatchEvent(new Event('auth-expired'));
+        throw new Error(resData.message || 'Sesi login telah berakhir. Silakan login kembali.');
+      }
+
+      if (!resData || (resData.status !== 'success' && resData.success !== true)) {
+        throw new Error(resData?.message || 'Server menolak atau tidak mengonfirmasi keberhasilan sinkronisasi.');
       }
 
       const timeStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
@@ -691,9 +702,16 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="font-bold text-white flex items-center gap-2">
                     <span className="w-5 h-5 rounded-full bg-cyan-600 text-white flex items-center justify-center text-[11px]">2</span>
-                    <span>Buat File Code.gs &amp; Api.gs</span>
+                    <span>Buat 4 File Script (Setup.gs, Code.gs, Api.gs, Migrasi.gs)</span>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      onClick={() => handleCopyScript(SETUP_GS_CODE, 'setup')}
+                      className="bg-slate-700 hover:bg-slate-600 text-cyan-300 border border-slate-600 text-[11px] font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1 transition-colors"
+                    >
+                      {copiedScript === 'setup' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedScript === 'setup' ? 'Setup.gs Tersalin!' : 'Salin Setup.gs'}</span>
+                    </button>
                     <button
                       onClick={() => handleCopyScript(CODE_GS_CODE, 'code')}
                       className="bg-slate-700 hover:bg-slate-600 text-cyan-300 border border-slate-600 text-[11px] font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1 transition-colors"
@@ -708,10 +726,17 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                       {copiedScript === 'api' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                       <span>{copiedScript === 'api' ? 'Api.gs Tersalin!' : 'Salin Api.gs'}</span>
                     </button>
+                    <button
+                      onClick={() => handleCopyScript(MIGRASI_GS_CODE, 'migrasi')}
+                      className="bg-slate-700 hover:bg-slate-600 text-amber-300 border border-slate-600 text-[11px] font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1 transition-colors"
+                    >
+                      {copiedScript === 'migrasi' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedScript === 'migrasi' ? 'Migrasi.gs Tersalin!' : 'Salin Migrasi.gs'}</span>
+                    </button>
                   </div>
                 </div>
                 <p className="text-slate-400 leading-relaxed pl-7">
-                  Buat dua file skrip baru bernama <code>Code.gs</code> dan <code>Api.gs</code> di Apps Script, lalu tempel masing-masing kode yang disalin di atas.
+                  Buat 4 file skrip bernama <code>Setup.gs</code>, <code>Code.gs</code>, <code>Api.gs</code>, dan <code>Migrasi.gs</code> di Apps Script, lalu tempel masing-masing kode di atas. Jalankan <code>setupSemuaSheet</code> untuk menyiapkan ke-9 sheet (termasuk <code>USERS</code> &amp; <code>AUDIT_LOG</code>).
                 </p>
               </div>
 

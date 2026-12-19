@@ -15,7 +15,7 @@ import {
   Scale,
   AlertTriangle
 } from 'lucide-react';
-import { MeterRecord, PaymentTransaction, SystemSettings, UserRole } from '../../types';
+import { Customer, MeterRecord, PaymentTransaction, SystemSettings, UserRole } from '../../types';
 import { formatPeriode, formatTanggal, formatRupiah, generateWhatsAppMessage, safeOpenWhatsApp } from '../../utils/formatters';
 import { getTxMonthKey, keyToPeriodName, periodNameToKey } from '../../utils/periodReports';
 import { PaymentRevisionModal } from '../modals/PaymentRevisionModal';
@@ -24,6 +24,7 @@ import { RevisionLogModal } from '../modals/RevisionLogModal';
 interface RiwayatPembayaranViewProps {
   transactions: PaymentTransaction[];
   meterRecords: MeterRecord[];
+  customers?: Customer[];
   settings: SystemSettings;
   onPrintReceipt: (transaction: PaymentTransaction) => void;
   onRevisePayment: (
@@ -44,6 +45,7 @@ interface RiwayatPembayaranViewProps {
 export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
   transactions,
   meterRecords,
+  customers = [],
   settings,
   onPrintReceipt,
   onRevisePayment,
@@ -88,7 +90,9 @@ export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
       }));
   }, [transactions, activeMonthKey]);
 
-  const effectiveMonthKey = selectedMonthKey === 'ACTIVE' ? activeMonthKey : (selectedMonthKey === 'ALL' ? null : selectedMonthKey);
+  const effectiveMonthKey = selectedMonthKey === 'ACTIVE'
+    ? activeMonthKey
+    : (selectedMonthKey === 'ALL' && isAdmin ? null : (selectedMonthKey === 'ALL' ? activeMonthKey : selectedMonthKey));
 
   const periodScopedTransactions = useMemo(() => {
     if (!effectiveMonthKey) return transactions;
@@ -176,17 +180,18 @@ export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
       }
       return;
     }
+    const custMeter = meterRecords.find(m => m.id === t.idPelanggan);
     const msg = generateWhatsAppMessage({
       namaUsaha: settings.namaUsaha,
       namaPelanggan: t.namaPelanggan,
       idPelanggan: t.idPelanggan,
       periode: formatPeriode(settings.periodeAktif) || settings.periodeAktif,
-      meterLalu: 0,
-      meterKini: 0,
-      pemakaian: 0,
-      tarif: settings.tarifDefault,
-      biayaAir: 0,
-      tunggakanLalu: 0,
+      meterLalu: custMeter?.meterLalu || 0,
+      meterKini: custMeter?.meterKini || 0,
+      pemakaian: custMeter?.pemakaian || 0,
+      tarif: custMeter?.tarif && custMeter.tarif > 0 ? custMeter.tarif : settings.tarifDefault,
+      biayaAir: custMeter?.biayaAir || 0,
+      tunggakanLalu: custMeter?.tunggakanLalu || 0,
       totalTagihan: t.totalTagihan,
       jumlahBayar: t.jumlahBayar,
       sisaTunggakan: t.sisaTunggakan,
@@ -284,9 +289,11 @@ export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
                     {m.label}
                   </option>
                 ))}
-              <option value="ALL" className="bg-slate-900">
-                Semua Bulan ({transactions.length} Trx)
-              </option>
+              {isAdmin && (
+                <option value="ALL" className="bg-slate-900">
+                  Semua Bulan ({transactions.length} Trx)
+                </option>
+              )}
             </select>
           </div>
         </div>
@@ -606,6 +613,14 @@ export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
           setSelectedTx(null);
         }}
         transaction={selectedTx}
+        customerBalance={(() => {
+          if (!selectedTx) return undefined;
+          const m = meterRecords.find(item => item.id === selectedTx.idPelanggan);
+          if (m !== undefined) return Math.max(0, Number(m.sisaTagihan) || 0);
+          const c = customers.find(item => item.id === selectedTx.idPelanggan);
+          if (c !== undefined) return Math.max(0, Number(c.tunggakan) || 0);
+          return undefined;
+        })()}
         settings={settings}
         onSaveRevision={onRevisePayment}
         onCancelTransaction={onCancelPayment}

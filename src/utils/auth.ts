@@ -49,14 +49,15 @@ export function stripUserSecrets(user: AppUser): Omit<AppUser, 'passwordHash'> {
 }
 
 // Pure JS SHA-256 fallback (only used if crypto.subtle is unavailable)
-function sha256Fallback(ascii: string): string {
+function sha256Fallback(str: string): string {
   const rightRotate = (value: number, amount: number) => (value >>> amount) | (value << (32 - amount));
   const mathPow = Math.pow;
   const maxWord = mathPow(2, 32);
   let result = '';
 
   const words: number[] = [];
-  const asciiBitLength = ascii.length * 8;
+  const utf8Bytes = new TextEncoder().encode(str);
+  const bitLength = utf8Bytes.length * 8;
 
   const hash: number[] = [];
   const k: number[] = [];
@@ -73,15 +74,14 @@ function sha256Fallback(ascii: string): string {
     }
   }
 
-  let input = ascii + '\x80';
-  while ((input.length % 64) - 56) input += '\x00';
-  for (let i = 0; i < input.length; i++) {
-    const j = input.charCodeAt(i);
-    if (j >> 8) return '';
-    words[i >> 2] |= j << (((3 - i) % 4) * 8);
+  const paddedBytes = Array.from(utf8Bytes);
+  paddedBytes.push(0x80);
+  while (paddedBytes.length % 64 !== 56) paddedBytes.push(0x00);
+  for (let i = 0; i < paddedBytes.length; i++) {
+    words[i >> 2] |= paddedBytes[i] << (((3 - i) % 4) * 8);
   }
-  words[words.length] = (asciiBitLength / maxWord) | 0;
-  words[words.length] = asciiBitLength;
+  words.push(Math.floor(bitLength / maxWord) | 0);
+  words.push(bitLength | 0);
 
   for (let j = 0; j < words.length; ) {
     const w = words.slice(j, (j += 16));

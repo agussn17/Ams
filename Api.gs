@@ -29,47 +29,32 @@ var MAX_DRIVE_BACKUPS = 5;
 var MAX_DAILY_BACKUP_DAYS = 14;
 
 function doGet(e) {
-  var action = (e && e.parameter && e.parameter.action) || "getAllData";
-  var periodeParam = (e && e.parameter && (e.parameter.periode || e.parameter.month || e.parameter.bulan)) || "";
-  var token = (e && e.parameter && e.parameter.token) || "";
-  
+  var action = (e && e.parameter && e.parameter.action) || "";
+
   try {
     var result = {};
     if (action === "ping") {
       result = { status: "success", apiVersion: API_VERSION, message: "AIR Management System API aktif." };
-    } else if (action === "getUsers") {
-      var authAdmin = requireAuth(token, "admin");
-      if (!authAdmin.ok) {
-        result = authAdmin.response;
-      } else {
-        result = ambilDaftarUsers();
-      }
     } else if (
+      action === "getUsers" ||
       action === "getAllData" ||
       action === "getTransactions" ||
       action === "getCustomers" ||
       action === "getSettings" ||
-      action === "getPhoto"
+      action === "getPhoto" ||
+      action === "getVersion"
     ) {
-      var authGet = requireAuth(token);
-      if (!authGet.ok) {
-        result = authGet.response;
-      } else if (action === "getAllData") {
-        result = ambilSemuaData(periodeParam, authGet.session);
-      } else if (action === "getTransactions") {
-        result = ambilTransaksiPerBulan(periodeParam, authGet.session);
-      } else if (action === "getCustomers") {
-        result = ambilDataPelanggan();
-      } else if (action === "getPhoto") {
-        var photoParam = (e && e.parameter && (e.parameter.fileId || e.parameter.ref || e.parameter.id)) || "";
-        result = ambilFotoMeterApi_(photoParam);
-      } else {
-        result = ambilSettings();
-      }
+      result = {
+        status: "error",
+        message: "Akses GET dengan token URL tidak diizinkan. Gunakan metode POST."
+      };
     } else {
-      result = { status: "error", message: "Action tidak dikenal: " + action };
+      result = {
+        status: "error",
+        message: action ? ("Action tidak dikenal: " + action) : "Gunakan action=ping untuk cek status atau POST untuk autentikasi."
+      };
     }
-    
+
     return ContentService.createTextOutput(JSON.stringify(result))
       .setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
@@ -935,7 +920,7 @@ function createSessionToken(userObj) {
   };
 
   try {
-    CacheService.getScriptCache().put("AIR_SES_" + token, JSON.stringify(sessionPayload), SESSION_TTL_SECONDS);
+    CacheService.getScriptCache().put("AIR_SES_" + token, JSON.stringify(sessionPayload), Math.min(21600, SESSION_TTL_SECONDS));
   } catch (e) {}
 
   try {
@@ -981,7 +966,7 @@ function getSessionByToken(token) {
       var ses = map[cleanToken];
       if (ses && ses.expiresAt > Date.now()) {
         try {
-          CacheService.getScriptCache().put("AIR_SES_" + cleanToken, JSON.stringify(ses), SESSION_TTL_SECONDS);
+          CacheService.getScriptCache().put("AIR_SES_" + cleanToken, JSON.stringify(ses), Math.min(21600, SESSION_TTL_SECONDS));
         } catch (errCache) {}
         return ses;
       }
@@ -1424,9 +1409,9 @@ function resetAllDataApi_(data, session) {
   }
 
   var adminUsername = String((data && data.adminUsername) || "").trim();
-  var passwordHash = String((data && data.passwordHash) || "").trim();
+  var adminPassword = String((data && data.adminPassword) || "");
   var sessionUsername = String(session.username || "").trim();
-  if (!adminUsername || !passwordHash || !sessionUsername) {
+  if (!adminUsername || !adminPassword || !sessionUsername) {
     return { success: false, status: "error", message: genericError };
   }
 
@@ -1459,7 +1444,7 @@ function resetAllDataApi_(data, session) {
     var rowUser = String(rows[i][1] || "").trim();
     var rowRole = String(rows[i][3] || "").trim().toLowerCase();
     if (rowUser && rowUser.toLowerCase() === adminUsername.toLowerCase()) {
-      if (rowRole === "admin" && verifyPasswordHashGas_(passwordHash, rows[i][2])) {
+      if (rowRole === "admin" && verifyPasswordGas(adminPassword, rows[i][2])) {
         verifiedRow = {
           username: rowUser,
           rowNumber: i + 1,
@@ -1472,7 +1457,7 @@ function resetAllDataApi_(data, session) {
 
   if (!verifiedRow) {
     constantTimeEquals_(
-      normalizeSha256Hash_(passwordHash) || "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      hashPasswordGas(adminPassword),
       "sha256:0000000000000000000000000000000000000000000000000000000000000000"
     );
     var failRes = recordLoginFailure_(cache, failKey);
@@ -1494,7 +1479,7 @@ function resetAllDataApi_(data, session) {
 
   // Tingkatkan format password plaintext lama di sheet USERS setelah verifikasi berhasil
   if (verifiedRow.storedRaw && verifiedRow.storedRaw.indexOf("sha256:") !== 0) {
-    sheetUsers.getRange(verifiedRow.rowNumber, 3).setNumberFormat("@").setValue(normalizeSha256Hash_(passwordHash));
+    sheetUsers.getRange(verifiedRow.rowNumber, 3).setNumberFormat("@").setValue(hashPasswordGas(adminPassword));
   }
 
   var resetSummary = resetSemuaDataOperasional_(ss);
@@ -1889,11 +1874,12 @@ function buildInputMeterSyncRow_(row, rec, defaultTarif, cleanPeriode, meterStat
 
   var meterKiniCell = (rec.isRecorded || meterKiniNum !== meterLalu) ? meterKiniNum : "";
   var hasMeterInput = meterKiniCell !== "";
-  var statusFinal = meterStatusMap[String(rec.id)] ||
+  var recIdKey = String(rec.id || "").trim().toUpperCase();
+  var statusFinal = meterStatusMap[recIdKey] ||
     (sisaTagihan > 0 ? "BELUM LUNAS" : (hasMeterInput ? "LUNAS" : "BELUM INPUT"));
 
   var rawFoto = String(rec.fotoMeter || rec.fotoUrl || "").trim();
-  var fotoUrlFinal = (existingFotoMap && existingFotoMap[String(rec.id)]) || "";
+  var fotoUrlFinal = (existingFotoMap && existingFotoMap[recIdKey]) || "";
   if (rawFoto.indexOf("data:image/") === 0 && typeof simpanFotoMeterKeDrive === "function") {
     var uploadedUrl = simpanFotoMeterKeDrive(rec.id, rec.nama, cleanPeriode, rawFoto);
     if (uploadedUrl) fotoUrlFinal = uploadedUrl;
@@ -1982,7 +1968,8 @@ function sinkronkanSemuaDataDariApp(payload) {
     var custStatus = custTunggakan > 0 || String(custItem.status || "").toUpperCase() === "BELUM LUNAS"
       ? "BELUM LUNAS"
       : "LUNAS";
-    customerMap[String(custItem.id)] = {
+    var custKey = String(custItem.id).trim().toUpperCase();
+    customerMap[custKey] = {
       id: custItem.id,
       nama: custItem.nama,
       meterAwal: Number(custItem.meterAwal) || 0,
@@ -1995,7 +1982,8 @@ function sinkronkanSemuaDataDariApp(payload) {
   for (var recIdx = 0; recIdx < meterRecords.length; recIdx++) {
     var meterRec = meterRecords[recIdx];
     if (!meterRec || !meterRec.id) continue;
-    var custRefForMeter = customerMap[String(meterRec.id)];
+    var meterRecKey = String(meterRec.id).trim().toUpperCase();
+    var custRefForMeter = customerMap[meterRecKey];
     var meterLaluForStatus = Number(meterRec.meterLalu) || 0;
     var meterKiniForStatus = meterRec.meterKini !== undefined && meterRec.meterKini !== ""
       ? Number(meterRec.meterKini)
@@ -2011,7 +1999,7 @@ function sinkronkanSemuaDataDariApp(payload) {
       (String(meterRec.status || "").toUpperCase() === "BELUM LUNAS" && totalForStatus > 0)
       ? "BELUM LUNAS"
       : (meterRecorded ? "LUNAS" : (custRefForMeter && custRefForMeter.tunggakan > 0 ? "BELUM LUNAS" : "BELUM INPUT"));
-    meterStatusMap[String(meterRec.id)] = meterStatus;
+    meterStatusMap[meterRecKey] = meterStatus;
     if (custRefForMeter && meterRecorded) {
       custRefForMeter.status = meterStatus === "BELUM LUNAS" ? "BELUM LUNAS" : "LUNAS";
     }
@@ -2075,7 +2063,7 @@ function sinkronkanSemuaDataDariApp(payload) {
         if (!cKey || existingCustIds[cKey]) continue;
         existingCustIds[cKey] = true;
         var tunggakanVal = Math.max(0, Number(c.tunggakan) || 0);
-        var cRef = customerMap[String(c.id)];
+        var cRef = customerMap[cKey];
         var cStatusFinal = tunggakanVal > 0 || (cRef && cRef.status === "BELUM LUNAS") ? "BELUM LUNAS" : "LUNAS";
         newCustRows.push([safeCell_(String(c.id).trim()), safeCell_(String(c.nama || "").trim()), Number(c.meterAwal) || 0, tunggakanVal, cStatusFinal]);
       }
@@ -2218,7 +2206,7 @@ function sinkronkanSemuaDataDariApp(payload) {
       }
       var cRows = customers.filter(function(c) { return c && c.id; }).map(function(c) {
         var tunggakanVal = Math.max(0, Number(c.tunggakan) || 0);
-        var customerRef = customerMap[String(c.id)];
+        var customerRef = customerMap[String(c.id).trim().toUpperCase()];
         var statusFinal = tunggakanVal > 0 || (customerRef && customerRef.status === "BELUM LUNAS")
           ? "BELUM LUNAS"
           : "LUNAS";
@@ -2235,7 +2223,7 @@ function sinkronkanSemuaDataDariApp(payload) {
         var maxCols = Math.max(11, sheetInput.getLastColumn());
         var oldInputVals = sheetInput.getRange(2, 1, lastInputRow - 1, maxCols).getValues();
         for (var oldIdx = 0; oldIdx < oldInputVals.length; oldIdx++) {
-          var oldId = String(oldInputVals[oldIdx][0] || "").trim();
+          var oldId = String(oldInputVals[oldIdx][0] || "").trim().toUpperCase();
           var oldFoto = String(oldInputVals[oldIdx][10] || "").trim();
           if (oldId && oldFoto) existingFotoMap[oldId] = oldFoto;
         }
@@ -2463,18 +2451,26 @@ function ambilSettings() {
     kontakHp: "081234567890",
     catatanStruk: "Terima kasih.",
     namaBankRek: "Kasir Tunai / Rekening Operasional",
-    batasLonjakan: 40
+    batasLonjakan: 40,
+    batasSelisihRekonsiliasi: 50000
   };
   if (sheetSetting) {
-    settings.tarifDefault = Number(sheetSetting.getRange("B1").getValue()) || 19000;
-    settings.namaUsaha = String(sheetSetting.getRange("B2").getValue() || settings.namaUsaha);
-    settings.periodeAktif = formatPeriodeSheet(sheetSetting.getRange("B3").getValue());
-    settings.alamatUsaha = String(sheetSetting.getRange("B4").getValue() || settings.alamatUsaha);
-    settings.kontakHp = String(sheetSetting.getRange("B5").getValue() || settings.kontakHp);
-    settings.catatanStruk = String(sheetSetting.getRange("B6").getValue() || settings.catatanStruk);
-    settings.namaBankRek = String(sheetSetting.getRange("B7").getValue() || settings.namaBankRek);
-    var batasVal = Number(sheetSetting.getRange("B8").getValue());
+    if (sheetSetting.getMaxRows() < 9) {
+      sheetSetting.insertRowsAfter(sheetSetting.getMaxRows(), 9 - sheetSetting.getMaxRows());
+    }
+    var sVals = sheetSetting.getRange("B1:B9").getValues();
+    settings.tarifDefault = Number(sVals[0][0]) || 19000;
+    settings.namaUsaha = String(sVals[1][0] || settings.namaUsaha);
+    settings.periodeAktif = formatPeriodeSheet(sVals[2][0]);
+    settings.alamatUsaha = String(sVals[3][0] || settings.alamatUsaha);
+    settings.kontakHp = String(sVals[4][0] || settings.kontakHp);
+    settings.catatanStruk = String(sVals[5][0] || settings.catatanStruk);
+    settings.namaBankRek = String(sVals[6][0] || settings.namaBankRek);
+    var batasVal = Number(sVals[7][0]);
     settings.batasLonjakan = (isFinite(batasVal) && batasVal > 0) ? batasVal : 40;
+    var rawSelisih = sVals[8][0];
+    var selisihVal = (rawSelisih === "" || rawSelisih === null || rawSelisih === undefined) ? NaN : Number(rawSelisih);
+    settings.batasSelisihRekonsiliasi = (isFinite(selisihVal) && selisihVal >= 0) ? selisihVal : 50000;
   }
   return { status: "success", settings: settings };
 }
@@ -2496,8 +2492,13 @@ function updateSettingsApi(settings, alasanParam) {
   if (!sheetSetting) {
     return { success: false, status: "error", message: "Sheet SETTING tidak ditemukan." };
   }
-  var beforeVals = sheetSetting.getRange("B1:B8").getValues();
+  if (sheetSetting.getMaxRows() < 9) {
+    sheetSetting.insertRowsAfter(sheetSetting.getMaxRows(), 9 - sheetSetting.getMaxRows());
+  }
+  var beforeVals = sheetSetting.getRange("B1:B9").getValues();
   var beforeBatas = Number(beforeVals[7][0]);
+  var rawBeforeSelisih = beforeVals[8][0];
+  var beforeSelisih = (rawBeforeSelisih === "" || rawBeforeSelisih === null || rawBeforeSelisih === undefined) ? NaN : Number(rawBeforeSelisih);
   var before = {
     tarifDefault: Number(beforeVals[0][0]) || 0,
     namaUsaha: String(beforeVals[1][0] || ""),
@@ -2505,7 +2506,8 @@ function updateSettingsApi(settings, alasanParam) {
     kontakHp: String(beforeVals[4][0] || ""),
     catatanStruk: String(beforeVals[5][0] || ""),
     namaBankRek: String(beforeVals[6][0] || ""),
-    batasLonjakan: (isFinite(beforeBatas) && beforeBatas > 0) ? beforeBatas : 40
+    batasLonjakan: (isFinite(beforeBatas) && beforeBatas > 0) ? beforeBatas : 40,
+    batasSelisihRekonsiliasi: (isFinite(beforeSelisih) && beforeSelisih >= 0) ? beforeSelisih : 50000
   };
   var frozenRows = 0;
   if (cfg.tarifDefault !== undefined && Number(cfg.tarifDefault) > 0) {
@@ -2522,11 +2524,22 @@ function updateSettingsApi(settings, alasanParam) {
   if (cfg.catatanStruk !== undefined) sheetSetting.getRange("B6").setValue(safeCell_(String(cfg.catatanStruk)));
   if (cfg.namaBankRek !== undefined) sheetSetting.getRange("B7").setValue(safeCell_(String(cfg.namaBankRek)));
   if (cfg.batasLonjakan !== undefined && isFinite(Number(cfg.batasLonjakan)) && Number(cfg.batasLonjakan) > 0) {
+    if (String(sheetSetting.getRange("A8").getValue() || "").trim() === "") {
+      sheetSetting.getRange("A8").setValue("Batas Lonjakan Pemakaian (m³)");
+    }
     sheetSetting.getRange("B8").setValue(Math.round(Number(cfg.batasLonjakan)));
   }
+  if (cfg.batasSelisihRekonsiliasi !== undefined && isFinite(Number(cfg.batasSelisihRekonsiliasi)) && Number(cfg.batasSelisihRekonsiliasi) >= 0) {
+    if (String(sheetSetting.getRange("A9").getValue() || "").trim() === "") {
+      sheetSetting.getRange("A9").setValue("Batas Selisih Rekonsiliasi");
+    }
+    sheetSetting.getRange("B9").setValue(Math.round(Number(cfg.batasSelisihRekonsiliasi)));
+  }
   SpreadsheetApp.flush();
-  var afterVals = sheetSetting.getRange("B1:B8").getValues();
+  var afterVals = sheetSetting.getRange("B1:B9").getValues();
   var afterBatas = Number(afterVals[7][0]);
+  var rawAfterSelisih = afterVals[8][0];
+  var afterSelisih = (rawAfterSelisih === "" || rawAfterSelisih === null || rawAfterSelisih === undefined) ? NaN : Number(rawAfterSelisih);
   var after = {
     tarifDefault: Number(afterVals[0][0]) || 0,
     namaUsaha: String(afterVals[1][0] || ""),
@@ -2534,7 +2547,8 @@ function updateSettingsApi(settings, alasanParam) {
     kontakHp: String(afterVals[4][0] || ""),
     catatanStruk: String(afterVals[5][0] || ""),
     namaBankRek: String(afterVals[6][0] || ""),
-    batasLonjakan: (isFinite(afterBatas) && afterBatas > 0) ? afterBatas : 40
+    batasLonjakan: (isFinite(afterBatas) && afterBatas > 0) ? afterBatas : 40,
+    batasSelisihRekonsiliasi: (isFinite(afterSelisih) && afterSelisih >= 0) ? afterSelisih : 50000
   };
   return {
     success: true,
@@ -2709,7 +2723,7 @@ function naikkanDataVersion_() {
 
 function getAllDataCacheKey_(periodeFilter) {
   var cleanKey = String(periodeFilter || "ALL").trim().toUpperCase().replace(/[^A-Z0-9]/g, "_");
-  return ALL_DATA_CACHE_PREFIX + cleanKey;
+  return ALL_DATA_CACHE_PREFIX + getDataVersion_() + "_" + cleanKey;
 }
 
 function clearAllDataCache_() {
@@ -2786,7 +2800,7 @@ function ambilSemuaData(periodeFilter, session) {
   var customers = ambilDataPelanggan().customers;
   var customerMap = {};
   for (var idxC = 0; idxC < customers.length; idxC++) {
-    customerMap[customers[idxC].id] = customers[idxC];
+    customerMap[String(customers[idxC].id || "").trim().toUpperCase()] = customers[idxC];
   }
   
   var sheetInput = ss.getSheetByName("INPUT METER");
@@ -2797,7 +2811,7 @@ function ambilSemuaData(periodeFilter, session) {
     for (var j = 1; j < mData.length; j++) {
       if (mData[j][0]) {
         var mId = String(mData[j][0]);
-        var custMatch = customerMap[mId];
+        var custMatch = customerMap[mId.trim().toUpperCase()];
         var mLalu = Number(mData[j][2]) || 0;
         var mKiniRaw = mData[j][3];
         var isRecorded = mKiniRaw !== "" && mKiniRaw !== null && !isNaN(Number(mKiniRaw)) && Number(mKiniRaw) >= mLalu;

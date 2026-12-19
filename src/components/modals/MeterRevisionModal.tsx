@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { Customer, MeterRecord, SystemSettings } from '../../types';
 import { formatRupiah, formatNumber, isSafeMeterPhotoRef } from '../../utils/formatters';
-import { estimateBase64Bytes, MAX_METER_PHOTO_BYTES } from '../../utils/photoLoader';
+import { compressMeterPhoto } from '../../utils/photoLoader';
 import { useResolvedMeterPhoto } from '../../hooks/useResolvedMeterPhoto';
 
 interface MeterRevisionModalProps {
@@ -34,6 +34,7 @@ interface MeterRevisionModalProps {
   onResetRecord: (id: string, reason: string) => void;
   webAppUrl?: string;
   authToken?: string;
+  currentUserName?: string;
 }
 
 const COMMON_REASONS = [
@@ -53,7 +54,8 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
   onSaveRevision,
   onResetRecord,
   webAppUrl,
-  authToken
+  authToken,
+  currentUserName
 }) => {
   const [meterKini, setMeterKini] = useState<string>(record?.meterKini !== undefined ? String(record.meterKini) : '');
   const [meterLalu, setMeterLalu] = useState<string>(record?.meterLalu !== undefined ? String(record.meterLalu) : '');
@@ -66,7 +68,7 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
   const [photoErrorMsg, setPhotoErrorMsg] = useState<string | null>(null);
   const [reason, setReason] = useState<string>('Salah ketik angka meter');
   const [customReason, setCustomReason] = useState<string>('');
-  const [petugas, setPetugas] = useState<string>('Admin Air');
+  const [petugas, setPetugas] = useState<string>(currentUserName || 'Admin Air');
   const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
   const [resetReason, setResetReason] = useState('Salah input data pelanggan');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -84,9 +86,10 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
       setCustomReason('');
       setIsResetConfirmOpen(false);
       setResetReason('Salah input data pelanggan');
+      setPetugas(currentUserName || 'Admin Air');
       setErrorMsg(null);
     }
-  }, [isOpen, record]);
+  }, [isOpen, record, currentUserName]);
 
   if (!isOpen || !record) return null;
 
@@ -118,7 +121,7 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
   const trimmedResetReason = resetReason.trim();
 
   // Photo handlers
-  const handlePhotoCapture = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePhotoCapture = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const inputEl = e.target;
     const file = inputEl.files?.[0];
     if (!file) return;
@@ -130,85 +133,17 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
       }
     };
 
-    const reportPhotoError = (message: string) => {
-      setPhotoErrorMsg(message);
-      resetInput();
-    };
-
-    const mime = typeof file.type === 'string' ? file.type.trim().toLowerCase() : '';
-    const isRasterImageMime = mime.startsWith('image/') && mime !== 'image/svg+xml';
-    const isRasterImageExt = /\.(jpe?g|png|webp|gif|bmp|heic|heif|avif)$/i.test(file.name || '');
-    if (!isRasterImageMime && !(mime === '' && isRasterImageExt)) {
-      reportPhotoError('File yang dipilih bukan gambar. Pilih foto berformat JPG, PNG, atau WebP.');
-      return;
-    }
-
     setPhotoErrorMsg(null);
-    const reader = new FileReader();
-    reader.onerror = () => {
-      reportPhotoError('Gagal membaca file gambar. Silakan coba pilih foto lain.');
-    };
-    reader.onload = (event) => {
-      const result = event.target?.result;
-      if (typeof result !== 'string') {
-        reportPhotoError('Data gambar tidak valid. Silakan coba pilih foto lain.');
-        return;
-      }
-      const img = new Image();
-      img.onerror = () => {
-        reportPhotoError('Gambar gagal dimuat atau rusak. Silakan pilih file foto yang lain.');
-      };
-      img.onload = () => {
-        try {
-          const maxDim = 480;
-          let width = img.naturalWidth || img.width;
-          let height = img.naturalHeight || img.height;
-          if (!width || !height) {
-            reportPhotoError('Dimensi gambar tidak valid. Silakan pilih foto lain.');
-            return;
-          }
-          if (width > height) {
-            if (width > maxDim) {
-              height = Math.round((height * maxDim) / width);
-              width = maxDim;
-            }
-          } else {
-            if (height > maxDim) {
-              width = Math.round((width * maxDim) / height);
-              height = maxDim;
-            }
-          }
-          const canvas = document.createElement('canvas');
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) {
-            reportPhotoError('Gagal memproses gambar di browser. Silakan coba lagi.');
-            return;
-          }
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, width, height);
-          ctx.drawImage(img, 0, 0, width, height);
-          const compressed = canvas.toDataURL('image/jpeg', 0.52);
-          if (!compressed || !compressed.startsWith('data:image/jpeg')) {
-            reportPhotoError('Gagal mengompresi gambar. Silakan pilih foto lain.');
-            return;
-          }
-          if (estimateBase64Bytes(compressed) > MAX_METER_PHOTO_BYTES) {
-            reportPhotoError('Ukuran foto setelah kompresi melebihi batas maksimal 400 KB. Pilih foto lain.');
-            return;
-          }
-          setFotoMeter(compressed);
-          setPhotoRemoved(false);
-          setPhotoErrorMsg(null);
-          resetInput();
-        } catch {
-          reportPhotoError('Terjadi kesalahan saat memproses gambar. Silakan pilih foto lain.');
-        }
-      };
-      img.src = result;
-    };
-    reader.readAsDataURL(file);
+    try {
+      const compressed = await compressMeterPhoto(file, { maxDimension: 800, quality: 0.65 });
+      setFotoMeter(compressed.dataUrl);
+      setPhotoRemoved(false);
+      setPhotoErrorMsg(null);
+    } catch (err: any) {
+      setPhotoErrorMsg(err?.message || 'Gagal memproses foto meter. Silakan pilih file foto lain.');
+    } finally {
+      resetInput();
+    }
   };
 
   const handleSave = (e: React.FormEvent) => {

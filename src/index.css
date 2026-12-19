@@ -155,18 +155,23 @@
   body * {
     visibility: hidden;
   }
-  #printable-receipt, #printable-receipt * {
+  #printable-receipt, #printable-receipt *,
+  #printable-report, #printable-report * {
     visibility: visible;
   }
-  #printable-receipt {
+  #printable-receipt,
+  #printable-report {
     position: absolute;
     left: 0;
     top: 0;
     width: 100%;
+    max-width: 100%;
     margin: 0;
     padding: 10px;
     background: white;
     color: black !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
   }
   .no-print {
     display: none !important;

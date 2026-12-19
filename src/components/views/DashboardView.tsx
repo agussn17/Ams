@@ -82,6 +82,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const unrecordedMetersCount = Math.max(0, totalPelanggan - recordedMetersCount);
 
   const totalPemakaian = meterRecords.reduce((acc, m) => acc + (m.pemakaian || 0), 0);
+  const totalBiayaAir = meterRecords.reduce((acc, m) => acc + (m.biayaAir || 0), 0);
   const totalTagihanBerjalan = meterRecords.reduce((acc, m) => acc + (m.totalTagihan || 0), 0);
   const totalKasMasuk = activePeriodTransactions.reduce((acc, t) => acc + (t.jumlahBayar || 0), 0);
   const totalTunggakan = customersWithSyncedDebt.reduce((acc, c) => acc + c.tunggakan, 0);
@@ -102,9 +103,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       meterLalu: meter ? meter.meterLalu : c.meterAwal,
       meterKini: meter ? meter.meterKini : c.meterAwal,
       pemakaian: meter ? meter.pemakaian : 0,
-      tarif: settings.tarifDefault,
+      tarif: meter?.tarif && meter.tarif > 0 ? meter.tarif : settings.tarifDefault,
       biayaAir: meter ? meter.biayaAir : 0,
-      tunggakanLalu: c.tunggakan,
+      tunggakanLalu: meter ? meter.tunggakanLalu : c.tunggakan,
       totalTagihan: meter ? meter.totalTagihan : c.tunggakan,
       namaBankRek: settings.namaBankRek,
       catatan: settings.catatanStruk
@@ -218,7 +219,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </p>
           {isAdmin ? (
             <p className="mt-2 text-xs text-slate-400 truncate font-mono tabular-nums">
-              Biaya: {formatRupiah(totalPemakaian * settings.tarifDefault)}
+              Biaya: {formatRupiah(totalBiayaAir)}
             </p>
           ) : (
             <p className="mt-2 text-xs text-slate-400 truncate">

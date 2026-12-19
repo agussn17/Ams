@@ -7,7 +7,7 @@ const MAX_DEAD_LETTERS = 50;
 
 let activeFlush: Promise<number> | null = null;
 let inflightActionCount = 0;
-let context: { username?: string; periode?: string } = {};
+let context: { username?: string; periode?: string; onDataVersion?: (version: number) => void } = {};
 let writesBlockedByApiVersion = false;
 
 export function parseApiVersion(value: unknown): number {
@@ -46,7 +46,11 @@ export interface OfflineRejection {
 }
 
 /** Dipanggil App: akun & periode aktif, dipakai untuk menandai setiap aksi yang dikirim/diantrekan. */
-export function setOfflineContext(next: { username?: string; periode?: string }): void {
+export function setOfflineContext(next: {
+  username?: string;
+  periode?: string;
+  onDataVersion?: (version: number) => void;
+}): void {
   context = { ...context, ...next };
 }
 
@@ -198,6 +202,9 @@ export async function sendOrQueueAction(
       }
       return false;
     }
+    if (typeof data.dataVersion === 'number' && Number.isFinite(data.dataVersion)) {
+      context.onDataVersion?.(data.dataVersion);
+    }
     return true;
   } catch {
     enqueue();
@@ -266,6 +273,9 @@ async function flushQueue(
     }
 
     if (data && data.success !== false) {
+      if (typeof data.dataVersion === 'number' && Number.isFinite(data.dataVersion)) {
+        context.onDataVersion?.(data.dataVersion);
+      }
       synced++;
       removeFromQueue(new Set([item.id])); // simpan per item agar aman bila tab tertutup di tengah jalan
       continue;

@@ -15,6 +15,7 @@ interface PaymentRevisionModalProps {
   isOpen: boolean;
   onClose: () => void;
   transaction: PaymentTransaction | null;
+  customerBalance?: number;
   settings: SystemSettings;
   onSaveRevision: (
     noTransaksi: string,
@@ -41,6 +42,7 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
   isOpen,
   onClose,
   transaction,
+  customerBalance,
   settings,
   onSaveRevision,
   onCancelTransaction
@@ -83,13 +85,19 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
   const minReasonLen = isClosedPeriod ? 15 : 5;
 
   const oldBayar = Number(transaction.jumlahBayar) || 0;
-  const maxBayar = Math.max(0, Number(transaction.totalTagihan) || 0);
+  const txTotalTagihan = Math.max(0, Number(transaction.totalTagihan) || 0);
+  const hasCustomerBalance = customerBalance !== undefined && Number.isFinite(customerBalance);
+  const maxBayar = hasCustomerBalance
+    ? Math.min(txTotalTagihan, oldBayar + Math.max(0, Number(customerBalance)))
+    : txTotalTagihan;
   const numBayar = Number(jumlahBayar) || 0;
   const selisih = numBayar - oldBayar;
   const isOverTagihan = numBayar > maxBayar;
 
-  // New remaining balance for this transaction's context
-  const newSisaTunggakan = Math.max(0, maxBayar - numBayar);
+  // New remaining balance taking other installments on the same bill into account
+  const newSisaTunggakan = hasCustomerBalance
+    ? Math.max(0, Math.max(0, Number(customerBalance)) - selisih)
+    : Math.max(0, maxBayar - numBayar);
   const newStatus = newSisaTunggakan <= 0 ? 'LUNAS' : 'CICILAN';
 
   const finalReason = reason === 'Lainnya' ? customReason.trim() : reason.trim();
@@ -118,7 +126,11 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
       return;
     }
     if (isOverTagihan) {
-      setErrorMsg(`Jumlah bayar (${formatRupiah(numBayar)}) tidak boleh melebihi total tagihan transaksi (${formatRupiah(maxBayar)}).`);
+      setErrorMsg(
+        hasCustomerBalance
+          ? `Jumlah bayar (${formatRupiah(numBayar)}) melebihi batas maksimal revisi (${formatRupiah(maxBayar)}) karena sisa tagihan pelanggan saat ini ${formatRupiah(Math.max(0, Number(customerBalance)))}.`
+          : `Jumlah bayar (${formatRupiah(numBayar)}) tidak boleh melebihi total tagihan transaksi (${formatRupiah(maxBayar)}).`
+      );
       return;
     }
     if (finalReason.length < minReasonLen) {
@@ -267,8 +279,17 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
               <p className="text-[11px] text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-1.5 flex items-center gap-1.5">
                 <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
                 <span>
-                  Nominal bayar melebihi total tagihan transaksi (maksimal{' '}
-                  <strong className="font-mono">{formatRupiah(maxBayar)}</strong>).
+                  {hasCustomerBalance ? (
+                    <>
+                      Nominal bayar melebihi batas maksimal revisi (maksimal{' '}
+                      <strong className="font-mono">{formatRupiah(maxBayar)}</strong>, memperhitungkan cicilan lain pada tagihan yang sama).
+                    </>
+                  ) : (
+                    <>
+                      Nominal bayar melebihi total tagihan transaksi (maksimal{' '}
+                      <strong className="font-mono">{formatRupiah(maxBayar)}</strong>).
+                    </>
+                  )}
                 </span>
               </p>
             )}

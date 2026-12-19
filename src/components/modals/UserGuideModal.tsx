@@ -25,9 +25,9 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({
   isOpen,
   onClose
 }) => {
-  if (!isOpen) return null;
-
   const [activeSection, setActiveSection] = useState<'meter' | 'pembayaran' | 'log' | 'tips'>('meter');
+
+  if (!isOpen) return null;
 
   return (
     <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">

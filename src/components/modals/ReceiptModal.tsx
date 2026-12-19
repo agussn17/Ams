@@ -1,21 +1,24 @@
 import React from 'react';
 import { X, Printer, Send, Check } from 'lucide-react';
-import { PaymentTransaction, SystemSettings } from '../../types';
+import { MeterRecord, PaymentTransaction, SystemSettings } from '../../types';
 import { formatPeriode, formatTanggal, formatRupiah, generateWhatsAppMessage, safeOpenWhatsApp } from '../../utils/formatters';
 
 interface ReceiptModalProps {
   transaction: PaymentTransaction;
+  meterRecord?: MeterRecord;
   settings: SystemSettings;
   onClose: () => void;
 }
 
 export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   transaction,
+  meterRecord,
   settings,
   onClose
 }) => {
   const [waCopied, setWaCopied] = React.useState(false);
   const displayPeriode = formatPeriode(settings.periodeAktif) || settings.periodeAktif;
+  const resolvedTarif = meterRecord?.tarif && meterRecord.tarif > 0 ? meterRecord.tarif : settings.tarifDefault;
 
   const handlePrint = () => {
     window.print();
@@ -27,12 +30,12 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
       namaPelanggan: transaction.namaPelanggan,
       idPelanggan: transaction.idPelanggan,
       periode: displayPeriode,
-      meterLalu: 0,
-      meterKini: 0,
-      pemakaian: 0,
-      tarif: settings.tarifDefault,
-      biayaAir: 0,
-      tunggakanLalu: 0,
+      meterLalu: meterRecord?.meterLalu || 0,
+      meterKini: meterRecord?.meterKini || 0,
+      pemakaian: meterRecord?.pemakaian || 0,
+      tarif: resolvedTarif,
+      biayaAir: meterRecord?.biayaAir || 0,
+      tunggakanLalu: meterRecord?.tunggakanLalu || 0,
       totalTagihan: transaction.totalTagihan,
       jumlahBayar: transaction.jumlahBayar,
       sisaTunggakan: transaction.sisaTunggakan,
@@ -109,6 +112,12 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
 
           {/* Rincian Finansial */}
           <div className="border-t border-b border-dashed border-slate-300 py-2 space-y-1.5 text-xs">
+            {meterRecord?.isRecorded && (
+              <div className="flex justify-between text-[11px] text-slate-600">
+                <span>Tarif Air ({meterRecord.pemakaian} m³):</span>
+                <span className="font-mono">{formatRupiah(resolvedTarif)}/m³</span>
+              </div>
+            )}
             <div className="flex justify-between">
               <span className="text-slate-600">Total Tagihan:</span>
               <span className="font-bold">{formatRupiah(transaction.totalTagihan)}</span>

@@ -237,13 +237,10 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
       );
       setPhotoRemoved(false);
       setSaveErrorMsg('');
-      setSaveSuccessMsg(`Berhasil merevisi catatan meter untuk ${activeCustomer?.nama} (${selectedCustomerId}).`);
     } else {
       onSaveMeter(selectedCustomerId, numMeterKini, fotoMeter);
       setSaveErrorMsg('');
-      setSaveSuccessMsg(`Berhasil mencatat meter untuk ${activeCustomer?.nama} (${selectedCustomerId}).`);
     }
-    setTimeout(() => setSaveSuccessMsg(''), 4500);
   };
 
   const handleOpenRevision = (rec: MeterRecord) => {
@@ -998,6 +995,7 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
         }}
         webAppUrl={webAppUrl}
         authToken={authToken}
+        currentUserName={currentUserName}
       />
 
       {/* Modal Log Revisi Data */}

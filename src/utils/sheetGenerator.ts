@@ -3,6 +3,19 @@ import { Customer, MeterRecord, PaymentTransaction, SystemSettings } from '../ty
 import { formatPeriode, formatTanggal, isRevisionLogMethod } from './formatters';
 import { filterTransactionsByPeriod } from './periodReports';
 
+function sanitizeExcelCell(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  if (!value) return value;
+  if (/^[=+\-@\t\r]/.test(value)) {
+    return `'${value}`;
+  }
+  return value;
+}
+
+function sanitizeExcelRows(rows: unknown[][]): unknown[][] {
+  return rows.map(row => row.map(sanitizeExcelCell));
+}
+
 export function downloadGoogleSheetsTemplate(
   settings: SystemSettings,
   customers: Customer[],
@@ -32,12 +45,12 @@ export function downloadGoogleSheetsTemplate(
     [`Total Kas Masuk (${displayPeriode}) (Rp)`, activePeriodKas],
     ['Total Sisa Tunggakan (Rp)', customers.reduce((acc, c) => acc + (c.tunggakan || 0), 0)]
   ];
-  const wsDashboard = XLSX.utils.aoa_to_sheet(dashboardData);
+  const wsDashboard = XLSX.utils.aoa_to_sheet(sanitizeExcelRows(dashboardData));
   XLSX.utils.book_append_sheet(wb, wsDashboard, 'DASHBOARD');
 
   // 2. DATA PELANGGAN
   // Kolom: A=ID, B=Nama Pelanggan, C=Meter Awal, D=Tunggakan, E=Status
-  const pelangganRows: any[] = [
+  const pelangganRows: unknown[][] = [
     ['ID', 'Nama Pelanggan', 'Meter Awal', 'Tunggakan', 'Status']
   ];
   customers.forEach(c => {
@@ -49,13 +62,12 @@ export function downloadGoogleSheetsTemplate(
       c.status
     ]);
   });
-  const wsPelanggan = XLSX.utils.aoa_to_sheet(pelangganRows);
+  const wsPelanggan = XLSX.utils.aoa_to_sheet(sanitizeExcelRows(pelangganRows));
   XLSX.utils.book_append_sheet(wb, wsPelanggan, 'DATA PELANGGAN');
 
-  // 3. INPUT METER
-  // Kolom: ID, Nama Pelanggan, Meter Lalu, Meter Kini, Pemakaian (m³), Tarif, Biaya Air, Tunggakan Lalu, Total Tagihan, Status
-  const inputMeterRows: any[] = [
-    ['ID', 'Nama Pelanggan', 'Meter Lalu', 'Meter Kini', 'Pemakaian (m³)', 'Tarif', 'Biaya Air', 'Tunggakan Lalu', 'Total Tagihan', 'Status']
+  // 3. INPUT METER (11 kolom: A:K termasuk LINK FOTO)
+  const inputMeterRows: unknown[][] = [
+    ['ID', 'Nama Pelanggan', 'Meter Lalu', 'Meter Kini', 'Pemakaian (m³)', 'Tarif', 'Biaya Air', 'Tunggakan Lalu', 'Total Tagihan', 'Status', 'LINK FOTO']
   ];
   meterRecords.forEach(m => {
     inputMeterRows.push([
@@ -68,15 +80,16 @@ export function downloadGoogleSheetsTemplate(
       m.biayaAir,
       m.tunggakanLalu,
       m.totalTagihan,
-      m.status
+      m.status,
+      m.fotoUrl || ''
     ]);
   });
-  const wsInput = XLSX.utils.aoa_to_sheet(inputMeterRows);
+  const wsInput = XLSX.utils.aoa_to_sheet(sanitizeExcelRows(inputMeterRows));
   XLSX.utils.book_append_sheet(wb, wsInput, 'INPUT METER');
 
   // 4. PEMBAYARAN
   // Kolom: No Transaksi, Tanggal, ID Pelanggan, Nama Pelanggan, Total Tagihan, Jumlah Bayar, Sisa Tunggakan, Status Pembayaran, Keterangan / Kasir
-  const pembayaranRows: any[] = [
+  const pembayaranRows: unknown[][] = [
     ['No Transaksi', 'Tanggal', 'ID Pelanggan', 'Nama Pelanggan', 'Total Tagihan', 'Jumlah Bayar', 'Sisa Tunggakan', 'Status Pembayaran', 'Keterangan / Kasir']
   ];
   transactions.forEach(t => {
@@ -92,11 +105,11 @@ export function downloadGoogleSheetsTemplate(
       t.isCancelled ? `Dibatalkan: ${t.cancelReason || t.keterangan}` : `${t.keterangan} (${t.kasir})`
     ]);
   });
-  const wsPembayaran = XLSX.utils.aoa_to_sheet(pembayaranRows);
+  const wsPembayaran = XLSX.utils.aoa_to_sheet(sanitizeExcelRows(pembayaranRows));
   XLSX.utils.book_append_sheet(wb, wsPembayaran, 'PEMBAYARAN');
 
   // 5. LAPORAN
-  const laporanRows: any[] = [
+  const laporanRows: unknown[][] = [
     ['LAPORAN REKAPITULASI DISTRIBUSI AIR'],
     [`Nama Usaha: ${settings.namaUsaha} | Periode: ${displayPeriode}`],
     [],
@@ -113,13 +126,25 @@ export function downloadGoogleSheetsTemplate(
       m.status
     ]);
   });
-  const wsLaporan = XLSX.utils.aoa_to_sheet(laporanRows);
+  const wsLaporan = XLSX.utils.aoa_to_sheet(sanitizeExcelRows(laporanRows));
   XLSX.utils.book_append_sheet(wb, wsLaporan, 'LAPORAN');
 
-  // 6. RIWAYAT PEMBAYARAN
-  // Kolom: ID Transaksi, Tanggal & Waktu, ID Pelanggan, Nama Pelanggan, Jumlah Bayar, Sisa Tunggakan, Metode, Petugas / Kasir
-  const riwayatRows: any[] = [
-    ['ID Transaksi', 'Tanggal & Waktu', 'ID Pelanggan', 'Nama Pelanggan', 'Jumlah Bayar', 'Sisa Tunggakan', 'Metode', 'Petugas / Kasir']
+  // 6. RIWAYAT PEMBAYARAN (12 kolom: A:L)
+  const riwayatRows: unknown[][] = [
+    [
+      'ID Transaksi',
+      'Tanggal & Waktu',
+      'ID Pelanggan',
+      'Nama Pelanggan',
+      'Jumlah Bayar',
+      'Sisa Tunggakan',
+      'Metode',
+      'Petugas / Kasir',
+      'SERVER_TS',
+      'CLIENT_TS',
+      'CATATAN',
+      'KASIR_USERNAME'
+    ]
   ];
   transactions.forEach(t => {
     riwayatRows.push([
@@ -130,33 +155,42 @@ export function downloadGoogleSheetsTemplate(
       t.jumlahBayar,
       t.sisaTunggakan,
       t.isCancelled ? 'DIBATALKAN' : t.metode,
-      t.kasir
+      t.kasir,
+      formatTanggal(t.tanggal),
+      '',
+      t.isCancelled ? `Dibatalkan: ${t.cancelReason || t.keterangan}` : (t.keterangan || ''),
+      t.kasir || ''
     ]);
   });
-  const wsRiwayat = XLSX.utils.aoa_to_sheet(riwayatRows);
+  const wsRiwayat = XLSX.utils.aoa_to_sheet(sanitizeExcelRows(riwayatRows));
   XLSX.utils.book_append_sheet(wb, wsRiwayat, 'RIWAYAT PEMBAYARAN');
 
-  // 7. SETTING
-  // Kolom A & B sesuai spesifikasi:
-  // A1 = Tarif Default, B1 = 19000
-  // A2 = Nama Usaha, B2 = Distribusi Air Desa
-  const settingRows = [
+  // 7. SETTING (baris 1-9)
+  const settingRows: unknown[][] = [
     ['Tarif Default', settings.tarifDefault],
     ['Nama Usaha', settings.namaUsaha],
     ['Periode Aktif', displayPeriode],
     ['Alamat Usaha', settings.alamatUsaha],
     ['Kontak / No WA', settings.kontakHp],
     ['Catatan Struk', settings.catatanStruk],
-    ['Rekening Kasir', settings.namaBankRek]
+    ['Rekening Kasir', settings.namaBankRek],
+    ['Batas Lonjakan Pemakaian (m³)', settings.batasLonjakan ?? 40],
+    ['Batas Selisih Rekonsiliasi', settings.batasSelisihRekonsiliasi ?? 50000]
   ];
-  const wsSetting = XLSX.utils.aoa_to_sheet(settingRows);
+  const wsSetting = XLSX.utils.aoa_to_sheet(sanitizeExcelRows(settingRows));
   XLSX.utils.book_append_sheet(wb, wsSetting, 'SETTING');
 
   // 8. USERS (header saja, password tidak pernah diekspor)
-  const wsUsers = XLSX.utils.aoa_to_sheet([
+  const wsUsers = XLSX.utils.aoa_to_sheet(sanitizeExcelRows([
     ['ID', 'Username', 'Password', 'Role', 'Nama Lengkap', 'LAST_ACTIVE']
-  ]);
+  ]));
   XLSX.utils.book_append_sheet(wb, wsUsers, 'USERS');
+
+  // 9. AUDIT_LOG (11 kolom: A:K)
+  const wsAuditLog = XLSX.utils.aoa_to_sheet(sanitizeExcelRows([
+    ['Timestamp', 'RequestId', 'Username', 'Role', 'Aksi', 'EntityType', 'EntityId', 'Sebelum', 'Sesudah', 'Alasan', 'Meta']
+  ]));
+  XLSX.utils.book_append_sheet(wb, wsAuditLog, 'AUDIT_LOG');
 
   // Generate filename & download
   const fileName = `AIR_Management_System_Template_${displayPeriode.replace(/\s+/g, '_')}.xlsx`;
@@ -275,7 +309,7 @@ function buildPeriodReportWorksheetRows(
     ''
   ]);
 
-  return { rekapRows, trxRows };
+  return { rekapRows: sanitizeExcelRows(rekapRows), trxRows: sanitizeExcelRows(trxRows) };
 }
 
 export function exportLaporanPeriodToExcel(
@@ -383,7 +417,7 @@ export function exportAllPeriodsToExcel(
     ]);
   });
 
-  const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
+  const wsSummary = XLSX.utils.aoa_to_sheet(sanitizeExcelRows(summaryRows));
   wsSummary['!cols'] = [
     { wch: 5 },
     { wch: 18 },

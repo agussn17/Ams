@@ -87,7 +87,10 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
 
         {/* Scrollable Printable Document Paper */}
         <div className="p-4 sm:p-6 overflow-y-auto bg-slate-950 flex justify-center">
-          <div className="bg-white text-slate-900 w-full max-w-4xl p-6 sm:p-8 rounded-xl shadow-2xl text-[11px] print:p-0 print:shadow-none print:w-full">
+          <div
+            id="printable-report"
+            className="bg-white text-slate-900 w-full max-w-4xl p-6 sm:p-8 rounded-xl shadow-2xl text-[11px] print:p-0 print:shadow-none print:w-full"
+          >
             {/* Kop Surat Laporan */}
             <div className="border-b-2 border-slate-900 pb-3 mb-4">
               <div className="flex justify-between items-start">
@@ -176,10 +179,10 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
                           {formatNumber(m.meterLalu)}
                         </td>
                         <td className="py-1.5 px-2 text-right border-r border-slate-200 font-mono text-slate-900 font-semibold">
-                          {m.isRecorded || m.meterKini > 0 ? formatNumber(m.meterKini) : '-'}
+                          {m.isRecorded ? formatNumber(m.meterKini) : '-'}
                         </td>
                         <td className="py-1.5 px-2 text-right border-r border-slate-200 font-mono text-cyan-900 font-bold">
-                          {(m.isRecorded || m.meterKini > 0) && m.pemakaian > 0 ? `${formatNumber(m.pemakaian)} m³` : '0 m³'}
+                          {m.isRecorded && m.pemakaian > 0 ? `${formatNumber(m.pemakaian)} m³` : '0 m³'}
                         </td>
                         <td className="py-1.5 px-2 text-right border-r border-slate-200 font-mono text-slate-800">
                           {formatRupiah(m.biayaAir)}

@@ -636,6 +636,7 @@ function catatMeterPelanggan(idPelanggan, meterKini, petugas, fotoMeter, konfirm
   var sheetSetting = ss.getSheetByName("SETTING");
   var periodeAktif = sheetSetting ? sheetSetting.getRange("B3").getValue() : "";
   var fotoUrl = "";
+  var photoWarning = "";
   if (validatedPhoto && validatedPhoto.ok) {
     fotoUrl = simpanFotoMeterKeDrive(idPelanggan, nama, periodeAktif, "", validatedPhoto);
     if (fotoUrl) {
@@ -644,12 +645,14 @@ function catatMeterPelanggan(idPelanggan, meterKini, petugas, fotoMeter, konfirm
           .setFontWeight("bold").setBackground("#0f172a").setFontColor("#38bdf8").setHorizontalAlignment("center");
       }
       sheetInput.getRange(targetRow, 11).setValue(fotoUrl);
+    } else {
+      photoWarning = "Data meter tersimpan, tetapi foto gagal diunggah ke Google Drive. Silakan coba unggah ulang lewat menu Revisi Meter.";
     }
   }
 
   SpreadsheetApp.flush();
 
-  return {
+  var result = {
     success: true,
     id: idPelanggan,
     nama: nama,
@@ -676,6 +679,8 @@ function catatMeterPelanggan(idPelanggan, meterKini, petugas, fotoMeter, konfirm
       }
     }
   };
+  if (photoWarning) result.photoWarning = photoWarning;
+  return result;
 }
 
 function revisiMeterPelanggan(idPelanggan, meterKiniBaru, alasan, petugas, meterLaluBaru, actionId, fotoMeter, konfirmasiLonjakan) {
@@ -823,6 +828,7 @@ function revisiMeterPelanggan(idPelanggan, meterKiniBaru, alasan, petugas, meter
   );
 
   var fotoUrl = "";
+  var photoWarning = "";
   if (fotoMeter === "") {
     if (sheetInput.getMaxColumns() >= 11) {
       sheetInput.getRange(row, 11).setValue("");
@@ -837,6 +843,8 @@ function revisiMeterPelanggan(idPelanggan, meterKiniBaru, alasan, petugas, meter
           .setFontWeight("bold").setBackground("#0f172a").setFontColor("#38bdf8").setHorizontalAlignment("center");
       }
       sheetInput.getRange(row, 11).setValue(fotoUrl);
+    } else {
+      photoWarning = "Revisi meter tersimpan, tetapi foto gagal diunggah ke Google Drive. Silakan coba unggah ulang lewat menu Revisi Meter.";
     }
   }
 
@@ -866,7 +874,7 @@ function revisiMeterPelanggan(idPelanggan, meterKiniBaru, alasan, petugas, meter
     sheetRiwayat.getRange(lastRevRow, 10).setNumberFormat("@").setValue("");
   }
 
-  return {
+  var revResult = {
     success: true,
     tarif: tarifAktif,
     fotoUrl: fotoUrl,
@@ -886,6 +894,8 @@ function revisiMeterPelanggan(idPelanggan, meterKiniBaru, alasan, petugas, meter
       }
     }
   };
+  if (photoWarning) revResult.photoWarning = photoWarning;
+  return revResult;
 }
 
 function batalCatatMeter(idPelanggan, alasan) {
@@ -943,6 +953,7 @@ function batalCatatMeter(idPelanggan, alasan) {
   var tunggakanSetelahBatal = Math.max(0, tunggakanLalu - sudahDibayar);
   sheetInput.getRange(row, 4).setValue("");
   sheetInput.getRange(row, 6).setFormula("=SETTING!$B$1");
+  sheetInput.getRange(row, 8).setFormula("=IFERROR(VLOOKUP(A" + row + ";'DATA PELANGGAN'!$A$2:$E;4;FALSE); 0)");
   if (sheetInput.getMaxColumns() >= 11) {
     sheetInput.getRange(row, 11).setValue("");
   }
@@ -1013,9 +1024,9 @@ function prosesPembayaran(idPelanggan, jumlahBayar, metode, kasir, keterangan, r
     };
   }
 
-  var diterima = Number(jumlahBayar) || 0;
-  if (diterima <= 0) {
-    throw new Error("Jumlah pembayaran harus lebih besar dari 0!");
+  var diterima = Number(jumlahBayar);
+  if (!isFinite(diterima) || diterima <= 0) {
+    throw new Error("Jumlah pembayaran harus berupa angka valid lebih besar dari 0!");
   }
 
   var pel = cariPelangganSaldo(ss, idPelanggan);
@@ -1414,9 +1425,11 @@ function batalkanPembayaran(noTransaksi, alasan, sessionOrName, allowClosedPerio
   
   var oldTunggakan = null;
   var updatedTunggakan = null;
+  var customerFound = false;
   var dataPelanggan = sheetPelanggan.getDataRange().getValues();
   for (var j = 1; j < dataPelanggan.length; j++) {
     if (String(dataPelanggan[j][0]).trim().toUpperCase() === String(idPelanggan).trim().toUpperCase()) {
+      customerFound = true;
       var currentTunggakan = Number(dataPelanggan[j][3]) || 0;
       var newTunggakan = currentTunggakan + jumlahBayar;
       var newStatus = newTunggakan <= 0 ? "LUNAS" : "BELUM LUNAS";
@@ -1444,10 +1457,14 @@ function batalkanPembayaran(noTransaksi, alasan, sessionOrName, allowClosedPerio
   }
   
   SpreadsheetApp.flush();
+
+  var cancelMessage = customerFound
+    ? "Transaksi " + noTransaksi + " (Rp " + jumlahBayar + ") berhasil dibatalkan dan tunggakan dikembalikan!"
+    : "Transaksi " + noTransaksi + " (Rp " + jumlahBayar + ") berhasil dibatalkan. Peringatan: data master pelanggan (" + String(idPelanggan).trim() + ") sudah dihapus sehingga saldo tunggakan tidak dapat diperbarui.";
   
   return {
     success: true,
-    message: "Transaksi " + noTransaksi + " (Rp " + jumlahBayar + ") berhasil dibatalkan dan tunggakan dikembalikan!",
+    message: cancelMessage,
     _audit: {
       entityType: "PAYMENT",
       entityId: String(noTransaksi).trim(),

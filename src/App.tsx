@@ -32,7 +32,7 @@ import {
   sendOrQueueAction, flushOfflineActions, setOfflineContext, hasPendingOfflineActions,
   hasInflightActions, clearOfflineDeadLetters, clearOfflineQueue, loadDeadLetters,
   getPendingOfflineCountForCurrentUser,
-  REQUIRED_API_VERSION, parseApiVersion, setWritesBlockedByApiVersion, OfflineRejection
+  REQUIRED_API_VERSION, parseApiVersion, setWritesBlockedByApiVersion, OfflineRejection, OfflineStorageFullDetail
 } from './utils/offlineSync';
 import { clearPrivatePhotoCache } from './utils/photoLoader';
 import { AlertTriangle, CheckCircle2, RefreshCw } from 'lucide-react';
@@ -674,7 +674,17 @@ export default function App() {
       );
     };
     const handleStorageFull = (e: Event) => {
-      const detail = (e as CustomEvent<{ message?: string }>).detail;
+      const detail = (e as CustomEvent<OfflineStorageFullDetail>).detail;
+      const droppedId = detail?.droppedPhotoCustomerId?.trim().toUpperCase();
+      if (droppedId) {
+        setMeterRecords(prev =>
+          prev.map(m =>
+            m.id.trim().toUpperCase() === droppedId
+              ? { ...m, fotoMeter: undefined }
+              : m
+          )
+        );
+      }
       showToast(
         detail?.message || 'Penyimpanan browser penuh. Antrean data offline tidak dapat disimpan; segera hubungkan internet dan lakukan sinkronisasi.',
         'error',
@@ -1306,6 +1316,7 @@ export default function App() {
             showToast('Sesi Anda telah keluar dari tab browser lain.', 'info', 'Logout Antar-Tab');
           }
           clearPrivatePhotoCache();
+          try { sessionStorage.removeItem(STORAGE_KEY_CURRENT_USER); } catch {}
           setCurrentUser(null);
           setUsers([]);
           setCustomers(INITIAL_CUSTOMERS);
@@ -2710,7 +2721,7 @@ export default function App() {
         {isReceiptModalOpen && activeReceiptTx && <ReceiptModal transaction={activeReceiptTx} meterRecord={meterRecords.find(m => m.id === activeReceiptTx.idPelanggan)} settings={settings} onClose={() => setIsReceiptModalOpen(false)} />}
         {isAdmin && isRolloverModalOpen && <PeriodeRolloverModal settings={settings} customers={customers} meterRecords={meterRecords} onConfirmRollover={handleConfirmRollover} onClose={() => setIsRolloverModalOpen(false)} />}
         <UserGuideModal isOpen={isGuideModalOpen} onClose={() => setIsGuideModalOpen(false)} />
-        {isAdmin && <CashReconciliationModal isOpen={isReconciliationModalOpen} onClose={() => setIsReconciliationModalOpen(false)} transactions={transactions} customers={customers} settings={settings} onReconcileCash={handleReconcileCash} />}
+        {isAdmin && <CashReconciliationModal isOpen={isReconciliationModalOpen} onClose={() => setIsReconciliationModalOpen(false)} transactions={transactions} settings={settings} onReconcileCash={handleReconcileCash} />}
         {isAdmin && <SyncModal isOpen={isSyncModalOpen} onClose={() => setIsSyncModalOpen(false)} syncConfig={syncConfig} onUpdateSyncConfig={setSyncConfig} customers={customers} meterRecords={meterRecords} transactions={transactions} settings={settings} onApplySyncedData={handleApplySyncedData} onDownloadSheet={handleDownloadSheet} authToken={currentUser.token} userRole={currentUser.role} isBackendOutdated={isBackendOutdated} onApiVersionDetected={updateBackendApiVersion} onPushSuccess={() => { hasPendingLocalRestoreRef.current = false; }} />}
       </Suspense>
       {centerPopup.isOpen && (

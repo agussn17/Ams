@@ -81,6 +81,7 @@ export interface PaymentTransaction {
   isCancelled?: boolean;
   cancelledAt?: string;
   cancelReason?: string;
+  isOfflineCreated?: boolean;
 }
 
 export interface SystemSettings {

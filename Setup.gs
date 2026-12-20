@@ -6,7 +6,7 @@
  * ====================================================================
  * Fungsi otomatis untuk membuat dan memformat seluruh Sheet sistem
  * (SETTING, DATA PELANGGAN, INPUT METER, PEMBAYARAN, RIWAYAT PEMBAYARAN,
- * LAPORAN, DASHBOARD, USERS, AUDIT_LOG).
+ * LAPORAN, DASHBOARD, USERS, AUDIT_LOG, PENGAJUAN_REVISI).
  *
  * Keamanan:
  * - setupSemuaSheet() / setupSheet*() TIDAK menghapus sheet yang sudah
@@ -408,15 +408,18 @@ function setupSheetLaporan(ss, forceReset) {
     "ID", "Nama Pelanggan", "Pemakaian (m³)", "Biaya Air", "Tunggakan Lalu", "Total Tagihan", "Status"
   ]];
 
+  var sheetInput = ss.getSheetByName("INPUT METER");
+  var maxReportRow = Math.max(1001, sheetInput ? sheetInput.getLastRow() + 100 : 1001);
+
   if (!hasData) {
     sheet.clear();
     sheet.getRange("A1").setValue("LAPORAN DISTRIBUSI AIR & KEUANGAN");
     sheet.getRange("A2").setFormula('=CONCATENATE("Nama Usaha: "; SETTING!$B$2; " | Periode: "; SETTING!$B$3)');
     sheet.getRange("A4:G4").setValues(headers);
 
-    // Sediakan kapasitas laporan sampai 500 pelanggan (baris INPUT METER 2-501).
+    // Sediakan kapasitas laporan dinamis (minimal 1000 pelanggan).
     var laporanFormulas = [];
-    for (var row = 2; row <= 501; row++) {
+    for (var row = 2; row <= maxReportRow; row++) {
       laporanFormulas.push([
         "=IFERROR(IF('INPUT METER'!A" + row + "=\"\"; \"\"; 'INPUT METER'!A" + row + "); \"\")",
         "=IFERROR(IF('INPUT METER'!A" + row + "=\"\"; \"\"; 'INPUT METER'!B" + row + "); \"\")",
@@ -437,7 +440,7 @@ function setupSheetLaporan(ss, forceReset) {
     .setFontColor("#38bdf8")
     .setHorizontalAlignment("center");
 
-  var lastReportRow = Math.max(504, sheet.getLastRow());
+  var lastReportRow = Math.max(maxReportRow + 3, sheet.getLastRow());
   sheet.getRange("C5:C" + lastReportRow).setNumberFormat("#,##0");
   sheet.getRange("D5:F" + lastReportRow).setNumberFormat("Rp #,##0");
   sheet.getRange("A5:A" + lastReportRow).setHorizontalAlignment("center");
@@ -507,7 +510,7 @@ function setupSheetDashboard(ss, forceReset) {
 }
 
 // -------------------------------------------------------------
-// 8. SETUP SHEET: USERS (Login & Hak Akses: admin / petugas)
+// 8. SETUP SHEET: USERS (Login & Hak Akses: admin / petugas / pencatat)
 // Kolom: A=ID, B=Username, C=Password, D=Role, E=Nama Lengkap, F=LAST_ACTIVE
 // -------------------------------------------------------------
 function setupSheetUsers(ss, forceReset) {

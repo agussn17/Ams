@@ -1,5 +1,5 @@
 import React from 'react';
-import { X, Printer, Send, Check } from 'lucide-react';
+import { X, Printer, Send } from 'lucide-react';
 import { MeterRecord, PaymentTransaction, SystemSettings } from '../../types';
 import { formatPeriode, formatTanggal, formatRupiah, generateWhatsAppMessage, safeOpenWhatsApp } from '../../utils/formatters';
 
@@ -16,7 +16,6 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   settings,
   onClose
 }) => {
-  const [waCopied, setWaCopied] = React.useState(false);
   const displayPeriode = formatPeriode(settings.periodeAktif) || settings.periodeAktif;
   const resolvedTarif = meterRecord?.tarif && meterRecord.tarif > 0 ? meterRecord.tarif : settings.tarifDefault;
 
@@ -44,8 +43,6 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
       catatan: settings.catatanStruk
     });
     safeOpenWhatsApp(msg);
-    setWaCopied(true);
-    setTimeout(() => setWaCopied(false), 3000);
   };
 
   return (
@@ -81,6 +78,11 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             {transaction.isRevised && (
               <div className="text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 p-1 rounded text-center mb-1">
                 KWITANSI HASIL REVISI / KOREKSI
+              </div>
+            )}
+            {transaction.isOfflineCreated && typeof navigator !== 'undefined' && !navigator.onLine && (
+              <div className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-300 p-1 rounded text-center mb-1">
+                STRUK SEMENTARA (OFFLINE — MENUNGGU SINKRONISASI)
               </div>
             )}
             {transaction.isCancelled && (

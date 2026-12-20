@@ -1,7 +1,4 @@
 # AIR Management System
-
-> A web application for water utility administration. Operational features require signing in.
-
-## Website
-
-- [AIR Management System](/): Application entry point.
+> Aplikasi web (PWA) administrasi distribusi air terpadu. Fitur operasional memerlukan login akun terdaftar.
+## Halaman
+- [AIR Management System](/): Halaman utama & login aplikasi.

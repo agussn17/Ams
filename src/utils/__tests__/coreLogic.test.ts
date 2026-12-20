@@ -1,0 +1,178 @@
+import { describe, expect, it } from 'vitest';
+import { extractDriveFileId, formatPeriode, formatTanggal, isSafeMeterPhotoRef, isValidGasWebAppUrl } from '../formatters';
+import { hashPasswordSha256, validateNewPassword, verifyLocalUserPassword } from '../auth';
+import { periodNameToKey, reconstructReportForMonthKey, shiftMonthKey } from '../periodReports';
+import type { AppUser, Customer, MeterRecord, PaymentTransaction, SystemSettings } from '../../types';
+
+describe('formatters', () => {
+  it('formatPeriode converts YYYY-MM to Indonesian month year', () => {
+    expect(formatPeriode('2026-12')).toBe('Desember 2026');
+  });
+
+  it('formatPeriode converts UTC ISO timestamp using Asia/Jakarta timezone', () => {
+    expect(formatPeriode('2026-11-30T17:00:00.000Z')).toBe('Desember 2026');
+  });
+
+  it('formatTanggal normalizes DD/MM/YYYY HH:mm to YYYY-MM-DD HH:mm:ss', () => {
+    expect(formatTanggal('10/12/2026 21:26')).toBe('2026-12-10 21:26:00');
+  });
+
+  it('formatTanggal rejects invalid calendar dates like February 31', () => {
+    expect(formatTanggal('2026-02-31')).toBe('');
+    expect(formatTanggal('31/02/2026 10:00')).toBe('');
+  });
+});
+
+describe('auth', () => {
+  const baseUser: AppUser = {
+    id: 'U001',
+    username: 'budi',
+    role: 'petugas',
+    namaLengkap: 'Budi Santoso'
+  };
+
+  it('verifies prefixed sha256: hash accurately', async () => {
+    const hash = await hashPasswordSha256('Rahasia123');
+    const userWithHash: AppUser = { ...baseUser, passwordHash: hash };
+
+    expect(await verifyLocalUserPassword('Rahasia123', userWithHash)).toBe(true);
+    expect(await verifyLocalUserPassword('Salah123', userWithHash)).toBe(false);
+  });
+
+  it('verifies bare 64-character hex sha256 hash accurately', async () => {
+    const prefixed = await hashPasswordSha256('PasswordKuat88');
+    const bareHex = prefixed.replace(/^sha256:/i, '').toUpperCase();
+    const userWithBareHex: AppUser = { ...baseUser, passwordHash: bareHex };
+
+    expect(await verifyLocalUserPassword('PasswordKuat88', userWithBareHex)).toBe(true);
+    expect(await verifyLocalUserPassword('PasswordSalah', userWithBareHex)).toBe(false);
+  });
+
+  it('validateNewPassword rejects short passwords and username matches', () => {
+    expect(validateNewPassword('1234567', 'budi').ok).toBe(false);
+    expect(validateNewPassword('budisantoso', 'budisantoso').ok).toBe(false);
+    expect(validateNewPassword('AmanBanget123', 'budi').ok).toBe(true);
+  });
+});
+
+describe('periodReports', () => {
+  it('periodNameToKey converts Indonesian period label to YYYY-MM', () => {
+    expect(periodNameToKey('Desember 2026')).toBe('2026-12');
+  });
+
+  it('shiftMonthKey handles year rollover backwards', () => {
+    expect(shiftMonthKey('2026-01', -1)).toBe('2025-12');
+  });
+
+  it('reconstructReportForMonthKey recalculates terbayar and sisaTagihan from month transactions', () => {
+    const settings: SystemSettings = {
+      tarifDefault: 19000,
+      namaUsaha: 'Air Bersih Test',
+      periodeAktif: 'Januari 2027',
+      alamatUsaha: 'Jl. Uji No. 1',
+      kontakHp: '08123456789',
+      catatanStruk: 'Terima kasih',
+      namaBankRek: 'Tunai'
+    };
+
+    const customers: Customer[] = [
+      { id: 'A001', nama: 'Ani', meterAwal: 120, tunggakan: 50000, status: 'BELUM LUNAS' }
+    ];
+
+    const meterRecords: MeterRecord[] = [
+      {
+        id: 'A001',
+        nama: 'Ani',
+        meterLalu: 120,
+        meterKini: 120,
+        pemakaian: 0,
+        tarif: 19000,
+        biayaAir: 0,
+        tunggakanLalu: 50000,
+        totalTagihan: 50000,
+        status: 'BELUM LUNAS',
+        terbayar: 0,
+        sisaTagihan: 50000,
+        isRecorded: false
+      }
+    ];
+
+    const transactions: PaymentTransaction[] = [
+      {
+        noTransaksi: 'TRX-202612-001',
+        tanggal: '2026-12-05 10:00:00',
+        idPelanggan: 'A001',
+        namaPelanggan: 'Ani',
+        totalTagihan: 150000,
+        jumlahBayar: 60000,
+        sisaTunggakan: 90000,
+        statusPembayaran: 'CICILAN',
+        keterangan: 'Cicilan 1',
+        metode: 'Tunai',
+        kasir: 'Petugas'
+      },
+      {
+        noTransaksi: 'TRX-202612-002',
+        tanggal: '2026-12-20 14:30:00',
+        idPelanggan: 'A001',
+        namaPelanggan: 'Ani',
+        totalTagihan: 90000,
+        jumlahBayar: 40000,
+        sisaTunggakan: 50000,
+        statusPembayaran: 'CICILAN',
+        keterangan: 'Cicilan 2',
+        metode: 'Transfer',
+        kasir: 'Petugas'
+      },
+      {
+        noTransaksi: 'TRX-202612-003',
+        tanggal: '2026-12-22 09:00:00',
+        idPelanggan: 'A001',
+        namaPelanggan: 'Ani',
+        totalTagihan: 50000,
+        jumlahBayar: 20000,
+        sisaTunggakan: 30000,
+        statusPembayaran: 'CICILAN',
+        keterangan: 'Dibatalkan',
+        metode: 'Tunai',
+        kasir: 'Petugas',
+        isCancelled: true
+      }
+    ];
+
+    const report = reconstructReportForMonthKey('2026-12', settings, customers, meterRecords, transactions, true);
+    const meterAni = report.meterRecords.find(m => m.id === 'A001');
+    const custAni = report.customers.find(c => c.id === 'A001');
+
+    expect(report.source).toBe('reconstructed');
+    expect(report.periode).toBe('Desember 2026');
+    expect(meterAni?.terbayar).toBe(100000);
+    expect(meterAni?.sisaTagihan).toBe(50000);
+    expect(meterAni?.status).toBe('BELUM LUNAS');
+    expect(custAni?.tunggakan).toBe(50000);
+  });
+});
+
+describe('URL & Drive photo validation', () => {
+  it('isValidGasWebAppUrl allows only HTTPS GAS /exec URLs', () => {
+    expect(isValidGasWebAppUrl('https://script.google.com/macros/s/AKfycb123456/exec')).toBe(true);
+    expect(isValidGasWebAppUrl('https://script.googleusercontent.com/macros/echo/exec')).toBe(true);
+    expect(isValidGasWebAppUrl('http://script.google.com/macros/s/AKfycb123456/exec')).toBe(false);
+    expect(isValidGasWebAppUrl('https://example.com/macros/s/AKfycb123456/exec')).toBe(false);
+    expect(isValidGasWebAppUrl('https://script.google.com/macros/s/AKfycb123456/dev')).toBe(false);
+  });
+
+  it('extractDriveFileId extracts IDs from Drive URLs and legacy drive: prefix', () => {
+    expect(extractDriveFileId('https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrSt/view')).toBe('1AbCdEfGhIjKlMnOpQrSt');
+    expect(extractDriveFileId('https://drive.google.com/open?id=1AbCdEfGhIjKlMnOpQrSt')).toBe('1AbCdEfGhIjKlMnOpQrSt');
+    expect(extractDriveFileId('drive:1AbCdEfGhIjKlMnOpQrSt')).toBe('1AbCdEfGhIjKlMnOpQrSt');
+    expect(extractDriveFileId('https://evil.example.com/file/d/1AbCdEfGhIjKlMnOpQrSt/view')).toBeUndefined();
+  });
+
+  it('isSafeMeterPhotoRef allows safe photo references and blocks javascript:/SVG data URLs', () => {
+    expect(isSafeMeterPhotoRef('drive:1AbCdEfGhIjKlMnOpQrSt')).toBe('drive:1AbCdEfGhIjKlMnOpQrSt');
+    expect(isSafeMeterPhotoRef('data:image/jpeg;base64,/9j/4AAQSkZJRg==')).toBe('data:image/jpeg;base64,/9j/4AAQSkZJRg==');
+    expect(isSafeMeterPhotoRef('javascript:alert(1)')).toBeUndefined();
+    expect(isSafeMeterPhotoRef('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=')).toBeUndefined();
+  });
+});

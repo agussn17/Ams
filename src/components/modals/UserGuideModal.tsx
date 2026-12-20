@@ -6,14 +6,7 @@ import {
   CreditCard,
   History,
   CheckCircle2,
-  AlertTriangle,
-  RotateCcw,
-  ShieldCheck,
-  ChevronRight,
-  Printer,
-  Camera,
-  Edit3,
-  Ban
+  ShieldCheck
 } from 'lucide-react';
 
 interface UserGuideModalProps {

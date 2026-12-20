@@ -775,7 +775,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                   </div>
                 </div>
                 <p className="text-slate-400 leading-relaxed pl-7">
-                  Buat 4 file skrip bernama <code>Setup.gs</code>, <code>Code.gs</code>, <code>Api.gs</code>, dan <code>Migrasi.gs</code> di Apps Script, lalu tempel masing-masing kode di atas. Jalankan <code>setupSemuaSheet</code> untuk menyiapkan ke-9 sheet (termasuk <code>USERS</code> &amp; <code>AUDIT_LOG</code>).
+                  Buat 4 file skrip bernama <code>Setup.gs</code>, <code>Code.gs</code>, <code>Api.gs</code>, dan <code>Migrasi.gs</code> di Apps Script, lalu tempel masing-masing kode di atas. Jalankan <code>setupSemuaSheet</code> untuk menyiapkan ke-10 sheet (termasuk <code>USERS</code>, <code>AUDIT_LOG</code>, &amp; <code>PENGAJUAN_REVISI</code>).
                 </p>
               </div>
 

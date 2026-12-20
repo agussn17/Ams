@@ -52,7 +52,7 @@ export const AppsScriptHubView: React.FC<AppsScriptHubViewProps> = ({
       fileName: 'Setup.gs',
       desc: 'Skrip setup dinamis berisi data pelanggan, tarif, periode, dan transaksi terbaru dari aplikasi web.',
       code: dynamicSetupCode,
-      tag: '9 SHEET & DATA TERBARU'
+      tag: '10 SHEET & DATA TERBARU'
     },
     {
       id: 'code' as const,
@@ -106,7 +106,7 @@ export const AppsScriptHubView: React.FC<AppsScriptHubViewProps> = ({
             <span>Google Apps Script &amp; Spreadsheet Center</span>
           </div>
           <h2 className="text-2xl font-extrabold text-white tracking-tight">
-            Kode Google Apps Script Resmi (9 Sheet &amp; Sistem Login)
+            Kode Google Apps Script Resmi (10 Sheet &amp; Sistem Login)
           </h2>
           <p className="text-xs text-slate-300 leading-relaxed">
             Seluruh skrip di bawah ini sudah mencakup sistem Login &amp; Hak Akses (<code>USERS</code>), token sesi, hashing password, normalisasi tanggal, rumus kas Dashboard yang mengecualikan transaksi batal/revisi, serta fitur revisi dan pembatalan kas untuk <strong>{customers.length} pelanggan</strong> (Kas {displayPeriode}: {formatRupiah(totalKasTerkini)}).
@@ -188,7 +188,7 @@ export const AppsScriptHubView: React.FC<AppsScriptHubViewProps> = ({
             </span>
             <p className="font-bold text-white text-sm">Jalankan Setup &amp; Deploy</p>
             <p className="text-slate-400 text-[11px] leading-relaxed">
-              Jalankan fungsi <code>setupSemuaSheet</code> untuk membuat ke-9 sheet (termasuk <code>USERS</code> &amp; <code>AUDIT_LOG</code>) &amp; {customers.length} data pelanggan, lalu deploy <code>Api.gs</code> sebagai Web App!
+              Jalankan fungsi <code>setupSemuaSheet</code> untuk membuat ke-10 sheet (termasuk <code>USERS</code>, <code>AUDIT_LOG</code>, &amp; <code>PENGAJUAN_REVISI</code>) &amp; {customers.length} data pelanggan, lalu deploy <code>Api.gs</code> sebagai Web App!
             </p>
           </div>
         </div>

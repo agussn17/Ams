@@ -5,7 +5,7 @@ import {
   CheckCircle2,
   AlertTriangle
 } from 'lucide-react';
-import { PaymentTransaction, Customer, SystemSettings } from '../../types';
+import { PaymentTransaction, SystemSettings } from '../../types';
 import { formatPeriode, formatRupiah } from '../../utils/formatters';
 import { filterTransactionsByPeriod } from '../../utils/periodReports';
 
@@ -22,7 +22,6 @@ interface CashReconciliationModalProps {
   isOpen: boolean;
   onClose: () => void;
   transactions: PaymentTransaction[];
-  customers?: Customer[];
   settings?: SystemSettings;
   onReconcileCash: (targetAmount: number, kategori: string, alasan: string) => void;
 }

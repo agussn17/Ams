@@ -31,12 +31,16 @@ export async function hashPasswordSha256(plainText: string): Promise<string> {
 }
 
 export async function verifyLocalUserPassword(plainText: string, user: AppUser): Promise<boolean> {
-  if (!user.passwordHash) return false;
-  const computed = await hashPasswordSha256(plainText);
-  if (user.passwordHash.startsWith('sha256:')) {
-    return computed === user.passwordHash;
+  const stored = typeof user.passwordHash === 'string' ? user.passwordHash.trim() : '';
+  if (!stored || !plainText) return false;
+  const computed = (await hashPasswordSha256(plainText)).toLowerCase();
+  if (stored.toLowerCase().startsWith('sha256:')) {
+    return computed === stored.toLowerCase();
   }
-  return plainText === user.passwordHash;
+  if (/^[0-9a-f]{64}$/i.test(stored)) {
+    return computed === `sha256:${stored.toLowerCase()}`;
+  }
+  return plainText === stored;
 }
 
 export function normalizeUserRole(role: unknown): UserRole {

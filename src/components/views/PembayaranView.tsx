@@ -160,6 +160,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
       keterangan: `${keterangan || `Pembayaran ${statusPembayaran}`}${catatanKembalian}`,
       metode: metode,
       kasir: kasir || 'Admin Air',
+      isOfflineCreated: typeof navigator !== 'undefined' && !navigator.onLine,
       ...(numBayar > diterapkan ? { uangDiterima: numBayar } : {})
     } as PaymentTransaction;
 
@@ -464,6 +465,11 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                 id="preview-receipt"
                 className="bg-slate-950 p-4 rounded-xl border border-slate-800 font-mono text-xs text-slate-200 space-y-2"
               >
+                {lastTransaction.isOfflineCreated && typeof navigator !== 'undefined' && !navigator.onLine && (
+                  <div className="text-[10px] font-bold text-amber-300 bg-amber-500/15 border border-amber-500/40 px-2 py-1 rounded text-center">
+                    STRUK SEMENTARA (OFFLINE — MENUNGGU SINKRONISASI)
+                  </div>
+                )}
                 <div className="flex flex-wrap justify-between gap-2 pb-2 border-b border-dashed border-slate-800">
                   <div>
                     <p className="font-bold text-sm text-cyan-400">{settings.namaUsaha}</p>

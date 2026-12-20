@@ -6,7 +6,7 @@
  * Menghubungkan Google Spreadsheet secara langsung dengan Aplikasi Web
  * dan HP Android secara aman melalui permintaan HTTP GET & POST,
  * dilengkapi autentikasi Username/Password (Sheet USERS), Token Sesi,
- * dan Hak Akses (Role: admin vs petugas).
+ * dan Hak Akses (Role: admin, petugas, pencatat).
  *
  * Cara Deploy sebagai Web App:
  * 1. Di editor Apps Script, klik tombol biru 'Terapkan' (Deploy) > 'Penerapan baru'.
@@ -513,6 +513,7 @@ function bekukanTarifBarisTercatat_(ss, fallbackTarif) {
   }
   if (frozenCount > 0) {
     fRange.setValues(nextCells);
+    fRange.setNumberFormat("Rp #,##0");
     SpreadsheetApp.flush();
   }
   return frozenCount;
@@ -661,11 +662,13 @@ function touchUserActivity(username, forceWrite) {
     } catch (eCacheGet) {}
   }
   var sheetUsers = ensureUsersSheet(SpreadsheetApp.getActiveSpreadsheet());
-  var rows = sheetUsers.getDataRange().getValues();
+  var lastRow = sheetUsers.getLastRow();
+  if (lastRow < 2) return "";
+  var rows = sheetUsers.getRange(2, 1, lastRow - 1, 6).getValues();
   var lastActive = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM-dd'T'HH:mm:ss'+07:00'");
-  for (var i = 1; i < rows.length; i++) {
+  for (var i = 0; i < rows.length; i++) {
     if (String(rows[i][1] || "").trim().toLowerCase() === cleanUsername) {
-      sheetUsers.getRange(i + 1, 6).setNumberFormat("@").setValue(lastActive);
+      sheetUsers.getRange(i + 2, 6).setNumberFormat("@").setValue(lastActive);
       try {
         CacheService.getScriptCache().put(cacheKey, lastActive, USER_ACTIVITY_CACHE_TTL_SECONDS);
       } catch (eCachePut) {}
@@ -889,9 +892,10 @@ function loginUserApi(usernameInput, passwordInput) {
 
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sheetUsers = ensureUsersSheet(ss);
-  var rows = sheetUsers.getDataRange().getValues();
+  var lastRow = sheetUsers.getLastRow();
+  var rows = lastRow >= 2 ? sheetUsers.getRange(2, 1, lastRow - 1, 6).getValues() : [];
 
-  for (var i = 1; i < rows.length; i++) {
+  for (var i = 0; i < rows.length; i++) {
     var rowUser = String(rows[i][1] || "").trim();
     if (rowUser && rowUser.toLowerCase() === username.toLowerCase()) {
       var storedPass = rows[i][2];
@@ -906,12 +910,12 @@ function loginUserApi(usernameInput, passwordInput) {
       // Otomatis tingkatkan password lama (plaintext / sha256:) ke format pbkdf2_sha256$ saat login berhasil
       var storedStr = String(storedPass || "").trim();
       if (storedStr && storedStr.indexOf(PASSWORD_HASH_PREFIX) !== 0) {
-        sheetUsers.getRange(i + 1, 3).setNumberFormat("@").setValue(hashPasswordGas(password));
+        sheetUsers.getRange(i + 2, 3).setNumberFormat("@").setValue(hashPasswordGas(password));
       }
 
       var role = normalizeRoleGas_(rows[i][3]);
       var userObj = {
-        id: String(rows[i][0] || ("U" + ("00" + i).slice(-3))),
+        id: String(rows[i][0] || ("U" + ("00" + (i + 1)).slice(-3))),
         username: rowUser,
         role: role,
         namaLengkap: String(rows[i][4] || rowUser)
@@ -2489,13 +2493,7 @@ function bersihkanBackupDriveLama_(maxKeepRecent, dailyRetentionDays) {
 function getApiDefaultPeriode_() {
   if (typeof getDefaultPeriodeJakarta_ === "function") return getDefaultPeriodeJakarta_();
   if (typeof getPeriodeSaatIniJakarta_ === "function") return getPeriodeSaatIniJakarta_();
-  var bulanId = [
-    "Januari", "Februari", "Maret", "April", "Mei", "Juni",
-    "Juli", "Agustus", "September", "Oktober", "November", "Desember"
-  ];
-  var ym = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM").split("-");
-  var idx = parseInt(ym[1], 10) - 1;
-  return (bulanId[idx] || ym[1]) + " " + ym[0];
+  return Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM");
 }
 
 function formatPeriodeSheet(val) {

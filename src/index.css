@@ -149,6 +149,14 @@
   [data-theme="light"] .bg-gradient-to-b.to-slate-900 {
     --tw-gradient-to: var(--color-white);
   }
+
+  [data-theme="light"] .bg-cyan-600,
+  [data-theme="light"] .bg-emerald-600,
+  [data-theme="light"] .bg-rose-600,
+  [data-theme="light"] .bg-amber-600,
+  [data-theme="light"] .bg-purple-600 {
+    color: #ffffff;
+  }
 }
 
 @media print {

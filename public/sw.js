@@ -13,12 +13,16 @@ const PRECACHE_ASSETS = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches
-      .open(ASSET_CACHE)
-      .then((cache) =>
-        Promise.allSettled(PRECACHE_ASSETS.map((asset) => cache.add(asset)))
-      )
-      .then(() => self.skipWaiting())
+    Promise.all([
+      caches
+        .open(ASSET_CACHE)
+        .then((cache) =>
+          Promise.allSettled(PRECACHE_ASSETS.map((asset) => cache.add(asset)))
+        ),
+      caches
+        .open(PAGE_CACHE)
+        .then((cache) => cache.add('/').catch(() => {}))
+    ]).then(() => self.skipWaiting())
   );
 });
 

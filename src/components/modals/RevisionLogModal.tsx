@@ -5,12 +5,7 @@ import {
   Gauge,
   CreditCard,
   Search,
-  Filter,
-  CheckCircle2,
-  AlertCircle,
-  Clock,
-  User,
-  Calendar
+  Clock
 } from 'lucide-react';
 import { MeterRecord, PaymentTransaction } from '../../types';
 import { formatRupiah, formatNumber, formatTanggal } from '../../utils/formatters';

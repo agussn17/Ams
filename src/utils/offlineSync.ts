@@ -45,6 +45,13 @@ export interface OfflineRejection {
   payload: Record<string, any>;
 }
 
+export interface OfflineStorageFullDetail {
+  queueLength: number;
+  message: string;
+  droppedPhotoCustomerId?: string;
+  action?: string;
+}
+
 /** Dipanggil App: akun & periode aktif, dipakai untuk menandai setiap aksi yang dikirim/diantrekan. */
 export function setOfflineContext(next: {
   username?: string;
@@ -64,10 +71,14 @@ export function loadOfflineQueue(): OfflineActionItem[] {
   }
 }
 
-function dispatchStorageFull(queueLength: number, message: string): void {
+function dispatchStorageFull(
+  queueLength: number,
+  message: string,
+  extra?: { droppedPhotoCustomerId?: string; action?: string }
+): void {
   if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('offline-storage-full', {
-      detail: { queueLength, message }
+    window.dispatchEvent(new CustomEvent<OfflineStorageFullDetail>('offline-storage-full', {
+      detail: { queueLength, message, ...extra }
     }));
   }
 }
@@ -168,9 +179,18 @@ export async function sendOrQueueAction(
       delete payloadWithoutPhoto.fotoMeter;
       current[current.length - 1] = { ...item, payload: payloadWithoutPhoto };
       if (saveOfflineQueue(current, true)) {
+        const actionName = String(stamped.action || '');
+        const droppedPhotoCustomerId =
+          actionName === 'saveMeter' || actionName === 'reviseMeter'
+            ? String(stamped.id || '').trim()
+            : '';
         dispatchStorageFull(
           current.length,
-          'Penyimpanan browser penuh. Data tetap disimpan ke antrean offline tanpa foto meter; segera hubungkan internet untuk sinkronisasi.'
+          'Penyimpanan browser penuh. Data tetap disimpan ke antrean offline tanpa foto meter; segera hubungkan internet untuk sinkronisasi.',
+          {
+            action: actionName,
+            ...(droppedPhotoCustomerId ? { droppedPhotoCustomerId } : {})
+          }
         );
       }
     }

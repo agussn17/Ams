@@ -2,16 +2,17 @@
 
 Aplikasi web (PWA) manajemen pencatatan meteran air, penagihan bulanan, kasir pembayaran, laporan keuangan multi-bulan (PDF & Excel), dan kwitansi digital yang terintegrasi dengan **Google Sheets, Google Drive, & Google Apps Script**.
 
-Dirancang responsif untuk **Desktop & Perangkat Mobile (HP Android/iOS)** dengan dukungan **Mode Offline (antrean otomatis)**, **Autentikasi Pengguna (Username & Password SHA-256)**, serta pembagian hak akses berbasis peran (**Admin** dan **Petugas**).
+Dirancang responsif untuk **Desktop & Perangkat Mobile (HP Android/iOS)** dengan dukungan **Mode Offline (antrean otomatis)**, **Autentikasi Pengguna (PBKDF2-HMAC-SHA256 di backend GAS & cache lokal SHA-256)**, serta pembagian hak akses berbasis peran (**Admin**, **Petugas**, dan **Pencatat**).
 
 ---
 
 ## Fitur Utama
 
-1. **Autentikasi, Keamanan & Hak Akses Berbasis Peran (`Admin` vs `Petugas`)**
-   - **Admin**: Akses penuh ke seluruh fitur, termasuk Dashboard keuangan lengkap, Data Pelanggan, Input & Revisi Meter, Pembayaran, Riwayat Transaksi (termasuk void/revisi kas & rekonsiliasi kas), Laporan & Arsip Periode, Pengaturan Sistem, Manajemen Pengguna (`USERS`), Reset Data Operasional, serta Kode Google Apps Script.
-   - **Petugas**: Fokus pada operasional lapangan (Dashboard tugas ringkas tanpa metrik kas keseluruhan, Data Pelanggan, Input Meter Cepat, Catat Pembayaran & Kwitansi per pelanggan, serta Laporan Pemakaian).
-   - Dilengkapi proteksi *rate-limiting* login bertingkat, token sesi otomatis, dan pencatatan jejak audit (`AUDIT_LOG`).
+1. **Autentikasi, Keamanan & Hak Akses Berbasis Peran (`Admin`, `Petugas`, `Pencatat`)**
+   - **Admin**: Akses penuh ke seluruh fitur, termasuk Dashboard keuangan lengkap, Data Pelanggan, Input & Revisi Meter, Pembayaran, Riwayat Transaksi (termasuk void/revisi kas & rekonsiliasi kas), persetujuan pengajuan revisi, Laporan & Arsip Periode, Pengaturan Sistem, Manajemen Pengguna (`USERS`), Reset Data Operasional, serta Kode Google Apps Script.
+   - **Petugas**: Fokus pada operasional lapangan (catat meter, pembayaran & kwitansi per pelanggan, ajukan revisi meter/pembayaran, serta melihat Laporan Pemakaian tanpa metrik kas keseluruhan).
+   - **Pencatat**: Khusus pencatatan meter lapangan dan pengajuan revisi meter, tanpa akses ke menu kas/pembayaran.
+   - Password di-hash menggunakan **PBKDF2-HMAC-SHA256 (`pbkdf2_sha256$`, 1.000 iterasi)** pada backend GAS dan **SHA-256** untuk cache lokal, dilengkapi proteksi *rate-limiting* login bertingkat, token sesi otomatis, serta pencatatan jejak audit (`AUDIT_LOG`).
 
 2. **Pencatatan Meteran, Foto Bukti & Deteksi Anomali**
    - Input angka meter bulanan dengan kalkulasi otomatis pemakaian ($m^3$), biaya air, akumulasi tunggakan sebelumnya, dan total tagihan.
@@ -36,7 +37,7 @@ Dirancang responsif untuk **Desktop & Perangkat Mobile (HP Android/iOS)** dengan
 
 ---
 
-## Struktur Google Sheets (9 Sheet Terintegrasi)
+## Struktur Google Sheets (10 Sheet Terintegrasi)
 
 1. **`DASHBOARD`** — Ringkasan KPI tarif, periode aktif, total pelanggan, pemakaian air, tagihan berjalan, kas masuk (formula tunggal yang mengecualikan transaksi batal/revisi), dan sisa tunggakan.
 2. **`DATA PELANGGAN`** — Master data pelanggan (`ID`, `Nama Pelanggan`, `Meter Awal`, `Tunggakan`, `Status`).
@@ -47,6 +48,7 @@ Dirancang responsif untuk **Desktop & Perangkat Mobile (HP Android/iOS)** dengan
 7. **`SETTING`** — Konfigurasi sistem (`Tarif Default`, `Nama Usaha`, `Periode Aktif`, `Alamat Usaha`, `Kontak / No WA`, `Catatan Struk`, `Rekening Kasir`, `Batas Lonjakan Pemakaian (m³)`, `Batas Selisih Rekonsiliasi`).
 8. **`USERS`** — Daftar akun login, hak akses, dan aktivitas terakhir (`ID`, `Username`, `Password`, `Role`, `Nama Lengkap`, `LAST_ACTIVE`); template unduhan hanya mengekspor header tanpa password.
 9. **`AUDIT_LOG`** — Log audit terstruktur (`Timestamp`, `RequestId`, `Username`, `Role`, `Aksi`, `EntityType`, `EntityId`, `Sebelum`, `Sesudah`, `Alasan`, `Meta`) untuk melacak setiap perubahan penting.
+10. **`PENGAJUAN_REVISI`** — Antrean dan riwayat pengajuan revisi meter/pembayaran (`A:P`) untuk alur persetujuan *maker-checker* oleh Admin (`ID_AJUAN`, `TIMESTAMP`, `TIPE`, `TARGET_ID`, `NAMA_PELANGGAN`, `PERIODE`, `DATA_LAMA_JSON`, `DATA_BARU_JSON`, `ALASAN`, `PEMOHON_USERNAME`, `PEMOHON_NAMA`, `PEMOHON_ROLE`, `STATUS`, `ADMIN_NAMA`, `ADMIN_TIMESTAMP`, `CATATAN_ADMIN`).
 
 ---
 
@@ -114,9 +116,9 @@ Untuk menghubungkan aplikasi dengan Google Spreadsheet Anda secara online:
 1. Buat Google Spreadsheet baru (buka `sheets.new` di browser).
 2. Klik menu **Ekstensi** > **Apps Script**.
 3. Buat 4 file skrip di editor Apps Script sesuai file di root project (`Setup.gs`, `Code.gs`, `Api.gs`, `Migrasi.gs`), atau salin langsung dari menu **Setting > Pengaturan Google Apps Script URL > Alat Setup & Developer > Lihat Kode Apps Script** di dalam aplikasi:
-   - **`Setup.gs`** — Inisialisasi otomatis ke-9 sheet (termasuk `USERS` dan `AUDIT_LOG`) tanpa menghapus data yang sudah ada.
+   - **`Setup.gs`** — Inisialisasi otomatis ke-10 sheet (termasuk `USERS`, `AUDIT_LOG`, dan `PENGAJUAN_REVISI`) tanpa menghapus data yang sudah ada.
    - **`Code.gs`** — Menu kustom `💧 AIR System` dan seluruh logika operasional Google Sheets.
-   - **`Api.gs`** — Endpoint `doGet` & `doPost` Web App dengan autentikasi login, token sesi, hashing password, dan sinkronisasi data.
+   - **`Api.gs`** — Endpoint `doGet` & `doPost` Web App dengan autentikasi login, token sesi, hashing password (`PBKDF2-HMAC-SHA256`), dan sinkronisasi data.
    - **`Migrasi.gs`** — Skrip migrasi skema V2 (`migrasiV2DryRun` & `migrasiV2`) untuk memperbarui spreadsheet versi lama secara aman.
 4. Di editor Apps Script, pilih file `Setup.gs`, pilih fungsi **`setupSemuaSheet`** pada dropdown fungsi di bagian atas, lalu klik **Jalankan** (*Run*) dan berikan izin akses Spreadsheet & Drive.
 5. Klik tombol **Terapkan** (*Deploy*) > **Penerapan baru** (*New deployment*):
@@ -129,6 +131,6 @@ Untuk menghubungkan aplikasi dengan Google Spreadsheet Anda secara online:
 
 ## Kredensial Login Awal & Keamanan
 
-Tidak ada kredensial bawaan yang disimpan di dalam kode. Saat pertama kali dibuka tanpa URL Web App dan belum ada akun lokal, halaman login akan menyediakan formulir untuk membuat akun **Admin** pertama (password langsung di-hash dengan `SHA-256`) atau memasukkan URL Web App yang sudah aktif.
+Tidak ada kredensial bawaan yang disimpan di dalam kode. Saat pertama kali dibuka tanpa URL Web App dan belum ada akun lokal, halaman login akan menyediakan formulir untuk membuat akun **Admin** pertama (password di-hash dengan **SHA-256** untuk cache lokal; pada backend GAS password disimpan menggunakan **PBKDF2-HMAC-SHA256 (`pbkdf2_sha256$`, 1.000 iterasi)**) atau memasukkan URL Web App yang sudah aktif.
 
-> **Penting:** Tambahkan akun Admin dan Petugas tambahan melalui menu **Setting > Manajemen Pengguna** atau langsung pada sheet `USERS` di Google Sheets. Gunakan password unik minimal 8 karakter untuk setiap akun.
+> **Penting:** Tambahkan akun **Admin**, **Petugas**, dan **Pencatat** tambahan melalui menu **Setting > Manajemen Pengguna** atau langsung pada sheet `USERS` di Google Sheets. Gunakan password unik minimal 8 karakter untuk setiap akun.

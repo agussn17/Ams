@@ -79,7 +79,7 @@ function doPost(e) {
   }
 
   var action = data.action;
-  var token = data.token || data.sessionToken || (e && e.parameter && e.parameter.token) || "";
+  var token = data.token || data.sessionToken || "";
 
   // H7 (Tanpa kunci login 15 menit): tolak request tanpa sesi valid SEBELUM antre LockService
   if (action !== "login" && action !== "logout" && !getSessionByToken(token)) {
@@ -565,6 +565,10 @@ function ambilFotoMeterApi_(fileIdOrRef) {
       }
     }
 
+    if (!isAuthorizedFile) {
+      return { success: false, status: "error", message: "Akses foto ditolak." };
+    }
+
     var file;
     try {
       file = DriveApp.getFileById(fileId);
@@ -573,34 +577,6 @@ function ambilFotoMeterApi_(fileIdOrRef) {
     }
     if (!file || file.isTrashed()) {
       return { success: false, status: "error", message: "Foto meter tidak ditemukan." };
-    }
-
-    if (!isAuthorizedFile) {
-      var rootName = typeof FOTO_ROOT_FOLDER_NAME === "string" ? FOTO_ROOT_FOLDER_NAME : "FOTO METER AIR";
-      var rootIds = {};
-      var roots = DriveApp.getFoldersByName(rootName);
-      while (roots.hasNext()) {
-        rootIds[roots.next().getId()] = true;
-      }
-      var parents = file.getParents();
-      while (parents.hasNext() && !isAuthorizedFile) {
-        var parentFolder = parents.next();
-        if (rootIds[parentFolder.getId()]) {
-          isAuthorizedFile = true;
-          break;
-        }
-        var grandParents = parentFolder.getParents();
-        while (grandParents.hasNext()) {
-          if (rootIds[grandParents.next().getId()]) {
-            isAuthorizedFile = true;
-            break;
-          }
-        }
-      }
-    }
-
-    if (!isAuthorizedFile) {
-      return { success: false, status: "error", message: "Akses foto ditolak." };
     }
 
     var blob = file.getBlob();
@@ -663,7 +639,7 @@ function ensureUsersSheet(ss) {
 }
 
 function cacheKeyHash_(value) {
-  return hashPasswordGas(String(value || "").trim().toLowerCase()).slice(7, 39);
+  return sha256PrefixedGas_(String(value || "").trim().toLowerCase()).slice(7, 39);
 }
 
 function clearUserActivityCache_(username) {
@@ -699,17 +675,60 @@ function touchUserActivity(username, forceWrite) {
   return "";
 }
 
-function hashPasswordGas(rawPassword) {
+var PASSWORD_HASH_PREFIX = "pbkdf2_sha256$";
+var PASSWORD_HASH_ITERATIONS = 1000;
+var SESSION_KEY_PREFIX = "AIR_SES_";
+
+function bytesToHexLower_(bytes) {
+  var hex = "";
+  for (var i = 0; i < bytes.length; i++) {
+    var v = (bytes[i] < 0 ? bytes[i] + 256 : bytes[i]).toString(16);
+    hex += v.length === 1 ? "0" + v : v;
+  }
+  return hex;
+}
+
+function sha256PrefixedGas_(rawValue) {
   var digest = Utilities.computeDigest(
     Utilities.DigestAlgorithm.SHA_256,
-    String(rawPassword || ""),
+    String(rawValue || ""),
     Utilities.Charset.UTF_8
   );
-  var hex = digest.map(function(b) {
-    var v = (b < 0 ? b + 256 : b).toString(16);
-    return v.length === 1 ? "0" + v : v;
-  }).join("");
-  return "sha256:" + hex;
+  return "sha256:" + bytesToHexLower_(digest);
+}
+
+function generateSaltHex_(byteLen) {
+  var targetBytes = Number(byteLen) > 0 ? Math.floor(Number(byteLen)) : 16;
+  var seed = Utilities.getUuid() + ":" + Utilities.getUuid() + ":" + Date.now() + ":" + Math.random();
+  var hex = bytesToHexLower_(Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    seed,
+    Utilities.Charset.UTF_8
+  ));
+  while (hex.length < targetBytes * 2) {
+    hex += bytesToHexLower_(Utilities.computeDigest(
+      Utilities.DigestAlgorithm.SHA_256,
+      hex + ":" + Utilities.getUuid(),
+      Utilities.Charset.UTF_8
+    ));
+  }
+  return hex.slice(0, targetBytes * 2);
+}
+
+function hashPasswordSaltedGas_(rawPassword, saltHex, iterations) {
+  var passwordStr = String(rawPassword || "");
+  var cleanSalt = String(saltHex || "").trim().toLowerCase() || generateSaltHex_(16);
+  var iter = Number(iterations) > 0 ? Math.floor(Number(iterations)) : PASSWORD_HASH_ITERATIONS;
+  var state = cleanSalt;
+  for (var i = 0; i < iter; i++) {
+    var mac = Utilities.computeHmacSha256Signature(state, passwordStr);
+    state = bytesToHexLower_(mac);
+  }
+  return PASSWORD_HASH_PREFIX + cleanSalt + "$" + state;
+}
+
+function hashPasswordGas(rawPassword) {
+  return hashPasswordSaltedGas_(rawPassword, generateSaltHex_(16), PASSWORD_HASH_ITERATIONS);
 }
 
 function constantTimeEquals_(a, b) {
@@ -727,36 +746,21 @@ function verifyPasswordGas(inputPassword, storedCellValue) {
   var stored = String(storedCellValue || "").trim();
   var candidate = String(inputPassword || "");
   if (!stored || !candidate) return false;
+  if (stored.indexOf(PASSWORD_HASH_PREFIX) === 0) {
+    var parts = stored.split("$");
+    if (parts.length !== 3) return false;
+    var saltHex = parts[1];
+    var expectedHex = parts[2];
+    if (!/^[0-9a-f]{16,}$/i.test(saltHex) || !/^[0-9a-f]{64}$/i.test(expectedHex)) {
+      return false;
+    }
+    var derived = hashPasswordSaltedGas_(candidate, saltHex, PASSWORD_HASH_ITERATIONS);
+    return constantTimeEquals_(derived, stored.toLowerCase());
+  }
   if (stored.indexOf("sha256:") === 0) {
-    return constantTimeEquals_(hashPasswordGas(candidate), stored);
+    return constantTimeEquals_(sha256PrefixedGas_(candidate), stored.toLowerCase());
   }
   return constantTimeEquals_(candidate, stored);
-}
-
-function normalizeSha256Hash_(rawHash) {
-  var s = String(rawHash || "").trim().toLowerCase();
-  if (!s) return "";
-  if (s.indexOf("sha256:") === 0) {
-    var hexPrefixed = s.slice(7);
-    return /^[0-9a-f]{64}$/.test(hexPrefixed) ? "sha256:" + hexPrefixed : "";
-  }
-  return /^[0-9a-f]{64}$/.test(s) ? "sha256:" + s : "";
-}
-
-function verifyPasswordHashGas_(inputHash, storedCellValue) {
-  var normalizedInput = normalizeSha256Hash_(inputHash);
-  var stored = String(storedCellValue || "").trim();
-  if (!normalizedInput || !stored) return false;
-  var storedHash = "";
-  if (stored.indexOf("sha256:") === 0) {
-    storedHash = normalizeSha256Hash_(stored);
-  } else if (/^[0-9a-f]{64}$/i.test(stored)) {
-    storedHash = "sha256:" + stored.toLowerCase();
-  } else {
-    storedHash = hashPasswordGas(stored);
-  }
-  if (!storedHash) return false;
-  return constantTimeEquals_(normalizedInput, storedHash);
 }
 
 function validasiPasswordBaru_(password, username) {
@@ -899,9 +903,9 @@ function loginUserApi(usernameInput, passwordInput) {
         cache.remove(failKey);
       } catch (eClearFail) {}
 
-      // Otomatis tingkatkan password plaintext lama ke format sha256: saat login berhasil
+      // Otomatis tingkatkan password lama (plaintext / sha256:) ke format pbkdf2_sha256$ saat login berhasil
       var storedStr = String(storedPass || "").trim();
-      if (storedStr && storedStr.indexOf("sha256:") !== 0) {
+      if (storedStr && storedStr.indexOf(PASSWORD_HASH_PREFIX) !== 0) {
         sheetUsers.getRange(i + 1, 3).setNumberFormat("@").setValue(hashPasswordGas(password));
       }
 
@@ -915,6 +919,7 @@ function loginUserApi(usernameInput, passwordInput) {
       userObj.lastActive = touchUserActivity(rowUser, true);
       SpreadsheetApp.flush();
 
+      cleanupExpiredSessions_();
       var token = createSessionToken(userObj);
       return {
         success: true,
@@ -926,48 +931,114 @@ function loginUserApi(usernameInput, passwordInput) {
   }
 
   // Samakan beban komputasi saat username tidak ditemukan agar tidak membocorkan keberadaan akun
-  constantTimeEquals_(hashPasswordGas(password), "sha256:0000000000000000000000000000000000000000000000000000000000000000");
+  constantTimeEquals_(
+    hashPasswordSaltedGas_(password, "00000000000000000000000000000000", PASSWORD_HASH_ITERATIONS),
+    PASSWORD_HASH_PREFIX + "00000000000000000000000000000000$0000000000000000000000000000000000000000000000000000000000000000"
+  );
   return buildLoginFailedResponse_(recordLoginFailure_(cache, failKey));
+}
+
+function cleanupExpiredSessions_() {
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var allProps = props.getProperties();
+    var keys = Object.keys(allProps);
+    var now = Date.now();
+    var cache = null;
+    try {
+      cache = CacheService.getScriptCache();
+    } catch (eCache) {}
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      if (k.indexOf(SESSION_KEY_PREFIX) !== 0) continue;
+      var shouldDelete = false;
+      try {
+        var ses = allProps[k] ? JSON.parse(allProps[k]) : null;
+        if (!ses || !ses.expiresAt || ses.expiresAt <= now) {
+          shouldDelete = true;
+        }
+      } catch (eParse) {
+        shouldDelete = true;
+      }
+      if (shouldDelete) {
+        props.deleteProperty(k);
+        if (cache) {
+          try {
+            cache.remove(k);
+          } catch (eRm) {}
+        }
+      }
+    }
+  } catch (e) {}
 }
 
 function createSessionToken(userObj) {
   var token = Utilities.getUuid();
-  var expiresAt = Date.now() + SESSION_TTL_SECONDS * 1000;
+  var key = SESSION_KEY_PREFIX + token;
+  var now = Date.now();
+  var expiresAt = now + SESSION_TTL_SECONDS * 1000;
+  var targetUsername = String((userObj && userObj.username) || "").trim().toLowerCase();
   var sessionPayload = {
     id: userObj.id,
     username: userObj.username,
     role: userObj.role,
     namaLengkap: userObj.namaLengkap,
+    createdAt: now,
     expiresAt: expiresAt
   };
+  var serialized = JSON.stringify(sessionPayload);
 
+  var cache = null;
   try {
-    CacheService.getScriptCache().put("AIR_SES_" + token, JSON.stringify(sessionPayload), Math.min(21600, SESSION_TTL_SECONDS));
-  } catch (e) {}
+    cache = CacheService.getScriptCache();
+  } catch (eCache) {}
 
   try {
     var props = PropertiesService.getScriptProperties();
-    var rawMap = props.getProperty("AIR_SESSION_INDEX");
-    var map = rawMap ? JSON.parse(rawMap) : {};
-    var now = Date.now();
-    var keys = Object.keys(map);
+    var allProps = props.getProperties();
+    var keys = Object.keys(allProps);
+    var activeForUser = [];
     for (var i = 0; i < keys.length; i++) {
-      if (!map[keys[i]] || map[keys[i]].expiresAt <= now) {
-        delete map[keys[i]];
-      }
+      var k = keys[i];
+      if (k.indexOf(SESSION_KEY_PREFIX) !== 0) continue;
+      try {
+        var ses = allProps[k] ? JSON.parse(allProps[k]) : null;
+        if (
+          ses &&
+          ses.expiresAt &&
+          ses.expiresAt > now &&
+          String(ses.username || "").trim().toLowerCase() === targetUsername
+        ) {
+          activeForUser.push({ key: k, createdAt: Number(ses.createdAt) || 0 });
+        }
+      } catch (eParse) {}
     }
-    var remaining = Object.keys(map);
-    if (remaining.length >= 45) {
-      remaining.sort(function(a, b) {
-        return (Number(map[a] && map[a].expiresAt) || 0) - (Number(map[b] && map[b].expiresAt) || 0);
+    if (activeForUser.length >= 5) {
+      activeForUser.sort(function(a, b) {
+        return a.createdAt - b.createdAt;
       });
-      while (remaining.length >= 45) {
-        var oldestKey = remaining.shift();
-        delete map[oldestKey];
+      while (activeForUser.length >= 5) {
+        var oldest = activeForUser.shift();
+        try {
+          props.deleteProperty(oldest.key);
+        } catch (eDelProp) {}
+        if (cache) {
+          try {
+            cache.remove(oldest.key);
+          } catch (eDelCache) {}
+        }
       }
     }
-    map[token] = sessionPayload;
-    props.setProperty("AIR_SESSION_INDEX", JSON.stringify(map));
+  } catch (eCap) {}
+
+  if (cache) {
+    try {
+      cache.put(key, serialized, Math.min(21600, SESSION_TTL_SECONDS));
+    } catch (e) {}
+  }
+
+  try {
+    PropertiesService.getScriptProperties().setProperty(key, serialized);
   } catch (e) {}
 
   return token;
@@ -976,9 +1047,10 @@ function createSessionToken(userObj) {
 function getSessionByToken(token) {
   var cleanToken = String(token || "").trim();
   if (!cleanToken) return null;
+  var key = SESSION_KEY_PREFIX + cleanToken;
 
   try {
-    var cached = CacheService.getScriptCache().get("AIR_SES_" + cleanToken);
+    var cached = CacheService.getScriptCache().get(key);
     if (cached) {
       var parsedCache = JSON.parse(cached);
       if (parsedCache && parsedCache.expiresAt > Date.now()) {
@@ -988,16 +1060,20 @@ function getSessionByToken(token) {
   } catch (e) {}
 
   try {
-    var rawMap = PropertiesService.getScriptProperties().getProperty("AIR_SESSION_INDEX");
-    if (rawMap) {
-      var map = JSON.parse(rawMap);
-      var ses = map[cleanToken];
+    var props = PropertiesService.getScriptProperties();
+    var rawSes = props.getProperty(key);
+    if (rawSes) {
+      var ses = JSON.parse(rawSes);
       if (ses && ses.expiresAt > Date.now()) {
         try {
-          CacheService.getScriptCache().put("AIR_SES_" + cleanToken, JSON.stringify(ses), Math.min(21600, SESSION_TTL_SECONDS));
+          CacheService.getScriptCache().put(key, rawSes, Math.min(21600, SESSION_TTL_SECONDS));
         } catch (errCache) {}
         return ses;
       }
+      props.deleteProperty(key);
+      try {
+        CacheService.getScriptCache().remove(key);
+      } catch (errRm) {}
     }
   } catch (e) {}
 
@@ -1007,19 +1083,12 @@ function getSessionByToken(token) {
 function revokeSessionToken(token) {
   var cleanToken = String(token || "").trim();
   if (!cleanToken) return;
+  var key = SESSION_KEY_PREFIX + cleanToken;
   try {
-    CacheService.getScriptCache().remove("AIR_SES_" + cleanToken);
+    CacheService.getScriptCache().remove(key);
   } catch (e) {}
   try {
-    var props = PropertiesService.getScriptProperties();
-    var rawMap = props.getProperty("AIR_SESSION_INDEX");
-    if (rawMap) {
-      var map = JSON.parse(rawMap);
-      if (map[cleanToken]) {
-        delete map[cleanToken];
-        props.setProperty("AIR_SESSION_INDEX", JSON.stringify(map));
-      }
-    }
+    PropertiesService.getScriptProperties().deleteProperty(key);
   } catch (e) {}
 }
 
@@ -1158,23 +1227,35 @@ function revokeSessionsForUsername(username) {
   if (!targetUsername) return;
   try {
     var props = PropertiesService.getScriptProperties();
-    var rawMap = props.getProperty("AIR_SESSION_INDEX");
-    if (!rawMap) return;
-    var map = JSON.parse(rawMap);
-    var keys = Object.keys(map);
-    var changed = false;
+    var allProps = props.getProperties();
+    var keys = Object.keys(allProps);
+    var now = Date.now();
+    var cache = null;
+    try {
+      cache = CacheService.getScriptCache();
+    } catch (eCache) {}
     for (var i = 0; i < keys.length; i++) {
-      var ses = map[keys[i]];
-      if (ses && String(ses.username || "").trim().toLowerCase() === targetUsername) {
-        try {
-          CacheService.getScriptCache().remove("AIR_SES_" + keys[i]);
-        } catch (errCache) {}
-        delete map[keys[i]];
-        changed = true;
+      var k = keys[i];
+      if (k.indexOf(SESSION_KEY_PREFIX) !== 0) continue;
+      var shouldDelete = false;
+      try {
+        var ses = allProps[k] ? JSON.parse(allProps[k]) : null;
+        if (!ses || !ses.expiresAt || ses.expiresAt <= now) {
+          shouldDelete = true;
+        } else if (String(ses.username || "").trim().toLowerCase() === targetUsername) {
+          shouldDelete = true;
+        }
+      } catch (eParse) {
+        shouldDelete = true;
       }
-    }
-    if (changed) {
-      props.setProperty("AIR_SESSION_INDEX", JSON.stringify(map));
+      if (shouldDelete) {
+        props.deleteProperty(k);
+        if (cache) {
+          try {
+            cache.remove(k);
+          } catch (errCache) {}
+        }
+      }
     }
   } catch (e) {}
 }
@@ -1483,8 +1564,8 @@ function resetAllDataApi_(data, session) {
 
   if (!verifiedRow) {
     constantTimeEquals_(
-      hashPasswordGas(adminPassword),
-      "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      hashPasswordSaltedGas_(adminPassword, "00000000000000000000000000000000", PASSWORD_HASH_ITERATIONS),
+      PASSWORD_HASH_PREFIX + "00000000000000000000000000000000$0000000000000000000000000000000000000000000000000000000000000000"
     );
     var failRes = recordLoginFailure_(cache, failKey);
     if (failRes.limited && failRes.waitSeconds > 0) {
@@ -1503,8 +1584,8 @@ function resetAllDataApi_(data, session) {
     cache.remove(failKey);
   } catch (eClearFail) {}
 
-  // Tingkatkan format password plaintext lama di sheet USERS setelah verifikasi berhasil
-  if (verifiedRow.storedRaw && verifiedRow.storedRaw.indexOf("sha256:") !== 0) {
+  // Tingkatkan format password lama (plaintext / sha256:) di sheet USERS setelah verifikasi berhasil
+  if (verifiedRow.storedRaw && verifiedRow.storedRaw.indexOf(PASSWORD_HASH_PREFIX) !== 0) {
     sheetUsers.getRange(verifiedRow.rowNumber, 3).setNumberFormat("@").setValue(hashPasswordGas(adminPassword));
   }
 
@@ -1549,6 +1630,21 @@ function changeOwnPasswordApi_(data, session, currentToken) {
       : (data && data.password !== undefined ? data.password : "")
   );
 
+  var cache = CacheService.getScriptCache();
+  var failKey = "AIR_CHGPW_FAIL_" + cacheKeyHash_(session.username);
+  var failState = getLoginFailState_(cache, failKey);
+  var nowMs = Date.now();
+  if (failState.lockedUntil > nowMs) {
+    var waitSec = Math.max(1, Math.ceil((failState.lockedUntil - nowMs) / 1000));
+    return {
+      success: false,
+      status: "error",
+      rateLimited: true,
+      retryAfterSeconds: waitSec,
+      message: "Terlalu banyak percobaan gagal mengganti password. Coba lagi dalam " + formatLockoutWait_(waitSec) + "."
+    };
+  }
+
   if (!currentPassword || !newPassword) {
     return {
       success: false,
@@ -1592,6 +1688,16 @@ function changeOwnPasswordApi_(data, session, currentToken) {
   var existingNama = String(rowData[4] || session.namaLengkap || existingUsername);
 
   if (!verifyPasswordGas(currentPassword, storedPass)) {
+    var failRes = recordLoginFailure_(cache, failKey);
+    if (failRes.limited && failRes.waitSeconds > 0) {
+      return {
+        success: false,
+        status: "error",
+        rateLimited: true,
+        retryAfterSeconds: failRes.waitSeconds,
+        message: "Terlalu banyak percobaan gagal mengganti password. Coba lagi dalam " + formatLockoutWait_(failRes.waitSeconds) + "."
+      };
+    }
     return {
       success: false,
       status: "error",
@@ -1620,7 +1726,8 @@ function changeOwnPasswordApi_(data, session, currentToken) {
   SpreadsheetApp.flush();
 
   try {
-    CacheService.getScriptCache().remove("AIR_LOGIN_FAIL_" + cacheKeyHash_(existingUsername));
+    cache.remove(failKey);
+    cache.remove("AIR_LOGIN_FAIL_" + cacheKeyHash_(existingUsername));
   } catch (eClearFail) {}
 
   // Putus seluruh sesi lama (termasuk perangkat lain) lalu terbitkan token sesi baru untuk perangkat ini
@@ -1801,8 +1908,36 @@ function deleteCustomerApi(data) {
     deleted = true;
   }
   if (meterRow !== -1) {
+    if (sheetInput.getMaxColumns() >= 11) {
+      var oldFotoRef = sheetInput.getRange(meterRow, 11).getValue();
+      if (oldFotoRef && typeof hapusFotoMeterDrive_ === "function") {
+        hapusFotoMeterDrive_(oldFotoRef);
+      }
+    }
     sheetInput.deleteRow(meterRow);
     deleted = true;
+  }
+  if (deleted) {
+    var sheetRev = ss.getSheetByName("PENGAJUAN_REVISI");
+    if (sheetRev && sheetRev.getLastRow() >= 2 && sheetRev.getMaxColumns() >= 16) {
+      var revLastRow = sheetRev.getLastRow();
+      var revRows = sheetRev.getRange(2, 1, revLastRow - 1, 16).getValues();
+      var rejectTs = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM-dd HH:mm:ss");
+      for (var rIdx = 0; rIdx < revRows.length; rIdx++) {
+        var rTarget = String(revRows[rIdx][3] || "").trim().toUpperCase();
+        var rStatus = String(revRows[rIdx][12] || "").trim().toUpperCase();
+        if (rTarget === targetId && rStatus === "PENDING") {
+          var sheetRowNum = rIdx + 2;
+          sheetRev.getRange(sheetRowNum, 13, 1, 4).setValues([[
+            "REJECTED",
+            "Sistem",
+            rejectTs,
+            "Ditolak otomatis karena data pelanggan telah dihapus"
+          ]]);
+          sheetRev.getRange(sheetRowNum, 15).setNumberFormat("@").setValue(rejectTs);
+        }
+      }
+    }
   }
   SpreadsheetApp.flush();
   return {
@@ -2291,19 +2426,41 @@ function sinkronkanSemuaDataDariApp(payload) {
 function bersihkanBackupDriveLama_(maxKeepRecent, dailyRetentionDays) {
   var keepRecent = Math.max(1, Number(maxKeepRecent) || MAX_DRIVE_BACKUPS);
   var keepDays = Math.max(1, Number(dailyRetentionDays) || MAX_DAILY_BACKUP_DAYS);
-  var filesIter = DriveApp.searchFiles("title contains 'BACKUP_AIR_' and trashed = false");
   var backups = [];
-  while (filesIter.hasNext()) {
-    var file = filesIter.next();
-    var match = String(file.getName() || "").match(/^BACKUP_AIR_(\d{8})-(\d{6})$/);
-    if (match) {
-      backups.push({
-        file: file,
-        createdMs: file.getDateCreated ? file.getDateCreated().getTime() : 0,
-        name: file.getName(),
-        dateKey: match[1]
-      });
+  var seenIds = {};
+  var collectFromIter = function(iter) {
+    while (iter.hasNext()) {
+      var file = iter.next();
+      var fid = file.getId ? file.getId() : "";
+      if (fid && seenIds[fid]) continue;
+      if (fid) seenIds[fid] = true;
+      var match = String(file.getName() || "").match(/^BACKUP_AIR_(\d{8})-(\d{6})$/);
+      if (match) {
+        backups.push({
+          file: file,
+          createdMs: file.getDateCreated ? file.getDateCreated().getTime() : 0,
+          name: file.getName(),
+          dateKey: match[1]
+        });
+      }
     }
+  };
+
+  var usedParentFolders = false;
+  try {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (ss && ss.getId) {
+      var parents = DriveApp.getFileById(ss.getId()).getParents();
+      while (parents.hasNext()) {
+        usedParentFolders = true;
+        var folder = parents.next();
+        collectFromIter(folder.searchFiles("title contains 'BACKUP_AIR_' and trashed = false"));
+      }
+    }
+  } catch (errParent) {}
+
+  if (!usedParentFolders) {
+    collectFromIter(DriveApp.searchFiles("title contains 'BACKUP_AIR_' and trashed = false"));
   }
   if (backups.length <= keepRecent) return;
   backups.sort(function(a, b) {
@@ -2738,10 +2895,7 @@ function scopeRevisionRequestsForSession_(list, session) {
   if (isNonAdminSession_(session)) {
     var sesUser = String(session.username || "").trim().toLowerCase();
     return arr.filter(function(item) {
-      return (
-        String(item.pemohonUsername || "").trim().toLowerCase() === sesUser ||
-        String(item.status || "").toUpperCase() === "PENDING"
-      );
+      return String(item.pemohonUsername || "").trim().toLowerCase() === sesUser;
     });
   }
   var pending = [];
@@ -2783,6 +2937,39 @@ function submitRevisionRequestApi_(data, session) {
   var settingRes = ambilSettings();
   var periodeAktif = String((data && data.periode) || (settingRes.settings && settingRes.settings.periodeAktif) || "").trim();
   var activeKey = periodToMonthKeySheet(settingRes.settings && settingRes.settings.periodeAktif);
+
+  if (tipe === "REVISI_METER" || tipe === "RESET_METER") {
+    var sheetInput = ss.getSheetByName("INPUT METER");
+    var foundMeter = false;
+    var hasRecordedMeter = false;
+    if (sheetInput && sheetInput.getLastRow() >= 2) {
+      var mRows = sheetInput.getDataRange().getValues();
+      for (var m = 1; m < mRows.length; m++) {
+        if (String(mRows[m][0] || "").trim().toUpperCase() === targetId.toUpperCase()) {
+          foundMeter = true;
+          var rawKini = mRows[m][3];
+          if (rawKini !== "" && rawKini !== null && rawKini !== undefined && String(rawKini).trim() !== "") {
+            hasRecordedMeter = true;
+          }
+          break;
+        }
+      }
+    }
+    if (!foundMeter) {
+      return {
+        success: false,
+        status: "error",
+        message: "Pelanggan '" + targetId + "' tidak ditemukan di sheet INPUT METER."
+      };
+    }
+    if (!hasRecordedMeter) {
+      return {
+        success: false,
+        status: "error",
+        message: "Meter pelanggan '" + targetId + "' belum dicatat pada periode aktif."
+      };
+    }
+  }
 
   if (sesRole === "petugas" && (tipe === "REVISI_BAYAR" || tipe === "BATAL_BAYAR")) {
     var sheetRiwayat = ss.getSheetByName("RIWAYAT PEMBAYARAN");
@@ -2957,7 +3144,7 @@ function approveRevisionRequestApi_(data, session) {
         noTransaksi: existingObj.targetId,
         jumlahBayarBaru: Number(newData.jumlahBayar !== undefined ? newData.jumlahBayar : newData.jumlahBayarBaru),
         metode: newData.metode,
-        kasir: newData.kasir || existingObj.pemohonNama,
+        kasir: newData.kasir || undefined,
         keterangan: newData.keterangan,
         alasan: combinedReason,
         allowClosedPeriod: data.allowClosedPeriod === true
@@ -3118,8 +3305,8 @@ function stripInternalTxFields_(list) {
 function ambilTransaksiPerBulan(periodeFilter, session) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var settingRes = ambilSettings();
-  var isPetugas = isPetugasSession_(session);
-  var targetPeriode = isPetugas
+  var isNonAdmin = isPetugasSession_(session);
+  var targetPeriode = isNonAdmin
     ? settingRes.settings.periodeAktif
     : (periodeFilter ? formatPeriodeSheet(periodeFilter) : settingRes.settings.periodeAktif);
   var targetKey = periodToMonthKeySheet(targetPeriode);
@@ -3173,7 +3360,7 @@ function ambilTransaksiPerBulan(periodeFilter, session) {
     };
   }
 
-  if (isPetugas) {
+  if (isNonAdmin) {
     filtered = filtered.filter(function(t) { return isTxOwnedBySession_(t, session); });
     return {
       status: "success",
@@ -3304,9 +3491,9 @@ function finalizeAllDataForSession_(payloadResult, session) {
 }
 
 function ambilSemuaData(periodeFilter, session, includeAllHistory) {
-  var isPetugas = isPetugasSession_(session);
-  var effectiveFilter = isPetugas ? "" : periodeFilter;
-  var effectiveIncludeAll = !isPetugas && includeAllHistory === true;
+  var isNonAdmin = isPetugasSession_(session);
+  var effectiveFilter = isNonAdmin ? "" : periodeFilter;
+  var effectiveIncludeAll = !isNonAdmin && includeAllHistory === true;
   var cacheKey = getAllDataCacheKey_(effectiveFilter, effectiveIncludeAll);
   try {
     var cachedJson = CacheService.getScriptCache().get(cacheKey);
@@ -3325,62 +3512,7 @@ function ambilSemuaData(periodeFilter, session, includeAllHistory) {
   for (var idxC = 0; idxC < customers.length; idxC++) {
     customerMap[String(customers[idxC].id || "").trim().toUpperCase()] = customers[idxC];
   }
-  
-  var sheetInput = ss.getSheetByName("INPUT METER");
-  var meterRecords = [];
-  if (sheetInput) {
-    var mRange = sheetInput.getDataRange();
-    var mData = mRange.getValues();
-    for (var j = 1; j < mData.length; j++) {
-      if (mData[j][0]) {
-        var mId = String(mData[j][0]);
-        var custMatch = customerMap[mId.trim().toUpperCase()];
-        var mLalu = Number(mData[j][2]) || 0;
-        var mKiniRaw = mData[j][3];
-        var isRecorded = mKiniRaw !== "" && mKiniRaw !== null && !isNaN(Number(mKiniRaw)) && Number(mKiniRaw) >= mLalu;
-        var mKini = (mKiniRaw !== "" && mKiniRaw !== null) ? (Number(mKiniRaw) || mLalu) : mLalu;
-        var mPemakaian = Number(mData[j][4]) || Math.max(0, mKini - mLalu);
-        var mTarif = Number(mData[j][5]) || tarif;
-        var mBiayaAir = Number(mData[j][6]) || (mPemakaian * mTarif);
-        var mTunggakanLalu = Number(mData[j][7]) || 0;
-        var mTotalTagihan = Number(mData[j][8]) || (mBiayaAir + mTunggakanLalu);
-        var mFotoUrl = String(mData[j][10] || "").trim();
 
-        var sisaTagihan = 0;
-        var terbayar = 0;
-        var finalStatus = "LUNAS";
-        if (custMatch) {
-          sisaTagihan = Math.max(0, custMatch.tunggakan);
-          if (sisaTagihan <= 0 && custMatch.status === "BELUM LUNAS" && isRecorded) {
-            sisaTagihan = mTotalTagihan;
-          }
-          finalStatus = sisaTagihan > 0 ? "BELUM LUNAS" : (isRecorded ? "LUNAS" : "BELUM INPUT");
-        } else {
-          sisaTagihan = mTotalTagihan;
-          finalStatus = sisaTagihan > 0 ? "BELUM LUNAS" : (isRecorded ? "LUNAS" : "BELUM INPUT");
-        }
-        terbayar = Math.max(0, mTotalTagihan - sisaTagihan);
-
-        meterRecords.push({
-          id: mId,
-          nama: String(mData[j][1]),
-          meterLalu: mLalu,
-          meterKini: mKini,
-          pemakaian: mPemakaian,
-          tarif: mTarif,
-          biayaAir: mBiayaAir,
-          tunggakanLalu: mTunggakanLalu,
-          totalTagihan: mTotalTagihan,
-          terbayar: terbayar,
-          sisaTagihan: sisaTagihan,
-          status: finalStatus,
-          isRecorded: isRecorded,
-          fotoUrl: mFotoUrl || undefined
-        });
-      }
-    }
-  }
-  
   var sheetRiwayat = ss.getSheetByName("RIWAYAT PEMBAYARAN");
   var allTransactions = [];
   if (sheetRiwayat) {
@@ -3441,6 +3573,71 @@ function ambilSemuaData(periodeFilter, session, includeAllHistory) {
       var method = String(t.metode || "").toUpperCase();
       return !t.isCancelled && method !== "REVISI METER" && method !== "REVISI PEMBAYARAN";
     });
+
+  var paidByCustomerMap = {};
+  for (var pt = 0; pt < activePeriodTx.length; pt++) {
+    var txItem = activePeriodTx[pt];
+    if (String(txItem.metode || "").toUpperCase() === "PENYESUAIAN") continue;
+    var txCustKey = String(txItem.idPelanggan || "").trim().toUpperCase();
+    if (!txCustKey) continue;
+    paidByCustomerMap[txCustKey] = (paidByCustomerMap[txCustKey] || 0) + (Number(txItem.jumlahBayar) || 0);
+  }
+  
+  var sheetInput = ss.getSheetByName("INPUT METER");
+  var meterRecords = [];
+  if (sheetInput) {
+    var mRange = sheetInput.getDataRange();
+    var mData = mRange.getValues();
+    for (var j = 1; j < mData.length; j++) {
+      if (mData[j][0]) {
+        var mId = String(mData[j][0]);
+        var mIdUpper = mId.trim().toUpperCase();
+        var custMatch = customerMap[mIdUpper];
+        var mLalu = Number(mData[j][2]) || 0;
+        var mKiniRaw = mData[j][3];
+        var isRecorded = mKiniRaw !== "" && mKiniRaw !== null && !isNaN(Number(mKiniRaw)) && Number(mKiniRaw) >= mLalu;
+        var mKini = (mKiniRaw !== "" && mKiniRaw !== null) ? (Number(mKiniRaw) || mLalu) : mLalu;
+        var mPemakaian = Number(mData[j][4]) || Math.max(0, mKini - mLalu);
+        var mTarif = Number(mData[j][5]) || tarif;
+        var mBiayaAir = Number(mData[j][6]) || (mPemakaian * mTarif);
+        var mTunggakanLalu = Number(mData[j][7]) || 0;
+        var mTotalTagihan = Number(mData[j][8]) || (mBiayaAir + mTunggakanLalu);
+        var mFotoUrl = String(mData[j][10] || "").trim();
+
+        var sisaTagihan = 0;
+        var finalStatus = "LUNAS";
+        if (custMatch) {
+          sisaTagihan = Math.max(0, custMatch.tunggakan);
+          if (sisaTagihan <= 0 && custMatch.status === "BELUM LUNAS" && isRecorded) {
+            sisaTagihan = mTotalTagihan;
+          }
+          finalStatus = sisaTagihan > 0 ? "BELUM LUNAS" : (isRecorded ? "LUNAS" : "BELUM INPUT");
+        } else {
+          sisaTagihan = mTotalTagihan;
+          finalStatus = sisaTagihan > 0 ? "BELUM LUNAS" : (isRecorded ? "LUNAS" : "BELUM INPUT");
+        }
+        var terbayar = Math.max(0, paidByCustomerMap[mIdUpper] || 0);
+
+        meterRecords.push({
+          id: mId,
+          nama: String(mData[j][1]),
+          meterLalu: mLalu,
+          meterKini: mKini,
+          pemakaian: mPemakaian,
+          tarif: mTarif,
+          biayaAir: mBiayaAir,
+          tunggakanLalu: mTunggakanLalu,
+          totalTagihan: mTotalTagihan,
+          terbayar: terbayar,
+          sisaTagihan: sisaTagihan,
+          status: finalStatus,
+          isRecorded: isRecorded,
+          fotoUrl: mFotoUrl || undefined
+        });
+      }
+    }
+  }
+
   var totalKasPeriodeAktif = activePeriodTx.reduce(function(sum, t) {
     return sum + (Number(t.jumlahBayar) || 0);
   }, 0);

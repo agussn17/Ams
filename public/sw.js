@@ -45,6 +45,24 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  if (
+    request.method === 'GET' &&
+    (url.origin === 'https://fonts.googleapis.com' || url.origin === 'https://fonts.gstatic.com')
+  ) {
+    event.respondWith((async () => {
+      const cache = await caches.open(ASSET_CACHE);
+      const cached = await cache.match(request);
+      if (cached) return cached;
+
+      const response = await fetch(request);
+      if (response.ok || response.type === 'opaque') {
+        event.waitUntil(cache.put(request, response.clone()));
+      }
+      return response;
+    })());
+    return;
+  }
+
   if (request.method !== 'GET' || url.origin !== self.location.origin) {
     return;
   }

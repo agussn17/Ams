@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Users,
   Droplets,
@@ -16,7 +16,8 @@ import {
   ClipboardList,
   Gauge,
   FileEdit,
-  XCircle
+  XCircle,
+  ChevronDown
 } from 'lucide-react';
 import { Customer, MeterRecord, PaymentTransaction, RevisionRequest, SystemSettings, UserRole } from '../../types';
 import {
@@ -79,6 +80,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     () => myRequests.filter(r => r.status === 'PENDING').length,
     [myRequests]
   );
+  const [isCollectionAccordionOpen, setIsCollectionAccordionOpen] = useState(false);
+  const [isGuideAccordionOpen, setIsGuideAccordionOpen] = useState(false);
+  const [isMyRequestsOpen, setIsMyRequestsOpen] = useState(() => myPendingCount > 0);
+  useEffect(() => {
+    if (myPendingCount > 0) {
+      setIsMyRequestsOpen(true);
+    }
+  }, [myPendingCount]);
   const [reviewingAction, setReviewingAction] = useState<{
     idAjuan: string;
     mode: 'approve' | 'reject';
@@ -397,28 +406,42 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
       {/* Status Pengajuan Revisi Saya (Khusus Non-Admin bila ada riwayat pengajuan) */}
       {!isAdmin && myRequests.length > 0 && (
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-xl bg-cyan-500/15 text-cyan-400 flex items-center justify-center shrink-0">
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setIsMyRequestsOpen(prev => !prev)}
+            aria-expanded={isMyRequestsOpen}
+            className="w-full p-4 sm:p-5 flex items-center justify-between gap-3 text-left hover:bg-slate-800/40 transition-colors cursor-pointer"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-lg bg-slate-800 text-cyan-400 flex items-center justify-center shrink-0">
                 <FileEdit className="w-4 h-4" />
               </div>
-              <div>
+              <div className="min-w-0">
                 <h3 className="text-sm sm:text-base font-bold text-white">
                   Status Pengajuan Revisi Saya
                 </h3>
-                <p className="text-[11px] text-slate-400">
+                <p className="text-[11px] text-slate-400 truncate mt-0.5">
                   Pantau status tinjauan Admin atas koreksi yang Anda ajukan
                 </p>
               </div>
             </div>
-            {myPendingCount > 0 && (
-              <span className="px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[11px] font-bold">
-                {myPendingCount} Menunggu ACC
-              </span>
-            )}
-          </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {myPendingCount > 0 && (
+                <span className="px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[11px] font-bold">
+                  {myPendingCount} Menunggu ACC
+                </span>
+              )}
+              <ChevronDown
+                className={`w-4 h-4 text-slate-400 shrink-0 transition-transform duration-200 ${
+                  isMyRequestsOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </div>
+          </button>
 
+          {isMyRequestsOpen && (
+          <div className="px-4 sm:px-5 pb-4 sm:pb-5 pt-3 border-t border-slate-800">
           <div className="divide-y divide-slate-800 border border-slate-800 rounded-xl overflow-hidden">
             {myRequests.slice(0, 5).map((req) => (
               <div key={req.idAjuan} className="p-3 bg-slate-950/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
@@ -448,6 +471,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </div>
             ))}
           </div>
+          </div>
+          )}
         </div>
       )}
 
@@ -609,20 +634,39 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         )}
       </div>
       {/* Panel Bawah: Status Pelunasan (Admin) / Ringkasan Tugas (Petugas) + Daftar Tagihan Per Warga */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
         {isAdmin ? (
           /* Status Pelunasan (Khusus Admin) */
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col justify-between space-y-4">
-            <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <h3 className="font-semibold text-base text-white flex items-center gap-2">
-                  <Receipt className="w-4 h-4 text-cyan-400" />
-                  <span>Status Pelunasan</span>
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setIsCollectionAccordionOpen(prev => !prev)}
+              aria-expanded={isCollectionAccordionOpen}
+              className="w-full p-5 flex items-center justify-between gap-3 text-left hover:bg-slate-800/40 transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-lg bg-slate-800 text-cyan-400 flex items-center justify-center shrink-0">
+                  <Receipt className="w-4 h-4" />
+                </div>
+                <h3 className="font-semibold text-base text-white truncate">
+                  Status Pelunasan
                 </h3>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
                 <span className="text-sm font-mono tabular-nums font-bold text-cyan-400">
                   {lunasPercentage}%
                 </span>
+                <ChevronDown
+                  className={`w-4 h-4 text-slate-400 shrink-0 transition-transform duration-200 ${
+                    isCollectionAccordionOpen ? 'rotate-180' : ''
+                  }`}
+                />
               </div>
+            </button>
+
+            {isCollectionAccordionOpen && (
+            <div className="px-5 pb-5 pt-4 border-t border-slate-800 space-y-4">
+              <div className="space-y-4">
 
               <div className="space-y-2">
                 <div className="w-full bg-slate-800 rounded-full h-2.5 overflow-hidden">
@@ -673,17 +717,41 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <span>Buka Laporan Lengkap</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
+            </div>
+            )}
           </div>
         ) : (
           /* Panel Panduan Tugas Harian (Khusus Petugas — Tanpa Persentase & Total Keuangan) */
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col justify-between space-y-4">
-            <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <h3 className="font-semibold text-base text-white flex items-center gap-2">
-                  <ClipboardList className="w-4 h-4 text-amber-400" />
-                  <span>Panduan Tugas Petugas</span>
-                </h3>
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setIsGuideAccordionOpen(prev => !prev)}
+              aria-expanded={isGuideAccordionOpen}
+              className="w-full p-5 flex items-center justify-between gap-3 text-left hover:bg-slate-800/40 transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-lg bg-slate-800 text-amber-400 flex items-center justify-center shrink-0">
+                  <ClipboardList className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-semibold text-sm text-white">
+                    Panduan Tugas Petugas
+                  </h3>
+                  <p className="text-xs text-slate-400 truncate mt-0.5">
+                    Klik untuk lihat langkah &amp; tips lapangan
+                  </p>
+                </div>
               </div>
+              <ChevronDown
+                className={`w-4 h-4 text-slate-400 shrink-0 transition-transform duration-200 ${
+                  isGuideAccordionOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {isGuideAccordionOpen && (
+            <div className="px-5 pb-5 pt-4 border-t border-slate-800 space-y-4">
+              <div className="space-y-4">
 
               <div className="space-y-2.5 text-xs">
                 <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-start gap-2.5">
@@ -746,6 +814,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <span>Lihat Daftar Pelanggan</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
+            </div>
+            )}
           </div>
         )}
         {/* Daftar Pelanggan Menunggak (Tagihan Individu Per Warga — Admin & Petugas) */}

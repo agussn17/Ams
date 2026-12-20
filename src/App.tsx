@@ -30,7 +30,8 @@ import { formatPeriode, formatTanggal, formatRupiah, formatNumber, isRevisionLog
 import { hashPasswordSha256, normalizeUserRole, validateNewPassword, verifyLocalUserPassword } from './utils/auth';
 import {
   sendOrQueueAction, flushOfflineActions, setOfflineContext, hasPendingOfflineActions,
-  hasInflightActions, clearOfflineDeadLetters, clearOfflineQueue,
+  hasInflightActions, clearOfflineDeadLetters, clearOfflineQueue, loadDeadLetters,
+  getPendingOfflineCountForCurrentUser,
   REQUIRED_API_VERSION, parseApiVersion, setWritesBlockedByApiVersion, OfflineRejection
 } from './utils/offlineSync';
 import { clearPrivatePhotoCache } from './utils/photoLoader';
@@ -46,6 +47,15 @@ const STORAGE_KEY_CHECKPOINT = 'air_system_checkpoint_v6';
 const STORAGE_KEY_CURRENT_USER = 'air_system_current_user_v1';
 const STORAGE_KEY_USERS = 'air_system_users_v1';
 const STORAGE_KEY_REVISION_REQUESTS = 'air_system_revision_requests_v1';
+
+function safeSetLocalStorage(key: string, value: string): boolean {
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export default function App() {
   const [settings, setSettings] = useState<SystemSettings>(() => {
@@ -146,7 +156,8 @@ export default function App() {
           namaLengkap: String(u.namaLengkap || u.username || 'Pengguna'),
           passwordHash: typeof u.passwordHash === 'string' ? u.passwordHash : '',
           createdAt: u.createdAt,
-          lastActive: typeof u.lastActive === 'string' ? u.lastActive : ''
+          lastActive: typeof u.lastActive === 'string' ? u.lastActive : '',
+          lastOnlineLoginAt: typeof u.lastOnlineLoginAt === 'string' ? u.lastOnlineLoginAt : undefined
         })).filter((u: AppUser) => Boolean(u.username));
       }
       return [];
@@ -177,6 +188,10 @@ export default function App() {
   const [isGuideModalOpen, setIsGuideModalOpen] = useState(false);
   const [isReconciliationModalOpen, setIsReconciliationModalOpen] = useState(false);
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
+  const hasPendingLocalRestoreRef = useRef<boolean>(false);
+  const storageSyncedKeysRef = useRef<Set<string>>(new Set());
+  const [deadLetterCount, setDeadLetterCount] = useState<number>(() => loadDeadLetters().length);
+  const [pendingSyncCount, setPendingSyncCount] = useState<number>(() => getPendingOfflineCountForCurrentUser());
 
   const [centerPopup, setCenterPopup] = useState<{ isOpen: boolean; title: string; message: string }>({
     isOpen: false,
@@ -324,6 +339,9 @@ export default function App() {
 
     const now = Date.now();
     if (!options?.force && now - lastPullTimestampRef.current < 10000) return;
+    if (options?.force && !options?.silent) {
+      hasPendingLocalRestoreRef.current = false;
+    }
     lastPullTimestampRef.current = now;
 
     setIsAutoSyncing(true);
@@ -509,10 +527,36 @@ export default function App() {
     };
     setOfflineContext({ username: cleanUser.username, periode: settings.periodeAktif });
     setCurrentUser(cleanUser);
+    const onlineLoginTs = Boolean(cleanUser.token) ? new Date().toISOString() : undefined;
     setUsers(prev => {
       const exists = prev.some(u => u.username.toLowerCase() === cleanUser.username.toLowerCase());
-      if (exists) return prev.map(u => u.username.toLowerCase() === cleanUser.username.toLowerCase() ? { ...u, id: cleanUser.id, role: cleanUser.role, namaLengkap: cleanUser.namaLengkap, passwordHash: passwordHash || u.passwordHash, lastActive: cleanUser.lastActive } : u);
-      return [...prev, { id: cleanUser.id, username: cleanUser.username, role: cleanUser.role, namaLengkap: cleanUser.namaLengkap, passwordHash: passwordHash || '', lastActive: cleanUser.lastActive }];
+      if (exists) {
+        return prev.map(u =>
+          u.username.toLowerCase() === cleanUser.username.toLowerCase()
+            ? {
+                ...u,
+                id: cleanUser.id,
+                role: cleanUser.role,
+                namaLengkap: cleanUser.namaLengkap,
+                passwordHash: passwordHash || u.passwordHash,
+                lastActive: cleanUser.lastActive,
+                lastOnlineLoginAt: onlineLoginTs || u.lastOnlineLoginAt
+              }
+            : u
+        );
+      }
+      return [
+        ...prev,
+        {
+          id: cleanUser.id,
+          username: cleanUser.username,
+          role: cleanUser.role,
+          namaLengkap: cleanUser.namaLengkap,
+          passwordHash: passwordHash || '',
+          lastActive: cleanUser.lastActive,
+          lastOnlineLoginAt: onlineLoginTs
+        }
+      ];
     });
     setActiveTab('dashboard');
     showToast(`Selamat datang, ${cleanUser.namaLengkap}!`, 'success', 'Login Berhasil');
@@ -542,7 +586,8 @@ export default function App() {
                   namaLengkap: String(remoteUser.namaLengkap || remoteUser.username || ''),
                   passwordHash: matchLocal?.passwordHash || '',
                   createdAt: matchLocal?.createdAt,
-                  lastActive: typeof remoteUser.lastActive === 'string' ? remoteUser.lastActive : ''
+                  lastActive: typeof remoteUser.lastActive === 'string' ? remoteUser.lastActive : '',
+                  lastOnlineLoginAt: matchLocal?.lastOnlineLoginAt
                 };
               }));
             }
@@ -565,8 +610,19 @@ export default function App() {
       periode: settings.periodeAktif,
       onDataVersion: handleServerDataVersion
     });
+    setPendingSyncCount(getPendingOfflineCountForCurrentUser());
     if (!currentUser?.token) clearPrivatePhotoCache();
   }, [currentUser?.username, currentUser?.token, settings.periodeAktif, handleServerDataVersion]);
+
+  useEffect(() => {
+    const handleQueueChanged = () => {
+      setPendingSyncCount(getPendingOfflineCountForCurrentUser());
+    };
+    window.addEventListener('offline-queue-changed', handleQueueChanged);
+    return () => {
+      window.removeEventListener('offline-queue-changed', handleQueueChanged);
+    };
+  }, []);
 
   const requestConfirmRef = useRef(requestConfirm);
   requestConfirmRef.current = requestConfirm;
@@ -588,6 +644,7 @@ export default function App() {
 
   useEffect(() => {
     const handleRejected = (e: Event) => {
+      setDeadLetterCount(loadDeadLetters().length);
       const detail = (e as CustomEvent<OfflineRejection>).detail;
       if (
         detail?.code === 'LONJAKAN' &&
@@ -662,6 +719,11 @@ export default function App() {
       if (cancelled || document.visibilityState !== 'visible') return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
+      if (hasPendingLocalRestoreRef.current) {
+        scheduleNext(BASE_POLL_MS);
+        return;
+      }
+
       if (hasPendingOfflineActions() || hasInflightActions()) {
         pendingVersionPullRef.current = true;
         scheduleNext(BASE_POLL_MS);
@@ -700,6 +762,10 @@ export default function App() {
           (remoteVersion !== null && remoteVersion !== serverDataVersionRef.current);
 
         if (versionChanged || pendingVersionPullRef.current) {
+          if (hasPendingLocalRestoreRef.current) {
+            scheduleNext(BASE_POLL_MS);
+            return;
+          }
           if (!hasPendingOfflineActions() && !hasInflightActions()) {
             pendingVersionPullRef.current = false;
             await pullLatestDataRef.current({ force: true, silent: true });
@@ -782,6 +848,7 @@ export default function App() {
       ].forEach(key => localStorage.removeItem(key));
     } catch {}
     clearOfflineDeadLetters();
+    setDeadLetterCount(0);
     clearPrivatePhotoCache();
     serverDataVersionRef.current = null;
     pendingVersionPullRef.current = false;
@@ -838,7 +905,8 @@ export default function App() {
               namaLengkap: String(remoteUser.namaLengkap || remoteUser.username || ''),
               passwordHash: matchLocal?.passwordHash || '',
               createdAt: matchLocal?.createdAt,
-              lastActive: typeof remoteUser.lastActive === 'string' ? remoteUser.lastActive : ''
+              lastActive: typeof remoteUser.lastActive === 'string' ? remoteUser.lastActive : '',
+              lastOnlineLoginAt: matchLocal?.lastOnlineLoginAt
             };
           }));
         }
@@ -858,7 +926,7 @@ export default function App() {
       if (data && data.success && Array.isArray(data.users)) {
         setUsers(prev => data.users.map((remoteUser: any, idx: number) => {
           const matchLocal = prev.find(lu => lu.username.toLowerCase() === String(remoteUser.username || '').trim().toLowerCase());
-          return { id: String(remoteUser.id || `U${String(idx + 1).padStart(3, '0')}`), username: String(remoteUser.username || '').trim(), role: normalizeUserRole(remoteUser.role), namaLengkap: String(remoteUser.namaLengkap || remoteUser.username || ''), passwordHash: matchLocal?.passwordHash || '', createdAt: matchLocal?.createdAt, lastActive: typeof remoteUser.lastActive === 'string' ? remoteUser.lastActive : '' };
+          return { id: String(remoteUser.id || `U${String(idx + 1).padStart(3, '0')}`), username: String(remoteUser.username || '').trim(), role: normalizeUserRole(remoteUser.role), namaLengkap: String(remoteUser.namaLengkap || remoteUser.username || ''), passwordHash: matchLocal?.passwordHash || '', createdAt: matchLocal?.createdAt, lastActive: typeof remoteUser.lastActive === 'string' ? remoteUser.lastActive : '', lastOnlineLoginAt: matchLocal?.lastOnlineLoginAt };
         }));
         showToast(`Daftar pengguna (${data.users.length} akun) disinkronkan.`, 'success', 'Users Disinkronkan');
       } else { showToast((data && data.message) || 'Gagal mengambil user.', 'error', 'Gagal'); }
@@ -1070,10 +1138,15 @@ export default function App() {
     }
 
     const updatedHash = await hashPasswordSha256(newPassword);
+    const updatedOnlineTs = hasRemote ? new Date().toISOString() : undefined;
     setUsers(prev =>
       prev.map(u =>
         u.id === currentUser.id || u.username.toLowerCase() === currentUser.username.toLowerCase()
-          ? { ...u, passwordHash: updatedHash }
+          ? {
+              ...u,
+              passwordHash: updatedHash,
+              lastOnlineLoginAt: updatedOnlineTs || u.lastOnlineLoginAt
+            }
           : u
       )
     );
@@ -1173,30 +1246,148 @@ export default function App() {
     if (currentUser) sessionStorage.setItem(STORAGE_KEY_CURRENT_USER, JSON.stringify({ id: currentUser.id, username: currentUser.username, role: currentUser.role, namaLengkap: currentUser.namaLengkap, token: currentUser.token || '' }));
     else sessionStorage.removeItem(STORAGE_KEY_CURRENT_USER);
   }, [currentUser]);
-  useEffect(() => { if (!currentUser) return; localStorage.setItem(STORAGE_KEY_USERS, JSON.stringify(users)); }, [users, currentUser]);
-  useEffect(() => { if (!currentUser) return; localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(settings)); }, [settings, currentUser]);
-  useEffect(() => { if (!currentUser) return; localStorage.setItem(STORAGE_KEY_CUSTOMERS, JSON.stringify(customers)); }, [customers, currentUser]);
   useEffect(() => {
     if (!currentUser) return;
-    try {
-      localStorage.setItem(STORAGE_KEY_METERS, JSON.stringify(meterRecords));
-    } catch {
-      try {
-        const stripped = meterRecords.map(({ fotoMeter, ...rest }) => rest);
-        localStorage.setItem(STORAGE_KEY_METERS, JSON.stringify(stripped));
+    if (storageSyncedKeysRef.current.delete(STORAGE_KEY_USERS)) return;
+    safeSetLocalStorage(STORAGE_KEY_USERS, JSON.stringify(users));
+  }, [users, currentUser]);
+  useEffect(() => {
+    if (!currentUser) return;
+    if (storageSyncedKeysRef.current.delete(STORAGE_KEY_SETTINGS)) return;
+    safeSetLocalStorage(STORAGE_KEY_SETTINGS, JSON.stringify(settings));
+  }, [settings, currentUser]);
+  useEffect(() => {
+    if (!currentUser) return;
+    if (storageSyncedKeysRef.current.delete(STORAGE_KEY_CUSTOMERS)) return;
+    safeSetLocalStorage(STORAGE_KEY_CUSTOMERS, JSON.stringify(customers));
+  }, [customers, currentUser]);
+  useEffect(() => {
+    if (!currentUser) return;
+    if (storageSyncedKeysRef.current.delete(STORAGE_KEY_METERS)) return;
+    if (!safeSetLocalStorage(STORAGE_KEY_METERS, JSON.stringify(meterRecords))) {
+      const stripped = meterRecords.map(({ fotoMeter, ...rest }) => rest);
+      if (safeSetLocalStorage(STORAGE_KEY_METERS, JSON.stringify(stripped))) {
         showToast('Memori browser penuh. Foto meter lama dibersihkan otomatis agar data tetap aman.', 'warning', 'Penyimpanan Penuh');
-      } catch {}
+      }
     }
   }, [meterRecords, showToast, currentUser]);
-  useEffect(() => { if (!currentUser) return; localStorage.setItem(STORAGE_KEY_TRANSACTIONS, JSON.stringify(transactions)); }, [transactions, currentUser]);
-  useEffect(() => { if (!currentUser) return; localStorage.setItem(STORAGE_KEY_REVISION_REQUESTS, JSON.stringify(revisionRequests)); }, [revisionRequests, currentUser]);
-  useEffect(() => { localStorage.setItem(STORAGE_KEY_SYNC, JSON.stringify(syncConfig)); }, [syncConfig]);
-  useEffect(() => { if (!currentUser) return; localStorage.setItem(STORAGE_KEY_PERIOD_REPORTS, JSON.stringify(periodReports)); }, [periodReports, currentUser]);
   useEffect(() => {
     if (!currentUser) return;
-    if (checkpoint) localStorage.setItem(STORAGE_KEY_CHECKPOINT, JSON.stringify(checkpoint));
-    else localStorage.removeItem(STORAGE_KEY_CHECKPOINT);
+    if (storageSyncedKeysRef.current.delete(STORAGE_KEY_TRANSACTIONS)) return;
+    safeSetLocalStorage(STORAGE_KEY_TRANSACTIONS, JSON.stringify(transactions));
+  }, [transactions, currentUser]);
+  useEffect(() => {
+    if (!currentUser) return;
+    if (storageSyncedKeysRef.current.delete(STORAGE_KEY_REVISION_REQUESTS)) return;
+    safeSetLocalStorage(STORAGE_KEY_REVISION_REQUESTS, JSON.stringify(revisionRequests));
+  }, [revisionRequests, currentUser]);
+  useEffect(() => {
+    if (storageSyncedKeysRef.current.delete(STORAGE_KEY_SYNC)) return;
+    safeSetLocalStorage(STORAGE_KEY_SYNC, JSON.stringify(syncConfig));
+  }, [syncConfig]);
+  useEffect(() => {
+    if (!currentUser) return;
+    if (storageSyncedKeysRef.current.delete(STORAGE_KEY_PERIOD_REPORTS)) return;
+    safeSetLocalStorage(STORAGE_KEY_PERIOD_REPORTS, JSON.stringify(periodReports));
+  }, [periodReports, currentUser]);
+  useEffect(() => {
+    if (!currentUser) return;
+    if (storageSyncedKeysRef.current.delete(STORAGE_KEY_CHECKPOINT)) return;
+    if (checkpoint) safeSetLocalStorage(STORAGE_KEY_CHECKPOINT, JSON.stringify(checkpoint));
+    else { try { localStorage.removeItem(STORAGE_KEY_CHECKPOINT); } catch {} }
   }, [checkpoint, currentUser]);
+
+  useEffect(() => {
+    const handleStorageSync = (event: StorageEvent) => {
+      if (event.storageArea !== localStorage || !event.key) return;
+      try {
+        if (event.key === STORAGE_KEY_CUSTOMERS && event.newValue === null) {
+          if (currentUserRef.current) {
+            showToast('Sesi Anda telah keluar dari tab browser lain.', 'info', 'Logout Antar-Tab');
+          }
+          clearPrivatePhotoCache();
+          setCurrentUser(null);
+          setUsers([]);
+          setCustomers(INITIAL_CUSTOMERS);
+          setMeterRecords(INITIAL_METER_RECORDS);
+          setTransactions(INITIAL_TRANSACTIONS);
+          setRevisionRequests([]);
+          setPeriodReports(INITIAL_PERIOD_REPORTS);
+          setCheckpoint(null);
+          setSettings(INITIAL_SETTINGS);
+          setTargetCustomerId('');
+          setActiveTab('dashboard');
+          return;
+        }
+        if (event.newValue === null) return;
+        const parsed = JSON.parse(event.newValue);
+        switch (event.key) {
+          case STORAGE_KEY_SETTINGS:
+            if (parsed && typeof parsed === 'object') {
+              storageSyncedKeysRef.current.add(event.key);
+              setSettings({
+                ...INITIAL_SETTINGS,
+                ...parsed,
+                periodeAktif: formatPeriode(parsed.periodeAktif) || INITIAL_SETTINGS.periodeAktif
+              });
+            }
+            break;
+          case STORAGE_KEY_CUSTOMERS:
+            if (Array.isArray(parsed)) {
+              storageSyncedKeysRef.current.add(event.key);
+              setCustomers(parsed);
+            }
+            break;
+          case STORAGE_KEY_METERS:
+            if (Array.isArray(parsed)) {
+              storageSyncedKeysRef.current.add(event.key);
+              setMeterRecords(parsed);
+            }
+            break;
+          case STORAGE_KEY_TRANSACTIONS:
+            if (Array.isArray(parsed)) {
+              storageSyncedKeysRef.current.add(event.key);
+              setTransactions(parsed);
+            }
+            break;
+          case STORAGE_KEY_REVISION_REQUESTS:
+            if (Array.isArray(parsed)) {
+              storageSyncedKeysRef.current.add(event.key);
+              setRevisionRequests(parsed);
+            }
+            break;
+          case STORAGE_KEY_PERIOD_REPORTS:
+            if (Array.isArray(parsed)) {
+              storageSyncedKeysRef.current.add(event.key);
+              setPeriodReports(parsed);
+            }
+            break;
+          case STORAGE_KEY_USERS:
+            if (Array.isArray(parsed)) {
+              storageSyncedKeysRef.current.add(event.key);
+              setUsers(parsed);
+            }
+            break;
+          case STORAGE_KEY_SYNC:
+            if (parsed && typeof parsed === 'object') {
+              storageSyncedKeysRef.current.add(event.key);
+              setSyncConfig(parsed);
+            }
+            break;
+          case STORAGE_KEY_CHECKPOINT:
+            storageSyncedKeysRef.current.add(event.key);
+            setCheckpoint(parsed && typeof parsed === 'object' ? parsed : null);
+            break;
+          default:
+            break;
+        }
+      } catch {
+        // Ignore malformed cross-tab storage payloads
+      }
+    };
+    window.addEventListener('storage', handleStorageSync);
+    return () => window.removeEventListener('storage', handleStorageSync);
+  }, [showToast]);
 
   const handleAddCustomer = (newCustomer: Customer) => {
     if (!requireAdminAction('penambahan pelanggan')) return;
@@ -1293,16 +1484,12 @@ export default function App() {
         settings
       });
     } else {
-      for (const c of uniqueIncoming) {
-        sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
-          action: 'addCustomer',
-          id: c.id,
-          nama: c.nama,
-          meterAwal: c.meterAwal,
-          tunggakan: c.tunggakan,
-          status: c.status
-        });
-      }
+      void sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
+        action: 'syncAllData',
+        mode: 'append-missing',
+        customers: uniqueIncoming,
+        meterRecords: newMeters
+      });
     }
     const skipNote = skippedCount > 0 ? ` (${skippedCount} duplikat/tidak valid dilewati)` : '';
     showCenterPopup('Impor Pelanggan Berhasil', `${uniqueIncoming.length} pelanggan berhasil diproses${skipNote}`);
@@ -1355,6 +1542,20 @@ export default function App() {
     }
     setCustomers(prev => prev.filter(c => c.id !== id));
     setMeterRecords(prev => prev.filter(m => m.id !== id));
+    const rejectTs = formatTanggal(new Date());
+    setRevisionRequests(prev =>
+      prev.map(r =>
+        r.status === 'PENDING' && r.targetId.trim().toUpperCase() === targetUpper
+          ? {
+              ...r,
+              status: 'REJECTED',
+              adminNama: 'Sistem',
+              adminTimestamp: rejectTs,
+              catatanAdmin: 'Ditolak otomatis karena data pelanggan telah dihapus'
+            }
+          : r
+      )
+    );
     sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
       action: 'deleteCustomer',
       id,
@@ -1908,9 +2109,13 @@ export default function App() {
     showCenterPopup('Pengajuan Terkirim', `Menunggu persetujuan Admin untuk ${newReq.namaPelanggan} (${newReq.targetId}).`);
   };
 
-  const handleApproveRevisionRequest = (idAjuan: string, catatanAdmin?: string) => {
+  const handleApproveRevisionRequest = async (idAjuan: string, catatanAdmin?: string) => {
     if (!requireAdminAction('persetujuan pengajuan revisi')) return;
     if (!requireWritableBackend('menyetujui pengajuan revisi')) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      showToast('Persetujuan pengajuan revisi membutuhkan koneksi internet aktif.', 'error', 'Sedang Offline');
+      return;
+    }
     const req = revisionRequests.find(r => r.idAjuan === idAjuan);
     if (!req || req.status !== 'PENDING') return;
     const adminNama = currentUser?.namaLengkap || 'Admin';
@@ -1920,21 +2125,31 @@ export default function App() {
     setRevisionRequests(prev =>
       prev.map(r => r.idAjuan === idAjuan ? { ...r, status: 'APPROVED', adminNama, adminTimestamp: ts, catatanAdmin: cleanNote || undefined } : r)
     );
-    void sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
+    const ok = await sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
       action: 'approveRevisionRequest',
       idAjuan,
       catatanAdmin: cleanNote
-    }).then(() => {
-      if (!hasPendingOfflineActions() && !hasInflightActions()) {
-        void pullLatestDataRef.current({ force: true, silent: true });
-      }
     });
+    if (!ok) {
+      setRevisionRequests(prev =>
+        prev.map(r => r.idAjuan === idAjuan ? { ...r, status: 'PENDING', adminNama: undefined, adminTimestamp: undefined, catatanAdmin: undefined } : r)
+      );
+      void pullLatestDataRef.current({ force: true, silent: true });
+      return;
+    }
+    if (!hasPendingOfflineActions() && !hasInflightActions()) {
+      void pullLatestDataRef.current({ force: true, silent: true });
+    }
     showCenterPopup('Pengajuan Disetujui', `Perubahan untuk ${req.namaPelanggan} (${req.targetId}) sedang diterapkan.`);
   };
 
-  const handleRejectRevisionRequest = (idAjuan: string, catatanAdmin?: string) => {
+  const handleRejectRevisionRequest = async (idAjuan: string, catatanAdmin?: string) => {
     if (!requireAdminAction('penolakan pengajuan revisi')) return;
     if (!requireWritableBackend('menolak pengajuan revisi')) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      showToast('Penolakan pengajuan revisi membutuhkan koneksi internet aktif.', 'error', 'Sedang Offline');
+      return;
+    }
     const req = revisionRequests.find(r => r.idAjuan === idAjuan);
     if (!req || req.status !== 'PENDING') return;
     const adminNama = currentUser?.namaLengkap || 'Admin';
@@ -1944,11 +2159,18 @@ export default function App() {
     setRevisionRequests(prev =>
       prev.map(r => r.idAjuan === idAjuan ? { ...r, status: 'REJECTED', adminNama, adminTimestamp: ts, catatanAdmin: cleanNote || undefined } : r)
     );
-    void sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
+    const ok = await sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
       action: 'rejectRevisionRequest',
       idAjuan,
       catatanAdmin: cleanNote
     });
+    if (!ok) {
+      setRevisionRequests(prev =>
+        prev.map(r => r.idAjuan === idAjuan ? { ...r, status: 'PENDING', adminNama: undefined, adminTimestamp: undefined, catatanAdmin: undefined } : r)
+      );
+      void pullLatestDataRef.current({ force: true, silent: true });
+      return;
+    }
     showCenterPopup('Pengajuan Ditolak', `Pengajuan untuk ${req.namaPelanggan} (${req.targetId}) telah ditolak.`);
   };
 
@@ -1977,10 +2199,14 @@ export default function App() {
     if (!Number.isFinite(adjustment) || adjustment === 0) return;
 
     const now = new Date();
-    const requestId = typeof crypto !== 'undefined' && 'randomUUID' in crypto
-      ? crypto.randomUUID().slice(0, 8)
-      : Math.random().toString(36).slice(2, 10);
-    const noTransaksi = `REKONSILIASI-${now.getTime()}-${requestId}`;
+    const requestId = (typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 8)
+      : Math.random().toString(36).slice(2, 10)).padEnd(8, '0').slice(0, 8);
+    const stampParts = formatTanggal(now).match(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})$/);
+    const stamp = stampParts
+      ? `${stampParts[1]}${stampParts[2]}${stampParts[3]}-${stampParts[4]}${stampParts[5]}${stampParts[6]}`
+      : `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}-${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
+    const noTransaksi = `REKONSILIASI-${stamp}-${requestId}`;
     const keterangan = `[${cleanKategori}] ${cleanAlasan}`;
     const petugas = currentUser?.namaLengkap || 'Admin';
     const adjustmentTx: PaymentTransaction = {
@@ -2018,6 +2244,10 @@ export default function App() {
   const handleConfirmRollover = (newPeriodName: string) => {
     if (!requireAdminAction('pergantian periode bulanan')) return;
     if (!requireWritableBackend('menutup periode bulanan')) return;
+    if (hasPendingOfflineActions() || hasInflightActions()) {
+      showToast('Tutup periode dibatalkan karena masih ada antrean offline atau proses sinkronisasi yang sedang berjalan.', 'warning', 'Sinkronisasi Belum Selesai');
+      return;
+    }
     const monthNames = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
     const currentPeriod = formatPeriode(settings.periodeAktif) || settings.periodeAktif;
     const currentParts = currentPeriod.split(/\s+/);
@@ -2069,7 +2299,7 @@ export default function App() {
   const handlePrintReceipt = (tx: PaymentTransaction) => { setActiveReceiptTx(tx); setIsReceiptModalOpen(true); };
   const handleDownloadSheet = async () => {
     const { downloadGoogleSheetsTemplate } = await import('./utils/sheetGenerator');
-    downloadGoogleSheetsTemplate(settings, customers, meterRecords, transactions);
+    await downloadGoogleSheetsTemplate(settings, customers, meterRecords, transactions);
   };
 
   const buildLatestCheckpoint = (): CheckpointSnapshot => ({
@@ -2126,15 +2356,111 @@ export default function App() {
       const data = JSON.parse(cleaned);
       if (data && Array.isArray(data.customers) && data.settings && typeof data.settings === 'object') {
         const normalizedSettings: SystemSettings = { ...INITIAL_SETTINGS, ...data.settings, periodeAktif: formatPeriode(data.settings.periodeAktif) || INITIAL_SETTINGS.periodeAktif };
-        setSettings(normalizedSettings); setCustomers(data.customers);
-        localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(normalizedSettings)); localStorage.setItem(STORAGE_KEY_CUSTOMERS, JSON.stringify(data.customers));
-        if (Array.isArray(data.meterRecords)) { setMeterRecords(data.meterRecords); localStorage.setItem(STORAGE_KEY_METERS, JSON.stringify(data.meterRecords)); }
-        if (Array.isArray(data.transactions)) { const cleanTxs = data.transactions.map((t: PaymentTransaction) => ({ ...t, tanggal: formatTanggal(t.tanggal) || t.tanggal })); setTransactions(cleanTxs); localStorage.setItem(STORAGE_KEY_TRANSACTIONS, JSON.stringify(cleanTxs)); }
-        if (Array.isArray(data.periodReports)) { const cleanReports = data.periodReports.map((r: ArchivedPeriodReport) => ({ ...r, periode: formatPeriode(r.periode) || r.periode, transactions: Array.isArray(r.transactions) ? r.transactions.map((t: PaymentTransaction) => ({ ...t, tanggal: formatTanggal(t.tanggal) || t.tanggal })) : [] })); setPeriodReports(cleanReports); localStorage.setItem(STORAGE_KEY_PERIOD_REPORTS, JSON.stringify(cleanReports)); }
-        if (data.syncConfig && typeof data.syncConfig === 'object') { setSyncConfig(data.syncConfig); localStorage.setItem(STORAGE_KEY_SYNC, JSON.stringify(data.syncConfig)); }
+
+        const seenCustIds = new Set<string>();
+        let dupSkipped = 0;
+        const dedupedCustomers: Customer[] = [];
+        for (const rawC of data.customers) {
+          if (!rawC || typeof rawC !== 'object') { dupSkipped++; continue; }
+          const cleanId = String(rawC.id || '').trim();
+          const key = cleanId.toUpperCase();
+          if (!cleanId || seenCustIds.has(key)) { dupSkipped++; continue; }
+          seenCustIds.add(key);
+          const tunggakan = Math.max(0, Number(rawC.tunggakan) || 0);
+          dedupedCustomers.push({
+            ...rawC,
+            id: cleanId,
+            nama: String(rawC.nama || '').trim(),
+            meterAwal: Math.max(0, Number(rawC.meterAwal) || 0),
+            tunggakan,
+            status: tunggakan <= 0 ? 'LUNAS' : 'BELUM LUNAS'
+          });
+        }
+
+        const custMap = new Map<string, Customer>();
+        dedupedCustomers.forEach(c => custMap.set(c.id.toUpperCase(), c));
+
+        let reconciledMeters: MeterRecord[] | null = null;
+        if (Array.isArray(data.meterRecords)) {
+          const seenMeterIds = new Set<string>();
+          reconciledMeters = [];
+          for (const rawM of data.meterRecords) {
+            if (!rawM || typeof rawM !== 'object') continue;
+            const cleanId = String(rawM.id || '').trim();
+            const key = cleanId.toUpperCase();
+            if (!cleanId || seenMeterIds.has(key)) continue;
+            seenMeterIds.add(key);
+            const meterLalu = Math.max(0, Number(rawM.meterLalu) || 0);
+            const meterKini = Math.max(0, Number(rawM.meterKini) || meterLalu);
+            const pemakaian = Math.max(0, rawM.pemakaian !== undefined ? Number(rawM.pemakaian) : meterKini - meterLalu);
+            const tarif = Math.max(0, Number(rawM.tarif) || normalizedSettings.tarifDefault);
+            const biayaAir = rawM.biayaAir !== undefined ? Math.max(0, Number(rawM.biayaAir)) : pemakaian * tarif;
+            const tunggakanLalu = Math.max(0, Number(rawM.tunggakanLalu) || 0);
+            const totalTagihan = Math.max(Number(rawM.totalTagihan) || 0, biayaAir + tunggakanLalu);
+            const matchedCust = custMap.get(key);
+            const sisaTagihan = rawM.sisaTagihan !== undefined
+              ? Math.max(0, Number(rawM.sisaTagihan) || 0)
+              : (matchedCust ? matchedCust.tunggakan : Math.max(0, totalTagihan - (Number(rawM.terbayar) || 0)));
+            const terbayar = Math.max(0, totalTagihan - sisaTagihan);
+            const isRecorded = rawM.isRecorded !== undefined ? Boolean(rawM.isRecorded) : meterKini > meterLalu;
+            const status: MeterRecord['status'] = sisaTagihan > 0 ? 'BELUM LUNAS' : (isRecorded ? 'LUNAS' : 'BELUM INPUT');
+
+            if (matchedCust) {
+              matchedCust.tunggakan = sisaTagihan;
+              matchedCust.status = sisaTagihan <= 0 ? 'LUNAS' : 'BELUM LUNAS';
+            }
+
+            reconciledMeters.push({
+              ...rawM,
+              id: cleanId,
+              meterLalu,
+              meterKini,
+              pemakaian,
+              tarif,
+              biayaAir,
+              tunggakanLalu,
+              totalTagihan,
+              terbayar,
+              sisaTagihan,
+              isRecorded,
+              status
+            });
+          }
+        }
+
+        const reconciledCustomers = dedupedCustomers.map(c => custMap.get(c.id.toUpperCase()) || c);
+        setSettings(normalizedSettings);
+        setCustomers(reconciledCustomers);
+        safeSetLocalStorage(STORAGE_KEY_SETTINGS, JSON.stringify(normalizedSettings));
+        safeSetLocalStorage(STORAGE_KEY_CUSTOMERS, JSON.stringify(reconciledCustomers));
+        if (reconciledMeters) {
+          setMeterRecords(reconciledMeters);
+          safeSetLocalStorage(STORAGE_KEY_METERS, JSON.stringify(reconciledMeters));
+        }
+        if (Array.isArray(data.transactions)) {
+          const cleanTxs = data.transactions.map((t: PaymentTransaction) => ({ ...t, tanggal: formatTanggal(t.tanggal) || t.tanggal }));
+          setTransactions(cleanTxs);
+          safeSetLocalStorage(STORAGE_KEY_TRANSACTIONS, JSON.stringify(cleanTxs));
+        }
+        if (Array.isArray(data.periodReports)) {
+          const cleanReports = data.periodReports.map((r: ArchivedPeriodReport) => ({ ...r, periode: formatPeriode(r.periode) || r.periode, transactions: Array.isArray(r.transactions) ? r.transactions.map((t: PaymentTransaction) => ({ ...t, tanggal: formatTanggal(t.tanggal) || t.tanggal })) : [] }));
+          setPeriodReports(cleanReports);
+          safeSetLocalStorage(STORAGE_KEY_PERIOD_REPORTS, JSON.stringify(cleanReports));
+        }
+        if (data.syncConfig && typeof data.syncConfig === 'object') {
+          const currentActiveUrl = (syncConfig.webAppUrl || '').trim();
+          const restoredSyncConfig = {
+            ...data.syncConfig,
+            webAppUrl: currentActiveUrl ? syncConfig.webAppUrl : (data.syncConfig.webAppUrl || '')
+          };
+          setSyncConfig(restoredSyncConfig);
+          safeSetLocalStorage(STORAGE_KEY_SYNC, JSON.stringify(restoredSyncConfig));
+        }
         setTargetCustomerId('');
+        hasPendingLocalRestoreRef.current = true;
+        const dupNote = dupSkipped > 0 ? `, ${dupSkipped} duplikat/tidak valid dilewati` : '';
         showToast(
-          `Data berhasil dipulihkan ke penyimpanan lokal (${data.customers.length} pelanggan). Bila ingin menyimpannya ke server, buka menu Sinkronisasi lalu tekan "Kirim ke Spreadsheet".`,
+          `Data berhasil dipulihkan ke penyimpanan lokal (${reconciledCustomers.length} pelanggan${dupNote}). Bila ingin menyimpannya ke server, buka menu Sinkronisasi lalu tekan "Kirim ke Spreadsheet".`,
           'info',
           'Pemulihan Lokal Sukses'
         );
@@ -2240,8 +2566,9 @@ export default function App() {
         'air_system_checkpoint_v5'
       ].forEach(key => localStorage.removeItem(key));
     } catch {}
-    clearOfflineQueue();
+    clearOfflineQueue(false);
     clearOfflineDeadLetters();
+    setDeadLetterCount(0);
     clearPrivatePhotoCache();
 
     setCustomers(INITIAL_CUSTOMERS);
@@ -2327,12 +2654,41 @@ export default function App() {
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans">
       <div className="sticky top-0 z-40">
         {outdatedBackendBanner}
+        {deadLetterCount > 0 && (
+          <div
+            role="alert"
+            className="w-full bg-amber-950/95 border-b border-amber-500/60 text-amber-100 px-4 sm:px-6 py-2.5"
+          >
+            <div className="w-full max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-2.5 text-xs">
+              <div className="flex items-start sm:items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
+                <p className="leading-snug">
+                  <strong className="font-bold text-amber-200">{deadLetterCount} aksi offline ditolak server</strong>{' '}
+                  dan gagal disinkronkan. Tarik ulang data server untuk menyelaraskan tampilan.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  clearOfflineDeadLetters();
+                  setDeadLetterCount(0);
+                  void pullLatestDataFromCloud({ force: true, silent: false });
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold shrink-0 transition-colors"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Tarik Ulang Data Server</span>
+              </button>
+            </div>
+          </div>
+        )}
         <Header
           settings={settings}
           currentUser={currentUser}
           onLogout={handleLogout}
           isSyncing={isAutoSyncing}
           onManualSync={() => void pullLatestDataFromCloud({ force: true, silent: false })}
+          pendingSyncCount={pendingSyncCount}
         />
       </div>
       <div className="flex-1 flex w-full max-w-[1600px] mx-auto">
@@ -2355,7 +2711,7 @@ export default function App() {
         {isAdmin && isRolloverModalOpen && <PeriodeRolloverModal settings={settings} customers={customers} meterRecords={meterRecords} onConfirmRollover={handleConfirmRollover} onClose={() => setIsRolloverModalOpen(false)} />}
         <UserGuideModal isOpen={isGuideModalOpen} onClose={() => setIsGuideModalOpen(false)} />
         {isAdmin && <CashReconciliationModal isOpen={isReconciliationModalOpen} onClose={() => setIsReconciliationModalOpen(false)} transactions={transactions} customers={customers} settings={settings} onReconcileCash={handleReconcileCash} />}
-        {isAdmin && <SyncModal isOpen={isSyncModalOpen} onClose={() => setIsSyncModalOpen(false)} syncConfig={syncConfig} onUpdateSyncConfig={setSyncConfig} customers={customers} meterRecords={meterRecords} transactions={transactions} settings={settings} onApplySyncedData={handleApplySyncedData} onDownloadSheet={handleDownloadSheet} authToken={currentUser.token} userRole={currentUser.role} isBackendOutdated={isBackendOutdated} onApiVersionDetected={updateBackendApiVersion} />}
+        {isAdmin && <SyncModal isOpen={isSyncModalOpen} onClose={() => setIsSyncModalOpen(false)} syncConfig={syncConfig} onUpdateSyncConfig={setSyncConfig} customers={customers} meterRecords={meterRecords} transactions={transactions} settings={settings} onApplySyncedData={handleApplySyncedData} onDownloadSheet={handleDownloadSheet} authToken={currentUser.token} userRole={currentUser.role} isBackendOutdated={isBackendOutdated} onApiVersionDetected={updateBackendApiVersion} onPushSuccess={() => { hasPendingLocalRestoreRef.current = false; }} />}
       </Suspense>
       {centerPopup.isOpen && (
         <div

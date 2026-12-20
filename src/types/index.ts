@@ -159,6 +159,7 @@ export interface AppUser {
   passwordHash?: string;
   createdAt?: string;
   lastActive?: string;
+  lastOnlineLoginAt?: string;
 }
 
 export interface AuthSessionUser {

@@ -127,6 +127,13 @@ function formatDateTimeInJakarta(date: Date): string {
 
 const pad2 = (n: number | string): string => String(n).padStart(2, '0');
 
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
+  if (year < 1900 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
+}
+
 export function formatTanggal(value?: unknown): string {
   if (value === null || value === undefined) return '';
 
@@ -151,12 +158,11 @@ export function formatTanggal(value?: unknown): string {
     const year = parseInt(ymdMatch[1], 10);
     const month = parseInt(ymdMatch[2], 10);
     const day = parseInt(ymdMatch[3], 10);
-    if (year >= 1900 && month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-      const hh = ymdMatch[4] !== undefined ? pad2(parseInt(ymdMatch[4], 10)) : '00';
-      const mm = ymdMatch[5] !== undefined ? pad2(parseInt(ymdMatch[5], 10)) : '00';
-      const ss = ymdMatch[6] !== undefined ? pad2(parseInt(ymdMatch[6], 10)) : '00';
-      return `${year}-${pad2(month)}-${pad2(day)} ${hh}:${mm}:${ss}`;
-    }
+    if (!isValidCalendarDate(year, month, day)) return '';
+    const hh = ymdMatch[4] !== undefined ? pad2(parseInt(ymdMatch[4], 10)) : '00';
+    const mm = ymdMatch[5] !== undefined ? pad2(parseInt(ymdMatch[5], 10)) : '00';
+    const ss = ymdMatch[6] !== undefined ? pad2(parseInt(ymdMatch[6], 10)) : '00';
+    return `${year}-${pad2(month)}-${pad2(day)} ${hh}:${mm}:${ss}`;
   }
 
   // 2. "DD/MM/YYYY" or "DD-MM-YYYY" with optional "HH:mm[:ss]"
@@ -167,12 +173,11 @@ export function formatTanggal(value?: unknown): string {
     const day = parseInt(dmyMatch[1], 10);
     const month = parseInt(dmyMatch[2], 10);
     const year = parseInt(dmyMatch[3], 10);
-    if (year >= 1900 && month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-      const hh = dmyMatch[4] !== undefined ? pad2(parseInt(dmyMatch[4], 10)) : '00';
-      const mm = dmyMatch[5] !== undefined ? pad2(parseInt(dmyMatch[5], 10)) : '00';
-      const ss = dmyMatch[6] !== undefined ? pad2(parseInt(dmyMatch[6], 10)) : '00';
-      return `${year}-${pad2(month)}-${pad2(day)} ${hh}:${mm}:${ss}`;
-    }
+    if (!isValidCalendarDate(year, month, day)) return '';
+    const hh = dmyMatch[4] !== undefined ? pad2(parseInt(dmyMatch[4], 10)) : '00';
+    const mm = dmyMatch[5] !== undefined ? pad2(parseInt(dmyMatch[5], 10)) : '00';
+    const ss = dmyMatch[6] !== undefined ? pad2(parseInt(dmyMatch[6], 10)) : '00';
+    return `${year}-${pad2(month)}-${pad2(day)} ${hh}:${mm}:${ss}`;
   }
 
   // 3. Long JS Date string e.g. "Thu Dec 10 2026 21:26:39 GMT+0700 (Waktu Indonesia Barat)"
@@ -180,7 +185,15 @@ export function formatTanggal(value?: unknown): string {
   const stripped = raw.replace(/\s*\([^)]*\)\s*$/, '').trim();
   const hasExplicitTz = /(?:GMT|UTC|[+-]\d{2}:?\d{2}|Z)\b/i.test(stripped);
 
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(stripped) || hasExplicitTz) {
+  const isoPrefixMatch = stripped.match(/^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}/);
+  if (isoPrefixMatch) {
+    const y = parseInt(isoPrefixMatch[1], 10);
+    const m = parseInt(isoPrefixMatch[2], 10);
+    const d = parseInt(isoPrefixMatch[3], 10);
+    if (!isValidCalendarDate(y, m, d)) return '';
+  }
+
+  if (isoPrefixMatch || hasExplicitTz) {
     const parsed = new Date(stripped);
     if (!isNaN(parsed.getTime())) {
       return formatDateTimeInJakarta(parsed);
@@ -195,7 +208,8 @@ export function formatTanggal(value?: unknown): string {
     const monthNum = SHORT_MONTH_MAP[jsLongMatch[1].toLowerCase()];
     const dayNum = parseInt(jsLongMatch[2], 10);
     const yearNum = parseInt(jsLongMatch[3], 10);
-    if (monthNum && dayNum >= 1 && dayNum <= 31 && yearNum >= 1900) {
+    if (monthNum) {
+      if (!isValidCalendarDate(yearNum, monthNum, dayNum)) return '';
       if (hasExplicitTz) {
         const parsedAlt = new Date(stripped);
         if (!isNaN(parsedAlt.getTime())) {
@@ -452,5 +466,22 @@ export function isSafeMeterPhotoRef(src?: string | null): string | undefined {
 export function isRevisionLogMethod(metode?: string | null): boolean {
   const normalized = String(metode || '').trim().toUpperCase();
   return normalized === 'REVISI METER' || normalized === 'REVISI PEMBAYARAN';
+}
+
+export function isValidGasWebAppUrl(raw?: string | null): boolean {
+  if (!raw || typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    return (
+      parsed.protocol === 'https:' &&
+      (host === 'script.google.com' || host === 'script.googleusercontent.com') &&
+      /\/exec\/?$/.test(parsed.pathname)
+    );
+  } catch {
+    return false;
+  }
 }
 

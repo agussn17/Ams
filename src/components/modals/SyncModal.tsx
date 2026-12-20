@@ -16,10 +16,9 @@ import {
   Radio
 } from 'lucide-react';
 import { GoogleSyncConfig, Customer, MeterRecord, PaymentTransaction, SystemSettings, UserRole } from '../../types';
-import { copyTextToClipboard, formatPeriode, formatTanggal, formatRupiah } from '../../utils/formatters';
+import { copyTextToClipboard, formatPeriode, formatTanggal, formatRupiah, isValidGasWebAppUrl } from '../../utils/formatters';
 import { filterTransactionsByPeriod } from '../../utils/periodReports';
 import { flushOfflineActions, hasPendingOfflineActions } from '../../utils/offlineSync';
-import { API_GS_CODE, CODE_GS_CODE, MIGRASI_GS_CODE, SETUP_GS_CODE } from '../../utils/appsScriptCode';
 
 interface SyncModalProps {
   isOpen: boolean;
@@ -41,6 +40,7 @@ interface SyncModalProps {
   userRole?: UserRole;
   isBackendOutdated?: boolean;
   onApiVersionDetected?: (apiVersion: unknown) => void;
+  onPushSuccess?: () => void;
 }
 
 export const SyncModal: React.FC<SyncModalProps> = ({
@@ -57,7 +57,8 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   authToken = '',
   userRole = 'admin',
   isBackendOutdated = false,
-  onApiVersionDetected
+  onApiVersionDetected,
+  onPushSuccess
 }) => {
   const [urlInput, setUrlInput] = useState(syncConfig.webAppUrl || '');
   const [activeMode, setActiveMode] = useState<'sync' | 'guide'>('sync');
@@ -73,8 +74,32 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     message: ''
   });
   const [copiedScript, setCopiedScript] = useState<'setup' | 'code' | 'api' | 'migrasi' | null>(null);
+  const [scriptCodes, setScriptCodes] = useState<{
+    SETUP_GS_CODE: string;
+    CODE_GS_CODE: string;
+    API_GS_CODE: string;
+    MIGRASI_GS_CODE: string;
+  } | null>(null);
   const [pushMode, setPushMode] = useState<'append-missing' | 'replace-master'>('append-missing');
   const [confirmPhrase, setConfirmPhrase] = useState('');
+
+  useEffect(() => {
+    if (activeMode !== 'guide' || scriptCodes) return;
+    let cancelled = false;
+    void import('../../utils/appsScriptCode').then((mod) => {
+      if (!cancelled) {
+        setScriptCodes({
+          SETUP_GS_CODE: mod.SETUP_GS_CODE,
+          CODE_GS_CODE: mod.CODE_GS_CODE,
+          API_GS_CODE: mod.API_GS_CODE,
+          MIGRASI_GS_CODE: mod.MIGRASI_GS_CODE
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeMode, scriptCodes]);
 
   useEffect(() => {
     if (isOpen) {
@@ -129,11 +154,11 @@ export const SyncModal: React.FC<SyncModalProps> = ({
       });
       return;
     }
-    if (!/^https?:\/\//i.test(targetUrl)) {
+    if (!isValidGasWebAppUrl(targetUrl)) {
       setSyncStatus({
         type: 'warning',
         title: 'URL Tidak Valid',
-        message: 'URL Web App harus diawali dengan https:// atau http://'
+        message: 'URL Web App harus menggunakan https://script.google.com/.../exec yang valid.'
       });
       return;
     }
@@ -265,11 +290,11 @@ export const SyncModal: React.FC<SyncModalProps> = ({
       });
       return;
     }
-    if (!/^https?:\/\//i.test(targetUrl)) {
+    if (!isValidGasWebAppUrl(targetUrl)) {
       setSyncStatus({
         type: 'warning',
         title: 'URL Tidak Valid',
-        message: 'URL Web App harus diawali dengan https:// atau http://'
+        message: 'URL Web App harus menggunakan https://script.google.com/.../exec yang valid.'
       });
       return;
     }
@@ -397,6 +422,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
         title: 'Kirim Data Berhasil!',
         message: resData?.message || `Seluruh data (${customers.length} pelanggan, ${transactions.length} transaksi) berhasil dikirimkan ke Google Spreadsheet Anda!`
       });
+      onPushSuccess?.();
     } catch (err: any) {
       console.error('Gagal kirim data:', err);
       setSyncStatus({
@@ -715,29 +741,33 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
-                      onClick={() => handleCopyScript(SETUP_GS_CODE, 'setup')}
-                      className="bg-slate-700 hover:bg-slate-600 text-cyan-300 border border-slate-600 text-[11px] font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1 transition-colors"
+                      disabled={!scriptCodes}
+                      onClick={() => scriptCodes && handleCopyScript(scriptCodes.SETUP_GS_CODE, 'setup')}
+                      className="bg-slate-700 hover:bg-slate-600 text-cyan-300 border border-slate-600 text-[11px] font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {copiedScript === 'setup' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                       <span>{copiedScript === 'setup' ? 'Setup.gs Tersalin!' : 'Salin Setup.gs'}</span>
                     </button>
                     <button
-                      onClick={() => handleCopyScript(CODE_GS_CODE, 'code')}
-                      className="bg-slate-700 hover:bg-slate-600 text-cyan-300 border border-slate-600 text-[11px] font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1 transition-colors"
+                      disabled={!scriptCodes}
+                      onClick={() => scriptCodes && handleCopyScript(scriptCodes.CODE_GS_CODE, 'code')}
+                      className="bg-slate-700 hover:bg-slate-600 text-cyan-300 border border-slate-600 text-[11px] font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {copiedScript === 'code' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                       <span>{copiedScript === 'code' ? 'Code.gs Tersalin!' : 'Salin Code.gs'}</span>
                     </button>
                     <button
-                      onClick={() => handleCopyScript(API_GS_CODE, 'api')}
-                      className="bg-cyan-600 hover:bg-cyan-500 text-white text-[11px] font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1 transition-colors"
+                      disabled={!scriptCodes}
+                      onClick={() => scriptCodes && handleCopyScript(scriptCodes.API_GS_CODE, 'api')}
+                      className="bg-cyan-600 hover:bg-cyan-500 text-white text-[11px] font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {copiedScript === 'api' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                       <span>{copiedScript === 'api' ? 'Api.gs Tersalin!' : 'Salin Api.gs'}</span>
                     </button>
                     <button
-                      onClick={() => handleCopyScript(MIGRASI_GS_CODE, 'migrasi')}
-                      className="bg-slate-700 hover:bg-slate-600 text-amber-300 border border-slate-600 text-[11px] font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1 transition-colors"
+                      disabled={!scriptCodes}
+                      onClick={() => scriptCodes && handleCopyScript(scriptCodes.MIGRASI_GS_CODE, 'migrasi')}
+                      className="bg-slate-700 hover:bg-slate-600 text-amber-300 border border-slate-600 text-[11px] font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {copiedScript === 'migrasi' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                       <span>{copiedScript === 'migrasi' ? 'Migrasi.gs Tersalin!' : 'Salin Migrasi.gs'}</span>

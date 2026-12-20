@@ -1,6 +1,7 @@
 import { extractDriveFileId } from './formatters';
 
 export const MAX_METER_PHOTO_BYTES = 400 * 1024;
+export const MAX_METER_PHOTO_BASE64_CHARS = 546140;
 export const DEFAULT_METER_PHOTO_MAX_DIM = 800;
 export const DEFAULT_METER_PHOTO_QUALITY = 0.65;
 const MAX_CACHE_ENTRIES = 60;
@@ -103,6 +104,12 @@ export function compressMeterPhoto(
             return;
           }
 
+          const commaIdx = dataUrl.indexOf(',');
+          const cleanB64 = (commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl).replace(/\s+/g, '');
+          if (!cleanB64 || cleanB64.length > MAX_METER_PHOTO_BASE64_CHARS) {
+            reject(new Error('Ukuran foto setelah kompresi melebihi batas maksimal 400 KB. Pilih foto lain.'));
+            return;
+          }
           const sizeBytes = estimateBase64Bytes(dataUrl);
           if (sizeBytes > MAX_METER_PHOTO_BYTES) {
             reject(new Error('Ukuran foto setelah kompresi melebihi batas maksimal 400 KB. Pilih foto lain.'));

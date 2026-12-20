@@ -39,7 +39,7 @@ import {
   SystemSettings,
   UserRole
 } from '../../types';
-import { formatPeriode, formatRupiah } from '../../utils/formatters';
+import { formatPeriode, formatRupiah, isValidGasWebAppUrl } from '../../utils/formatters';
 import { filterTransactionsByPeriod } from '../../utils/periodReports';
 import { MIN_PASSWORD_LENGTH, validateNewPassword } from '../../utils/auth';
 import { usePwaInstall } from '../../hooks/usePwaInstall';
@@ -139,6 +139,9 @@ export const SettingView: React.FC<SettingViewProps> = ({
   const [webAppUrlInput, setWebAppUrlInput] = useState(syncConfig.webAppUrl || '');
   const [isWebAppUrlEditable, setIsWebAppUrlEditable] = useState(false);
   const [isGasAccordionOpen, setIsGasAccordionOpen] = useState(false);
+  const [isBusinessAccordionOpen, setIsBusinessAccordionOpen] = useState(false);
+  const [isUsersAccordionOpen, setIsUsersAccordionOpen] = useState(false);
+  const [isBackupAccordionOpen, setIsBackupAccordionOpen] = useState(false);
   const [activeMobileSection, setActiveMobileSection] = useState<'operational' | 'business' | 'system'>('operational');
   const [isDeveloperAccordionOpen, setIsDeveloperAccordionOpen] = useState(false);
   const [activityClock, setActivityClock] = useState(Date.now());
@@ -239,8 +242,8 @@ export const SettingView: React.FC<SettingViewProps> = ({
   const handleSaveSync = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanedUrl = webAppUrlInput.trim();
-    if (cleanedUrl && !/^https?:\/\//i.test(cleanedUrl)) {
-      onShowToast?.('URL Web App harus diawali dengan https:// atau http://.', 'error', 'URL Tidak Valid');
+    if (cleanedUrl && !isValidGasWebAppUrl(cleanedUrl)) {
+      onShowToast?.('URL Web App harus menggunakan https://script.google.com/.../exec yang valid.', 'error', 'URL Tidak Valid');
       return;
     }
     onUpdateSyncConfig({
@@ -809,13 +812,38 @@ export const SettingView: React.FC<SettingViewProps> = ({
       {/* Main 2-Column Content */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
         {/* Kolom Kiri: Profil Usaha & Tarif */}
-        <div className={`${activeMobileSection === 'business' ? '' : 'hidden'} md:block bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4`}>
-          <div className="border-b border-slate-800 pb-3">
-            <h3 className="font-semibold text-base text-white">Profil Usaha &amp; Tarif Air</h3>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Perubahan tarif hanya berlaku untuk pelanggan yang meternya belum dicatat; tagihan yang sudah dicatat tetap memakai tarif saat pencatatan.
-            </p>
-          </div>
+        <div className={`${activeMobileSection === 'business' ? '' : 'hidden'} md:block bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden`}>
+          <button
+            type="button"
+            onClick={() => setIsBusinessAccordionOpen(prev => !prev)}
+            aria-expanded={isBusinessAccordionOpen}
+            className="w-full p-5 flex items-center justify-between gap-3 text-left hover:bg-slate-800/40 transition-colors cursor-pointer"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-lg bg-slate-800 text-cyan-400 flex items-center justify-center shrink-0">
+                <Settings className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="font-semibold text-sm text-white">
+                  Profil Usaha &amp; Tarif Air
+                </h3>
+                <p className="text-xs text-slate-400 truncate mt-0.5">
+                  Tarif {formatRupiah(settings.tarifDefault)}/m³ · Klik untuk ubah profil &amp; tarif
+                </p>
+              </div>
+            </div>
+            <ChevronDown
+              className={`w-4 h-4 text-slate-400 shrink-0 transition-transform duration-200 ${
+                isBusinessAccordionOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          {isBusinessAccordionOpen && (
+          <div className="px-5 pb-5 pt-3 border-t border-slate-800 space-y-4">
+          <p className="text-xs text-slate-400">
+            Perubahan tarif hanya berlaku untuk pelanggan yang meternya belum dicatat; tagihan yang sudah dicatat tetap memakai tarif saat pencatatan.
+          </p>
 
           {savedSuccess && (
             <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
@@ -1012,29 +1040,53 @@ export const SettingView: React.FC<SettingViewProps> = ({
               <span>Simpan Perubahan Setting</span>
             </button>
           </form>
+          </div>
+          )}
         </div>
 
         {/* Kolom Kanan: Manajemen Pengguna + Backup JSON + Google Apps Script */}
         <div className="contents md:block md:space-y-6">
           {/* Card Manajemen Pengguna (Admin Only) */}
           {(!currentUser || currentUser.role === 'admin') && (
-            <div className={`${activeMobileSection === 'business' ? '' : 'hidden'} md:block bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4`}>
-              <div className="flex items-center justify-between gap-3 border-b border-slate-800 pb-3">
-                <div>
-                  <h3 className="font-semibold text-base text-white flex items-center gap-2">
-                    <Users className="w-4 h-4 text-cyan-400" />
-                    <span>Manajemen Pengguna</span>
-                  </h3>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    Tambahkan akun Petugas lapangan atau Admin pengelola sistem.
-                  </p>
+            <div className={`${activeMobileSection === 'business' ? '' : 'hidden'} md:block bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden`}>
+              <button
+                type="button"
+                onClick={() => setIsUsersAccordionOpen(prev => !prev)}
+                aria-expanded={isUsersAccordionOpen}
+                className="w-full p-5 flex items-center justify-between gap-3 text-left hover:bg-slate-800/40 transition-colors cursor-pointer"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-lg bg-slate-800 text-cyan-400 flex items-center justify-center shrink-0">
+                    <Users className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="font-semibold text-sm text-white">
+                      Manajemen Pengguna
+                    </h3>
+                    <p className="text-xs text-slate-400 truncate mt-0.5">
+                      {users.length} akun terdaftar · Klik untuk tambah atau kelola user
+                    </p>
+                  </div>
                 </div>
+                <ChevronDown
+                  className={`w-4 h-4 text-slate-400 shrink-0 transition-transform duration-200 ${
+                    isUsersAccordionOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {isUsersAccordionOpen && (
+              <div className="px-5 pb-5 pt-3 border-t border-slate-800 space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-xs text-slate-400">
+                  Tambahkan akun Petugas lapangan atau Admin pengelola sistem.
+                </p>
                 {onRefreshUsers && syncConfig.webAppUrl && (
                   <button
                     type="button"
                     onClick={handleRefreshUsersClick}
                     disabled={isRefreshingUsers}
-                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 text-cyan-400 ${isRefreshingUsers ? 'animate-spin' : ''}`} />
                     <span>Sync Users</span>
@@ -1325,20 +1377,44 @@ export const SettingView: React.FC<SettingViewProps> = ({
                   </table>
                 </div>
               </div>
+              </div>
+              )}
             </div>
           )}
 
           {/* Card Backup & Import JSON */}
-          <div className={`${activeMobileSection === 'system' ? '' : 'hidden'} md:block bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4`}>
-            <div className="border-b border-slate-800 pb-3">
-              <h3 className="font-semibold text-base text-white flex items-center gap-2">
-                <Database className="w-4 h-4 text-emerald-400" />
-                <span>Cadangan Data (Backup JSON)</span>
-              </h3>
-              <p className="text-xs text-slate-400 mt-0.5">
+          <div className={`${activeMobileSection === 'system' ? '' : 'hidden'} md:block bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden`}>
+            <button
+              type="button"
+              onClick={() => setIsBackupAccordionOpen(prev => !prev)}
+              aria-expanded={isBackupAccordionOpen}
+              className="w-full p-5 flex items-center justify-between gap-3 text-left hover:bg-slate-800/40 transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-lg bg-slate-800 text-emerald-400 flex items-center justify-center shrink-0">
+                  <Database className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-semibold text-sm text-white">
+                    Cadangan Data (Backup JSON)
+                  </h3>
+                  <p className="text-xs text-slate-400 truncate mt-0.5">
+                    {customers.length} pelanggan · Ekspor, impor JSON, atau reset data
+                  </p>
+                </div>
+              </div>
+              <ChevronDown
+                className={`w-4 h-4 text-slate-400 shrink-0 transition-transform duration-200 ${
+                  isBackupAccordionOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {isBackupAccordionOpen && (
+            <div className="px-5 pb-5 pt-3 border-t border-slate-800 space-y-4">
+              <p className="text-xs text-slate-400">
                 Simpan salinan data ke file JSON atau pulihkan data dari file cadangan Anda.
               </p>
-            </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-950 border border-slate-800 p-3 rounded-xl text-xs">
               <div>
@@ -1405,6 +1481,8 @@ export const SettingView: React.FC<SettingViewProps> = ({
                 <span>Reset Data Default</span>
               </button>
             </div>
+            </div>
+            )}
           </div>
 
           {/* Accordion Koneksi Google Apps Script URL */}

@@ -75,6 +75,9 @@ function dispatchStorageFull(queueLength: number, message: string): void {
 export function saveOfflineQueue(items: OfflineActionItem[], emitQuotaEvent = true): boolean {
   try {
     localStorage.setItem(QUEUE_KEY, JSON.stringify(items));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('offline-queue-changed'));
+    }
     return true;
   } catch (err: any) {
     const isQuotaExceeded =
@@ -303,6 +306,14 @@ export function hasPendingOfflineActions(): boolean {
   );
 }
 
+/** Hitung jumlah antrean offline milik akun saat ini yang belum terkirim. */
+export function getPendingOfflineCountForCurrentUser(): number {
+  const me = (context.username || '').trim().toLowerCase();
+  return loadOfflineQueue().filter(
+    item => !item.username || !me || item.username.trim().toLowerCase() === me
+  ).length;
+}
+
 /** Cek apakah sedang ada aksi tulis yang masih berjalan (in-flight) ke server. */
 export function hasInflightActions(): boolean {
   return inflightActionCount > 0 || activeFlush !== null;
@@ -317,10 +328,28 @@ export function clearOfflineDeadLetters(): void {
   }
 }
 
-/** Bersihkan seluruh antrean aksi offline yang belum terkirim saat reset data total. */
-export function clearOfflineQueue(): void {
+/** Bersihkan antrean aksi offline yang belum terkirim (default: hanya milik akun saat ini). */
+export function clearOfflineQueue(onlyCurrentUser = true): void {
   try {
+    const me = (context.username || '').trim().toLowerCase();
+    if (onlyCurrentUser && me) {
+      const remaining = loadOfflineQueue().filter(
+        item => Boolean(item.username && item.username.trim().toLowerCase() !== me)
+      );
+      if (remaining.length === 0) {
+        localStorage.removeItem(QUEUE_KEY);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('offline-queue-changed'));
+        }
+      } else {
+        saveOfflineQueue(remaining, false);
+      }
+      return;
+    }
     localStorage.removeItem(QUEUE_KEY);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('offline-queue-changed'));
+    }
   } catch {
     // ignore storage errors
   }

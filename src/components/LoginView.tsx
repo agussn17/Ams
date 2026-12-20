@@ -22,6 +22,7 @@ import {
   validateNewPassword,
   verifyLocalUserPassword
 } from '../utils/auth';
+import { isValidGasWebAppUrl } from '../utils/formatters';
 import { ThemeSwitcher } from './ThemeSwitcher';
 import { usePwaInstall } from '../hooks/usePwaInstall';
 
@@ -32,15 +33,6 @@ interface LoginViewProps {
   onSaveWebAppUrl?: (url: string) => void;
 }
 
-function isValidHttpUrl(raw: string): boolean {
-  try {
-    const parsed = new URL(raw);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
-  } catch {
-    return false;
-  }
-}
-
 export const LoginView: React.FC<LoginViewProps> = ({
   webAppUrl,
   localUsers,
@@ -48,7 +40,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
   onSaveWebAppUrl
 }) => {
   const normalizedUrl = (webAppUrl || '').trim();
-  const hasValidRemote = isValidHttpUrl(normalizedUrl);
+  const hasValidRemote = isValidGasWebAppUrl(normalizedUrl);
   const needsFirstRunSetup = !hasValidRemote && localUsers.length === 0;
   const { canInstall, promptInstall } = usePwaInstall();
 
@@ -62,11 +54,23 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [showRemoteConnect, setShowRemoteConnect] = useState(false);
   const [remoteUrlInput, setRemoteUrlInput] = useState(normalizedUrl);
 
-  const authenticateLocally = async (cleanUser: string, rawPass: string): Promise<AuthSessionUser | null> => {
+  const authenticateLocally = async (
+    cleanUser: string,
+    rawPass: string,
+    enforceOnlineGrace: boolean
+  ): Promise<AuthSessionUser | null> => {
     const target = localUsers.find(
       (u) => u.username.trim().toLowerCase() === cleanUser.toLowerCase()
     );
     if (!target) return null;
+    if (enforceOnlineGrace) {
+      const lastOnlineRaw = typeof target.lastOnlineLoginAt === 'string' ? target.lastOnlineLoginAt.trim() : '';
+      const lastOnlineTime = lastOnlineRaw ? new Date(lastOnlineRaw).getTime() : NaN;
+      const maxGraceMs = 7 * 24 * 60 * 60 * 1000;
+      if (!Number.isFinite(lastOnlineTime) || Date.now() - lastOnlineTime > maxGraceMs) {
+        return null;
+      }
+    }
     const isMatch = await verifyLocalUserPassword(rawPass, target);
     if (!isMatch) return null;
     return stripUserSecrets(target);
@@ -75,8 +79,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const handleSaveRemoteUrl = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = remoteUrlInput.trim();
-    if (!isValidHttpUrl(cleaned)) {
-      setErrorMessage('Masukkan URL Web App Google Apps Script yang valid (diawali https://).');
+    if (!isValidGasWebAppUrl(cleaned)) {
+      setErrorMessage('Masukkan URL Web App Google Apps Script yang valid (https://script.google.com/.../exec).');
       return;
     }
     setErrorMessage('');
@@ -172,19 +176,19 @@ export const LoginView: React.FC<LoginViewProps> = ({
         setIsSubmitting(false);
         return;
       } catch {
-        const localMatch = await authenticateLocally(cleanUser, password);
+        const localMatch = await authenticateLocally(cleanUser, password, true);
         if (localMatch) {
           onLoginSuccess(localMatch);
           setIsSubmitting(false);
           return;
         }
-        setErrorMessage('Gagal terhubung ke server. Username atau password salah, atau akun belum pernah login online di perangkat ini.');
+        setErrorMessage('Gagal terhubung ke server. Username atau password salah, atau masa login offline 7 hari telah habis — silakan login online.');
         setIsSubmitting(false);
         return;
       }
     }
 
-    const localMatch = await authenticateLocally(cleanUser, password);
+    const localMatch = await authenticateLocally(cleanUser, password, false);
     if (localMatch) {
       onLoginSuccess(localMatch);
     } else {

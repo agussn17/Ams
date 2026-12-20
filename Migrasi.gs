@@ -33,7 +33,7 @@ function migrasiV2(dryRun) {
   var backupName = "";
 
   // 1. Backup spreadsheet sebelum modifikasi
-  var stamp = Utilities.formatDate(new Date(), "GMT+7", "yyyyMMdd-HHmmss");
+  var stamp = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyyMMdd-HHmmss");
   var plannedBackupName = "BACKUP_MIGRASI_V2_" + stamp;
   if (isDryRun) {
     steps.push("[DRY-RUN] Akan membuat salinan backup: " + plannedBackupName);

@@ -10,6 +10,7 @@ interface HeaderProps {
   onLogout?: () => void;
   isSyncing?: boolean;
   onManualSync?: () => void;
+  pendingSyncCount?: number;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -17,7 +18,8 @@ export const Header: React.FC<HeaderProps> = ({
   currentUser,
   onLogout,
   isSyncing = false,
-  onManualSync
+  onManualSync,
+  pendingSyncCount = 0
 }) => {
   const displayPeriode = formatPeriode(settings.periodeAktif) || settings.periodeAktif;
   const isAdmin = currentUser?.role === 'admin';
@@ -56,15 +58,25 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
 
             {currentUser && onManualSync && (
-              <button
-                type="button"
-                onClick={onManualSync}
-                disabled={isSyncing}
-                title="Sinkronkan data terbaru dari server"
-                className="p-1.5 sm:p-2 rounded-xl bg-slate-800/90 hover:bg-cyan-600/20 hover:border-cyan-500/40 text-cyan-400 border border-slate-700 transition-colors cursor-pointer disabled:opacity-60"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={onManualSync}
+                  disabled={isSyncing}
+                  title="Sinkronkan data terbaru dari server"
+                  className="p-1.5 sm:p-2 rounded-xl bg-slate-800/90 hover:bg-cyan-600/20 hover:border-cyan-500/40 text-cyan-400 border border-slate-700 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+                </button>
+                {pendingSyncCount > 0 && (
+                  <span
+                    title={`${pendingSyncCount} aksi offline menunggu sinkronisasi`}
+                    className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] font-bold tabular-nums leading-none"
+                  >
+                    {pendingSyncCount}
+                  </span>
+                )}
+              </div>
             )}
           </div>
 

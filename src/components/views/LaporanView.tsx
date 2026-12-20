@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   FileText,
   Download,
@@ -14,7 +14,8 @@ import {
   History,
   FolderArchive,
   Scale,
-  RefreshCw
+  RefreshCw,
+  ChevronDown
 } from 'lucide-react';
 import {
   ArchivedPeriodReport,
@@ -71,6 +72,8 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
   const [selectedPeriodId, setSelectedPeriodId] = useState<string>('ACTIVE');
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
   const [isCopiedGroup, setIsCopiedGroup] = useState(false);
+  const [isPaymentDetailOpen, setIsPaymentDetailOpen] = useState(false);
+  const [isReconciliationDetailOpen, setIsReconciliationDetailOpen] = useState(false);
 
   // Build available reports: Active period + archived/reconstructed previous months (Petugas hanya periode aktif)
   const periodOptions = useMemo(() => {
@@ -88,6 +91,30 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
     if (!isAdmin) return periodOptions[0];
     return periodOptions.find(p => p.id === selectedPeriodId) || periodOptions[0];
   }, [periodOptions, selectedPeriodId, isAdmin]);
+
+  const requestedHistoryPeriodsRef = useRef<Set<string>>(new Set());
+  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+
+  useEffect(() => {
+    if (
+      !selectedReport ||
+      selectedReport.isActive ||
+      !hasOlderHistory ||
+      hasAllHistoryLoaded ||
+      !onLoadAllHistory ||
+      isLoadingAllHistory
+    ) {
+      return;
+    }
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return;
+    }
+    if (requestedHistoryPeriodsRef.current.has(selectedReport.id)) {
+      return;
+    }
+    requestedHistoryPeriodsRef.current.add(selectedReport.id);
+    onLoadAllHistory();
+  }, [selectedReport, hasOlderHistory, hasAllHistoryLoaded, onLoadAllHistory, isLoadingAllHistory]);
 
   const activeSettings = selectedReport.settings;
   const activeCustomers = selectedReport.customers;
@@ -151,7 +178,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
     const recordsToExport =
       searchTerm.trim() || statusFilter !== 'ALL' ? filteredRecords : activeMeters;
     const { exportLaporanPeriodToExcel } = await import('../../utils/sheetGenerator');
-    exportLaporanPeriodToExcel(
+    await exportLaporanPeriodToExcel(
       activeSettings,
       activeCustomers,
       recordsToExport,
@@ -169,7 +196,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
   const handleExportAllExcel = async () => {
     if (!isAdmin) return;
     const { exportAllPeriodsToExcel } = await import('../../utils/sheetGenerator');
-    exportAllPeriodsToExcel(
+    await exportAllPeriodsToExcel(
       settings.namaUsaha,
       periodOptions.map(p => {
         const cleanPeriod = formatPeriode(p.periode) || p.periode;
@@ -436,12 +463,32 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
         {!selectedReport.isActive && (
           <div className="p-2.5 bg-amber-500/10 border border-amber-500/30 rounded-xl text-[11px] text-amber-200 flex items-start gap-2">
             <History className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-            <div>
+            <div className="space-y-1">
               <span>
                 Anda sedang melihat laporan periode sebelumnya (<strong>{displayPeriode}</strong> — <em>{sourceLabel}</em>).
                 Seluruh data aktif bulan berjalan yang sudah Anda input <strong>tidak diubah sama sekali</strong>.
               </span>
+              {selectedReport.source === 'reconstructed' && (
+                <p className="text-amber-300/90">
+                  Catatan: Laporan ini direkonstruksi dari riwayat pembayaran yang tersedia karena belum ada snapshot arsip tutup periode untuk bulan ini.
+                </p>
+              )}
             </div>
+          </div>
+        )}
+
+        {!selectedReport.isActive && hasOlderHistory && !hasAllHistoryLoaded && (isLoadingAllHistory || !isOnline) && (
+          <div className={`p-2.5 rounded-xl text-[11px] flex items-center gap-2 border ${
+            isLoadingAllHistory
+              ? 'bg-cyan-500/10 border-cyan-500/30 text-cyan-200'
+              : 'bg-slate-800/80 border-slate-600 text-slate-300'
+          }`}>
+            <RefreshCw className={`w-4 h-4 shrink-0 ${isLoadingAllHistory ? 'animate-spin text-cyan-400' : 'text-amber-400'}`} />
+            <span>
+              {isLoadingAllHistory
+                ? 'Sedang memuat riwayat transaksi bulan lama dari server agar angka laporan akurat...'
+                : 'Sedang offline — riwayat transaksi bulan lama belum termuat penuh. Sambungkan internet untuk melihat total yang lengkap.'}
+            </span>
           </div>
         )}
       </div>
@@ -652,17 +699,32 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
       {/* Rincian Pembayaran Masuk Periode Terpilih */}
       {userRole !== 'pencatat' && (
       <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-lg">
-        <div className="px-4 py-3 bg-slate-950/70 border-b border-slate-800 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setIsPaymentDetailOpen(prev => !prev)}
+          aria-expanded={isPaymentDetailOpen}
+          className={`w-full px-4 py-3 bg-slate-950/70 hover:bg-slate-800/50 transition-colors flex items-center justify-between gap-2 text-left cursor-pointer ${
+            isPaymentDetailOpen ? 'border-b border-slate-800' : ''
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
             <History className="w-4 h-4 text-emerald-400 shrink-0" />
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-200">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-200 truncate">
               {isAdmin ? 'Rincian Transaksi Pembayaran Masuk' : 'Rincian Transaksi Pembayaran Anda'} — {displayPeriode}
             </h3>
           </div>
-          <span className="text-xs font-mono tabular-nums font-bold text-emerald-400 whitespace-nowrap">
-            {paymentTxs.length} Transaksi{isAdmin ? ` (${formatRupiah(totalPembayaranMasuk)})` : ''}
-          </span>
-        </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="text-xs font-mono tabular-nums font-bold text-emerald-400 whitespace-nowrap">
+              {paymentTxs.length} Transaksi{isAdmin ? ` (${formatRupiah(totalPembayaranMasuk)})` : ''}
+            </span>
+            <ChevronDown
+              className={`w-4 h-4 text-slate-400 shrink-0 transition-transform duration-200 ${
+                isPaymentDetailOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </div>
+        </button>
+        {isPaymentDetailOpen && (
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs text-slate-200">
             <thead className="bg-slate-950/40 text-slate-400 font-bold uppercase border-b border-slate-800">
@@ -709,28 +771,45 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
             </tbody>
           </table>
         </div>
+        )}
       </div>
       )}
 
       {/* Penyesuaian Rekonsiliasi Kas (Khusus Admin, terpisah dari Pembayaran Pelanggan) */}
       {isAdmin && reconciliationTxs.length > 0 && (
         <div className="bg-slate-900 border border-amber-500/40 rounded-xl overflow-hidden shadow-lg">
-          <div className="px-4 py-3 bg-amber-950/30 border-b border-amber-500/30 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setIsReconciliationDetailOpen(prev => !prev)}
+            aria-expanded={isReconciliationDetailOpen}
+            className={`w-full px-4 py-3 bg-amber-950/30 hover:bg-amber-950/50 transition-colors flex items-center justify-between gap-2 text-left cursor-pointer ${
+              isReconciliationDetailOpen ? 'border-b border-amber-500/30' : ''
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
               <Scale className="w-4 h-4 text-amber-400 shrink-0" />
-              <h3 className="text-xs font-bold uppercase tracking-wider text-amber-200">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-amber-200 truncate">
                 Penyesuaian Rekonsiliasi Kas — {displayPeriode}
               </h3>
             </div>
-            <span className={`text-xs font-mono tabular-nums font-bold whitespace-nowrap ${
-              totalPenyesuaianKas > 0 ? 'text-emerald-400' : totalPenyesuaianKas < 0 ? 'text-rose-400' : 'text-slate-300'
-            }`}>
-              {reconciliationTxs.length} Penyesuaian
-              {isAdmin
-                ? ` (${totalPenyesuaianKas > 0 ? '+' : totalPenyesuaianKas < 0 ? '-' : ''}${formatRupiah(Math.abs(totalPenyesuaianKas))})`
-                : ''}
-            </span>
-          </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className={`text-xs font-mono tabular-nums font-bold whitespace-nowrap ${
+                totalPenyesuaianKas > 0 ? 'text-emerald-400' : totalPenyesuaianKas < 0 ? 'text-rose-400' : 'text-slate-300'
+              }`}>
+                {reconciliationTxs.length} Penyesuaian
+                {isAdmin
+                  ? ` (${totalPenyesuaianKas > 0 ? '+' : totalPenyesuaianKas < 0 ? '-' : ''}${formatRupiah(Math.abs(totalPenyesuaianKas))})`
+                  : ''}
+              </span>
+              <ChevronDown
+                className={`w-4 h-4 text-amber-300 shrink-0 transition-transform duration-200 ${
+                  isReconciliationDetailOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </div>
+          </button>
+          {isReconciliationDetailOpen && (
+          <>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs text-slate-200">
               <thead className="bg-slate-950/40 text-slate-400 font-bold uppercase border-b border-slate-800">
@@ -777,6 +856,8 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
                 <strong className="font-mono text-emerald-400">{formatRupiah(totalKasMasuk)}</strong>
               </span>
             </div>
+          )}
+          </>
           )}
         </div>
       )}

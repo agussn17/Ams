@@ -42,7 +42,7 @@ function onOpen() {
 var ALLOWED_PAYMENT_METHODS = ["Tunai", "Transfer"];
 var MAX_OFFLINE_BACKDATE_DAYS = 7;
 var MAX_PHOTO_BYTES = 400 * 1024;
-var MAX_PHOTO_BASE64_CHARS = 560000;
+var MAX_PHOTO_BASE64_CHARS = 546140;
 var DEFAULT_BATAS_LONJAKAN = 40;
 var FOTO_ROOT_FOLDER_NAME = "FOTO METER AIR";
 var AUDIT_LOG_HEADERS = [
@@ -448,7 +448,7 @@ function validasiFotoBase64_(fotoDataUrl) {
     return { ok: false, message: "Format foto tidak didukung. Gunakan hanya JPEG, PNG, atau WebP." };
   }
   var rawB64 = trimmed.slice(commaIdx + 1);
-  if (!rawB64 || rawB64.length > 600000) {
+  if (!rawB64 || rawB64.length > 546140) {
     return { ok: false, message: "Ukuran foto melebihi batas maksimal 400 KB." };
   }
   var cleanB64 = rawB64.replace(/\s+/g, "");
@@ -504,6 +504,18 @@ function simpanFotoMeterKeDrive(idPelanggan, namaPelanggan, periodeText, fotoDat
     console.error("Gagal upload foto meter ke Drive (" + idPelanggan + "): " + errDrive.toString());
     return "";
   }
+}
+
+function hapusFotoMeterDrive_(fotoUrlOrId) {
+  if (!fotoUrlOrId) return;
+  try {
+    var fileId = typeof extractDriveFileIdGas_ === "function"
+      ? extractDriveFileIdGas_(fotoUrlOrId)
+      : "";
+    if (fileId) {
+      DriveApp.getFileById(fileId).setTrashed(true);
+    }
+  } catch (e) {}
 }
 
 function pastikanKalkulasiBarisMeter_(sheetInput, row, expectedPemakaian, expectedBiayaAir, expectedTotalTagihan) {
@@ -831,6 +843,8 @@ function revisiMeterPelanggan(idPelanggan, meterKiniBaru, alasan, petugas, meter
   var photoWarning = "";
   if (fotoMeter === "") {
     if (sheetInput.getMaxColumns() >= 11) {
+      var oldFotoClear = sheetInput.getRange(row, 11).getValue();
+      hapusFotoMeterDrive_(oldFotoClear);
       sheetInput.getRange(row, 11).setValue("");
     }
   } else if (isUploadingNewPhoto && validatedPhoto && validatedPhoto.ok) {
@@ -838,6 +852,10 @@ function revisiMeterPelanggan(idPelanggan, meterKiniBaru, alasan, petugas, meter
     var periodeAktif = sheetSetting ? sheetSetting.getRange("B3").getValue() : "";
     fotoUrl = simpanFotoMeterKeDrive(idPelanggan, nama, periodeAktif, "", validatedPhoto);
     if (fotoUrl) {
+      var oldFotoReplace = sheetInput.getMaxColumns() >= 11 ? sheetInput.getRange(row, 11).getValue() : "";
+      if (oldFotoReplace) {
+        hapusFotoMeterDrive_(oldFotoReplace);
+      }
       if (String(sheetInput.getRange(1, 11).getValue() || "").trim() === "") {
         sheetInput.getRange(1, 11).setValue("LINK FOTO")
           .setFontWeight("bold").setBackground("#0f172a").setFontColor("#38bdf8").setHorizontalAlignment("center");
@@ -955,6 +973,8 @@ function batalCatatMeter(idPelanggan, alasan) {
   sheetInput.getRange(row, 6).setFormula("=SETTING!$B$1");
   sheetInput.getRange(row, 8).setFormula("=IFERROR(VLOOKUP(A" + row + ";'DATA PELANGGAN'!$A$2:$E;4;FALSE); 0)");
   if (sheetInput.getMaxColumns() >= 11) {
+    var oldFotoBatal = sheetInput.getRange(row, 11).getValue();
+    hapusFotoMeterDrive_(oldFotoBatal);
     sheetInput.getRange(row, 11).setValue("");
   }
   SpreadsheetApp.flush();
@@ -1641,9 +1661,10 @@ function konfirmasiTutupPeriode() {
 function arsipkanPeriode(ss, periodeText) {
   // H3: bekukan INPUT METER & DATA PELANGGAN periode yang ditutup ke sheet arsip (nilai, bukan formula).
   // Idempoten: jika sheet arsip sudah ada, tidak dibuat ulang.
+  var cleanPeriode = formatPeriodeCode(periodeText);
   var pairs = [
-    ["INPUT METER", "ARSIP METER " + periodeText],
-    ["DATA PELANGGAN", "ARSIP PELANGGAN " + periodeText]
+    ["INPUT METER", "ARSIP METER " + cleanPeriode],
+    ["DATA PELANGGAN", "ARSIP PELANGGAN " + cleanPeriode]
   ];
   for (var p = 0; p < pairs.length; p++) {
     var src = ss.getSheetByName(pairs[p][0]);
@@ -1778,6 +1799,9 @@ function eksekusiTutupPeriode(expectedPeriod, requestedPeriod, fromApi) {
       alasan: "Tutup periode bulanan via menu sheet",
       meta: { source: "sheet-menu" }
     });
+  }
+  if (typeof cleanupExpiredSessions_ === "function") {
+    try { cleanupExpiredSessions_(); } catch (e) {}
   }
   return nextPeriodeText;
 }
@@ -2128,6 +2152,14 @@ function resetSemuaDataOperasional_(ss) {
     var lastCol = Math.max(1, sheet.getLastColumn());
     beforeCounts[name] = lastRow >= 2 ? lastRow - 1 : 0;
     if (lastRow >= 2) {
+      if (name === "INPUT METER" && sheet.getMaxColumns() >= 11 && lastCol >= 11) {
+        var photoColVals = sheet.getRange(2, 11, lastRow - 1, 1).getValues();
+        for (var pIdx = 0; pIdx < photoColVals.length; pIdx++) {
+          if (photoColVals[pIdx][0]) {
+            hapusFotoMeterDrive_(photoColVals[pIdx][0]);
+          }
+        }
+      }
       // clearContent() menjaga header baris 1, formatting angka/warna, dan struktur sheet.
       sheet.getRange(2, 1, lastRow - 1, lastCol).clearContent();
     }

@@ -17,7 +17,7 @@ import {
   RefreshCw
 } from 'lucide-react';
 import { Customer, MeterRecord, PaymentTransaction, SystemSettings, UserRole } from '../../types';
-import { formatPeriode, formatTanggal, formatRupiah, generateWhatsAppMessage, safeOpenWhatsApp } from '../../utils/formatters';
+import { formatPeriode, formatTanggal, formatRupiah, generateWhatsAppMessage, isRevisionLogMethod, safeOpenWhatsApp } from '../../utils/formatters';
 import { getTxMonthKey, keyToPeriodName, periodNameToKey } from '../../utils/periodReports';
 import { PaymentRevisionModal } from '../modals/PaymentRevisionModal';
 import { RevisionLogModal } from '../modals/RevisionLogModal';
@@ -104,8 +104,9 @@ export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
     : (selectedMonthKey === 'ALL' && isAdmin ? null : (selectedMonthKey === 'ALL' ? activeMonthKey : selectedMonthKey));
 
   const periodScopedTransactions = useMemo(() => {
-    if (!effectiveMonthKey) return transactions;
-    return transactions.filter(t => getTxMonthKey(t) === effectiveMonthKey);
+    const nonRevisionLogs = transactions.filter(t => !isRevisionLogMethod(t.metode));
+    if (!effectiveMonthKey) return nonRevisionLogs;
+    return nonRevisionLogs.filter(t => getTxMonthKey(t) === effectiveMonthKey);
   }, [transactions, effectiveMonthKey]);
 
   const activeTransactions = periodScopedTransactions.filter(t => !t.isCancelled);

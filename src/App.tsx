@@ -239,7 +239,8 @@ export default function App() {
     const sourceCustomers = Array.isArray(data.customers) ? data.customers : customers;
     const nextCustomers = sourceCustomers.map(c => {
       const tunggakanVal = Math.max(0, Number(c.tunggakan) || 0);
-      return { ...c, meterAwal: Number(c.meterAwal) || 0, tunggakan: tunggakanVal, status: (tunggakanVal <= 0 ? 'LUNAS' : 'BELUM LUNAS') as 'LUNAS' | 'BELUM LUNAS' };
+      const status = tunggakanVal > 0 || String(c.status || '').toUpperCase() === 'BELUM LUNAS' ? 'BELUM LUNAS' : 'LUNAS';
+      return { ...c, meterAwal: Number(c.meterAwal) || 0, tunggakan: tunggakanVal, status: status as 'LUNAS' | 'BELUM LUNAS' };
     });
     const custMap = new Map(nextCustomers.map(c => [c.id, c]));
 
@@ -2020,8 +2021,13 @@ export default function App() {
       }
       return m;
     }));
+    const actionId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `rev-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
       action: 'revisePayment',
+      actionId,
       noTransaksi,
       jumlahBayarBaru: cleanNewBayar,
       metode: newMetode,

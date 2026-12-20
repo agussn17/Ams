@@ -455,6 +455,38 @@ function setupSheetLaporan(ss, forceReset) {
   sheet.setColumnWidth(7, 140);
 }
 
+function ensureLaporanRowCapacity_(ss, targetInputRow) {
+  if (!ss) return;
+  var target = Math.floor(Number(targetInputRow) || 0);
+  if (target < 2) return;
+  var sheet = ss.getSheetByName("LAPORAN");
+  if (!sheet) return;
+  var lastRow = sheet.getLastRow();
+  var currentMaxInputRow = lastRow >= 5 ? (lastRow - 3) : 1;
+  if (target <= currentMaxInputRow) return;
+
+  var startInputRow = currentMaxInputRow + 1;
+  var formulas = [];
+  for (var row = startInputRow; row <= target; row++) {
+    formulas.push([
+      "=IFERROR(IF('INPUT METER'!A" + row + "=\"\"; \"\"; 'INPUT METER'!A" + row + "); \"\")",
+      "=IFERROR(IF('INPUT METER'!A" + row + "=\"\"; \"\"; 'INPUT METER'!B" + row + "); \"\")",
+      "=IFERROR(IF('INPUT METER'!A" + row + "=\"\"; \"\"; 'INPUT METER'!E" + row + "); \"\")",
+      "=IFERROR(IF('INPUT METER'!A" + row + "=\"\"; \"\"; 'INPUT METER'!G" + row + "); \"\")",
+      "=IFERROR(IF('INPUT METER'!A" + row + "=\"\"; \"\"; 'INPUT METER'!H" + row + "); \"\")",
+      "=IFERROR(IF('INPUT METER'!A" + row + "=\"\"; \"\"; 'INPUT METER'!I" + row + "); \"\")",
+      "=IFERROR(IF('INPUT METER'!A" + row + "=\"\"; \"\"; 'INPUT METER'!J" + row + "); \"\")"
+    ]);
+  }
+  var startReportRow = startInputRow + 3;
+  var endReportRow = target + 3;
+  sheet.getRange(startReportRow, 1, formulas.length, 7).setValues(formulas);
+  sheet.getRange("C" + startReportRow + ":C" + endReportRow).setNumberFormat("#,##0");
+  sheet.getRange("D" + startReportRow + ":F" + endReportRow).setNumberFormat("Rp #,##0");
+  sheet.getRange("A" + startReportRow + ":A" + endReportRow).setHorizontalAlignment("center");
+  sheet.getRange("G" + startReportRow + ":G" + endReportRow).setHorizontalAlignment("center");
+}
+
 // -------------------------------------------------------------
 // 7. SETUP SHEET: DASHBOARD
 // -------------------------------------------------------------

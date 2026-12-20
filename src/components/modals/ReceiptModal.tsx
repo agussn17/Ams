@@ -3,6 +3,7 @@ import { X, Printer, Send } from 'lucide-react';
 import { MeterRecord, PaymentTransaction, SystemSettings } from '../../types';
 import { formatPeriode, formatTanggal, formatRupiah, generateWhatsAppMessage, safeOpenWhatsApp } from '../../utils/formatters';
 import { loadOfflineQueue } from '../../utils/offlineSync';
+import { useModalDialog } from '../../hooks/useModalDialog';
 
 interface ReceiptModalProps {
   transaction: PaymentTransaction;
@@ -17,6 +18,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   settings,
   onClose
 }) => {
+  useModalDialog(true, onClose);
   const displayPeriode = formatPeriode(settings.periodeAktif) || settings.periodeAktif;
   const resolvedTarif = meterRecord?.tarif && meterRecord.tarif > 0 ? meterRecord.tarif : settings.tarifDefault;
 
@@ -47,7 +49,11 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+    >
       <div className="bg-slate-800 border border-slate-700 rounded-2xl w-full max-w-sm p-5 shadow-2xl relative">
         <button
           onClick={onClose}

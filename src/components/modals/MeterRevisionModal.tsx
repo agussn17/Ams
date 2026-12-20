@@ -16,6 +16,7 @@ import { Customer, MeterRecord, SystemSettings, UserRole } from '../../types';
 import { formatRupiah, formatNumber, isSafeMeterPhotoRef } from '../../utils/formatters';
 import { compressMeterPhoto } from '../../utils/photoLoader';
 import { useResolvedMeterPhoto } from '../../hooks/useResolvedMeterPhoto';
+import { useModalDialog } from '../../hooks/useModalDialog';
 
 interface MeterRevisionModalProps {
   isOpen: boolean;
@@ -102,6 +103,8 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
       setErrorMsg(null);
     }
   }, [isOpen, record, currentUserName]);
+
+  useModalDialog(isOpen && Boolean(record), onClose);
 
   if (!isOpen || !record) return null;
 
@@ -250,7 +253,11 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
     onClose();
   };
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+    >
       <div className="bg-slate-800 border border-slate-700 rounded-2xl w-full max-w-2xl overflow-hidden shadow-2xl my-auto animate-in fade-in zoom-in-95 duration-150">
         {/* Header */}
         <div className="bg-slate-900/90 px-5 py-4 border-b border-slate-700/80 flex items-center justify-between">

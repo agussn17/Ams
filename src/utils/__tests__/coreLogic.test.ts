@@ -13,6 +13,7 @@ import {
   setOfflineContext,
   setWritesBlockedByApiVersion
 } from '../offlineSync';
+import { parseBulkCustomersText, parseIndonesianNumber } from '../bulkParser';
 import type { AppUser, Customer, MeterRecord, PaymentTransaction, SystemSettings } from '../../types';
 
 describe('formatters', () => {
@@ -310,5 +311,76 @@ describe('offlineSync', () => {
     expect(warnings[0].action).toBe('saveMeter');
     expect(warnings[0].id).toBe('A002');
     expect(warnings[0].message).toContain('foto gagal diunggah');
+  });
+});
+
+describe('bulkParser', () => {
+  it('parseIndonesianNumber parses Indonesian thousands, decimals, Rp prefix, negatives, and invalid values', () => {
+    expect(parseIndonesianNumber('1.500.000', true)).toBe(1500000);
+    expect(parseIndonesianNumber('Rp 50.000,-', true)).toBe(50000);
+    expect(parseIndonesianNumber('125,5', false)).toBe(125.5);
+    expect(parseIndonesianNumber('125.5 m³', false)).toBe(125.5);
+    expect(parseIndonesianNumber('50,000', true)).toBe(50000);
+    expect(parseIndonesianNumber('1.500.000,50', true)).toBe(1500000.5);
+    expect(parseIndonesianNumber('-25.000', true)).toBe(-25000);
+    expect(parseIndonesianNumber('abc', false)).toBeNull();
+    expect(parseIndonesianNumber('12.34.56', false)).toBeNull();
+    expect(parseIndonesianNumber('', true)).toBeNull();
+  });
+
+  it('parseBulkCustomersText supports Tab/pipe/semicolon separators, header skipping, duplicate ID detection, and replaceAll', () => {
+    const existing: Customer[] = [
+      { id: 'A001', nama: 'Pelanggan Lama', meterAwal: 100, tunggakan: 0, status: 'LUNAS' }
+    ];
+
+    const mixedInput = [
+      'ID\tNama\tMeter Awal\tTunggakan',
+      'A005\tBudi\t120,5\tRp 50.000',
+      'Siti | 250 | -',
+      'Joko; 300; 75.000',
+      'A005\tDuplikat Budi\t10\t0',
+      'A001\tBentrok Lama\t20\t0'
+    ].join('\n');
+
+    const normalRes = parseBulkCustomersText(mixedInput, existing, false);
+    expect(normalRes.parsed).toEqual([
+      {
+        id: 'A005',
+        nama: 'Budi',
+        meterAwal: 120.5,
+        tunggakan: 50000,
+        status: 'BELUM LUNAS'
+      },
+      {
+        id: 'A002',
+        nama: 'Siti',
+        meterAwal: 250,
+        tunggakan: 0,
+        status: 'LUNAS'
+      },
+      {
+        id: 'A003',
+        nama: 'Joko',
+        meterAwal: 300,
+        tunggakan: 75000,
+        status: 'BELUM LUNAS'
+      }
+    ]);
+    expect(normalRes.errors).toHaveLength(2);
+    expect(normalRes.errors[0].message).toContain('duplikat');
+    expect(normalRes.errors[1].message).toContain('sudah terdaftar');
+
+    const replaceInput = [
+      'Nama | Meter | Tunggakan',
+      'Rina | 10 | 0',
+      'A001 | Dedi | 50 | 10.000'
+    ].join('\n');
+
+    const replaceRes = parseBulkCustomersText(replaceInput, existing, true);
+    expect(replaceRes.errors).toHaveLength(1);
+    expect(replaceRes.errors[0].message).toContain('duplikat');
+    expect(replaceRes.parsed).toEqual([
+      { id: 'A001', nama: 'Rina', meterAwal: 10, tunggakan: 0, status: 'LUNAS' }
+    ]);
   });
 });

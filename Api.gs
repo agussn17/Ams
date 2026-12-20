@@ -59,9 +59,10 @@ function doGet(e) {
     return ContentService.createTextOutput(JSON.stringify(result))
       .setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
+    console.error(err);
     return ContentService.createTextOutput(JSON.stringify({
       status: "error",
-      message: err.toString()
+      message: "Terjadi kesalahan internal pada server."
     })).setMimeType(ContentService.MimeType.JSON);
   }
 }
@@ -457,10 +458,11 @@ function doPost(e) {
     return ContentService.createTextOutput(JSON.stringify(res))
       .setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
+    console.error(err);
     return ContentService.createTextOutput(JSON.stringify({
       success: false,
       status: "error",
-      message: err.toString()
+      message: "Terjadi kesalahan internal pada server."
     })).setMimeType(ContentService.MimeType.JSON);
   } finally {
     lock.releaseLock();
@@ -559,15 +561,31 @@ function ambilFotoMeterApi_(fileIdOrRef) {
     }
 
     var isAuthorizedFile = false;
-    var ss = SpreadsheetApp.getActiveSpreadsheet();
-    var sheetInput = ss ? ss.getSheetByName("INPUT METER") : null;
-    if (sheetInput && sheetInput.getLastRow() > 1 && sheetInput.getMaxColumns() >= 11) {
-      var kVals = sheetInput.getRange(2, 11, sheetInput.getLastRow() - 1, 1).getValues();
-      for (var i = 0; i < kVals.length; i++) {
-        if (extractDriveFileIdGas_(kVals[i][0]) === fileId) {
-          isAuthorizedFile = true;
-          break;
+    var photoAuthCache = null;
+    var photoAuthCacheKey = "AIR_PHOTO_AUTH_" + fileId;
+    try {
+      photoAuthCache = CacheService.getScriptCache();
+      if (photoAuthCache && photoAuthCache.get(photoAuthCacheKey) === "1") {
+        isAuthorizedFile = true;
+      }
+    } catch (ePhotoCacheGet) {}
+
+    if (!isAuthorizedFile) {
+      var ss = SpreadsheetApp.getActiveSpreadsheet();
+      var sheetInput = ss ? ss.getSheetByName("INPUT METER") : null;
+      if (sheetInput && sheetInput.getLastRow() > 1 && sheetInput.getMaxColumns() >= 11) {
+        var kVals = sheetInput.getRange(2, 11, sheetInput.getLastRow() - 1, 1).getValues();
+        for (var i = 0; i < kVals.length; i++) {
+          if (extractDriveFileIdGas_(kVals[i][0]) === fileId) {
+            isAuthorizedFile = true;
+            break;
+          }
         }
+      }
+      if (isAuthorizedFile && photoAuthCache) {
+        try {
+          photoAuthCache.put(photoAuthCacheKey, "1", 300);
+        } catch (ePhotoCachePut) {}
       }
     }
 
@@ -1069,7 +1087,14 @@ function createSessionToken(userObj) {
 
   try {
     PropertiesService.getScriptProperties().setProperty(key, serialized);
-  } catch (e) {}
+  } catch (ePropSet) {
+    try {
+      cleanupExpiredSessions_();
+      PropertiesService.getScriptProperties().setProperty(key, serialized);
+    } catch (ePropRetry) {
+      console.error("Gagal menyimpan sesi ke ScriptProperties: " + ePropRetry);
+    }
+  }
 
   return token;
 }
@@ -1800,7 +1825,11 @@ function addCustomerApi(data) {
   var sheetInput = ss.getSheetByName("INPUT METER");
   var id = String(data.id || "").trim();
   var nama = String(data.nama || "").trim();
-  var meterAwal = Number(data.meterAwal) || 0;
+  var rawMeterAwal = data.meterAwal !== undefined ? Number(data.meterAwal) : 0;
+  if (isFinite(rawMeterAwal) && rawMeterAwal < 0) {
+    return { success: false, status: "error", message: "Meter awal tidak boleh negatif." };
+  }
+  var meterAwal = Math.max(0, Number(data.meterAwal) || 0);
   var tunggakan = Math.max(0, Number(data.tunggakan) || 0);
 
   if (!id || !nama) return { success: false, status: "error", message: "ID dan Nama wajib diisi." };
@@ -1836,6 +1865,9 @@ function addCustomerApi(data) {
     '=IF(G' + row + '=""; H' + row + '; G' + row + '+H' + row + ')',
     '=IF(D' + row + '=""; IF(H' + row + '>0; "BELUM LUNAS"; "BELUM INPUT"); IF(I' + row + '<=0; IF(H' + row + '>0; "BELUM LUNAS"; "LUNAS"); "BELUM LUNAS"))'
   ]);
+  if (typeof ensureLaporanRowCapacity_ === "function") {
+    ensureLaporanRowCapacity_(ss, row);
+  }
   SpreadsheetApp.flush();
   return {
     success: true,
@@ -2017,7 +2049,10 @@ function updateCustomerApi(data) {
         status: String(customers[i][4] || "")
       };
       var nextNama = data.nama !== undefined ? String(data.nama) : before.nama;
-      var nextMeterAwal = data.meterAwal !== undefined ? (Number(data.meterAwal) || 0) : before.meterAwal;
+      if (data.meterAwal !== undefined && isFinite(Number(data.meterAwal)) && Number(data.meterAwal) < 0) {
+        return { success: false, status: "error", message: "Meter awal tidak boleh negatif." };
+      }
+      var nextMeterAwal = data.meterAwal !== undefined ? Math.max(0, Number(data.meterAwal) || 0) : before.meterAwal;
       var nextTunggakan = data.tunggakan !== undefined ? Math.max(0, Number(data.tunggakan) || 0) : before.tunggakan;
       if (data.nama !== undefined) sheetPelanggan.getRange(row, 2).setValue(safeCell_(nextNama));
       if (data.meterAwal !== undefined) sheetPelanggan.getRange(row, 3).setValue(nextMeterAwal);
@@ -2310,6 +2345,9 @@ function sinkronkanSemuaDataDariApp(payload) {
       if (newMeterRows.length > 0) {
         sheetInput.getRange(startMeterRow, 1, newMeterRows.length, 11).setValues(newMeterRows);
         counts.metersAdded = newMeterRows.length;
+        if (typeof ensureLaporanRowCapacity_ === "function") {
+          ensureLaporanRowCapacity_(ss, startMeterRow + newMeterRows.length - 1);
+        }
       }
     }
 
@@ -2449,7 +2487,12 @@ function sinkronkanSemuaDataDariApp(payload) {
       var mRows = validMeters.map(function(rec, mIdx) {
         return buildInputMeterSyncRow_(mIdx + 2, rec, defaultTarif, cleanPeriode, meterStatusMap, existingFotoMap);
       });
-      if (mRows.length > 0) sheetInput.getRange(2, 1, mRows.length, 11).setValues(mRows);
+      if (mRows.length > 0) {
+        sheetInput.getRange(2, 1, mRows.length, 11).setValues(mRows);
+        if (typeof ensureLaporanRowCapacity_ === "function") {
+          ensureLaporanRowCapacity_(ss, mRows.length + 1);
+        }
+      }
       counts.metersReplaced = mRows.length;
     }
   }
@@ -3593,11 +3636,40 @@ function ambilArchivedReports_(ss, settings, allTransactions) {
       }
     }
 
-    var archTxs = Array.isArray(allTransactions)
-      ? stripInternalTxFields_(allTransactions.filter(function(t) {
+    var txSheet = ss.getSheetByName(("ARSIP TRANSAKSI " + rawPeriode).slice(0, 99))
+      || ss.getSheetByName(("ARSIP TRANSAKSI " + periodeName).slice(0, 99));
+    var archTxs = [];
+    if (txSheet && txSheet.getLastRow() >= 2) {
+      var tRows = txSheet.getDataRange().getValues();
+      for (var tk = 1; tk < tRows.length; tk++) {
+        if (!tRows[tk][0]) continue;
+        var tSisa = Math.max(0, Number(tRows[tk][5]) || 0);
+        var tMetode = String(tRows[tk][6]) || "Tunai";
+        var tIsVoid = tMetode.toUpperCase() === "DIBATALKAN";
+        var tCatatan = String(tRows[tk][10] || "").trim();
+        archTxs.push({
+          noTransaksi: String(tRows[tk][0]),
+          tanggal: formatTanggalSheet(tRows[tk][1]),
+          idPelanggan: String(tRows[tk][2]),
+          namaPelanggan: String(tRows[tk][3]),
+          totalTagihan: tMetode.toUpperCase() === "PENYESUAIAN"
+            ? 0
+            : (Number(tRows[tk][4]) || 0) + tSisa,
+          jumlahBayar: Number(tRows[tk][4]) || 0,
+          sisaTunggakan: tSisa,
+          statusPembayaran: tIsVoid ? "DIBATALKAN" : (tSisa <= 0 ? "LUNAS" : "CICILAN"),
+          keterangan: tCatatan || "Pembayaran Air",
+          metode: tMetode,
+          kasir: String(tRows[tk][7]) || "Admin Kasir",
+          isCancelled: tIsVoid,
+          cancelReason: tIsVoid && tCatatan ? tCatatan : undefined
+        });
+      }
+    } else if (Array.isArray(allTransactions)) {
+      archTxs = stripInternalTxFields_(allTransactions.filter(function(t) {
         return getTxMonthKeySheet(t.tanggal, t.noTransaksi) === monthKey;
-      }))
-      : [];
+      }));
+    }
 
     reports.push({
       id: monthKey,

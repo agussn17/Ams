@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ShieldCheck
 } from 'lucide-react';
+import { useModalDialog } from '../../hooks/useModalDialog';
 
 interface UserGuideModalProps {
   isOpen: boolean;
@@ -20,10 +21,16 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({
 }) => {
   const [activeSection, setActiveSection] = useState<'meter' | 'pembayaran' | 'log' | 'tips'>('meter');
 
+  useModalDialog(isOpen, onClose);
+
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+    >
       <div className="bg-slate-800 border border-slate-700 rounded-2xl w-full max-w-3xl overflow-hidden shadow-2xl my-auto animate-in fade-in zoom-in-95 duration-150">
         {/* Header */}
         <div className="bg-slate-900/95 px-5 py-4 border-b border-slate-700 flex items-center justify-between">

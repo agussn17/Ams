@@ -514,6 +514,9 @@ function hapusFotoMeterDrive_(fotoUrlOrId) {
       : "";
     if (fileId) {
       DriveApp.getFileById(fileId).setTrashed(true);
+      try {
+        CacheService.getScriptCache().remove("AIR_PHOTO_AUTH_" + fileId);
+      } catch (ePhotoCacheDel) {}
     }
   } catch (e) {}
 }
@@ -652,11 +655,16 @@ function catatMeterPelanggan(idPelanggan, meterKini, petugas, fotoMeter, konfirm
   if (validatedPhoto && validatedPhoto.ok) {
     fotoUrl = simpanFotoMeterKeDrive(idPelanggan, nama, periodeAktif, "", validatedPhoto);
     if (fotoUrl) {
-      if (String(sheetInput.getRange(1, 11).getValue() || "").trim() === "") {
-        sheetInput.getRange(1, 11).setValue("LINK FOTO")
-          .setFontWeight("bold").setBackground("#0f172a").setFontColor("#38bdf8").setHorizontalAlignment("center");
+      try {
+        if (String(sheetInput.getRange(1, 11).getValue() || "").trim() === "") {
+          sheetInput.getRange(1, 11).setValue("LINK FOTO")
+            .setFontWeight("bold").setBackground("#0f172a").setFontColor("#38bdf8").setHorizontalAlignment("center");
+        }
+        sheetInput.getRange(targetRow, 11).setValue(fotoUrl);
+      } catch (errPhotoWrite) {
+        hapusFotoMeterDrive_(fotoUrl);
+        throw errPhotoWrite;
       }
-      sheetInput.getRange(targetRow, 11).setValue(fotoUrl);
     } else {
       photoWarning = "Data meter tersimpan, tetapi foto gagal diunggah ke Google Drive. Silakan coba unggah ulang lewat menu Revisi Meter.";
     }
@@ -852,15 +860,21 @@ function revisiMeterPelanggan(idPelanggan, meterKiniBaru, alasan, petugas, meter
     var periodeAktif = sheetSetting ? sheetSetting.getRange("B3").getValue() : "";
     fotoUrl = simpanFotoMeterKeDrive(idPelanggan, nama, periodeAktif, "", validatedPhoto);
     if (fotoUrl) {
-      var oldFotoReplace = sheetInput.getMaxColumns() >= 11 ? sheetInput.getRange(row, 11).getValue() : "";
+      var oldFotoReplace = "";
+      try {
+        oldFotoReplace = sheetInput.getMaxColumns() >= 11 ? sheetInput.getRange(row, 11).getValue() : "";
+        if (String(sheetInput.getRange(1, 11).getValue() || "").trim() === "") {
+          sheetInput.getRange(1, 11).setValue("LINK FOTO")
+            .setFontWeight("bold").setBackground("#0f172a").setFontColor("#38bdf8").setHorizontalAlignment("center");
+        }
+        sheetInput.getRange(row, 11).setValue(fotoUrl);
+      } catch (errPhotoWrite) {
+        hapusFotoMeterDrive_(fotoUrl);
+        throw errPhotoWrite;
+      }
       if (oldFotoReplace) {
         hapusFotoMeterDrive_(oldFotoReplace);
       }
-      if (String(sheetInput.getRange(1, 11).getValue() || "").trim() === "") {
-        sheetInput.getRange(1, 11).setValue("LINK FOTO")
-          .setFontWeight("bold").setBackground("#0f172a").setFontColor("#38bdf8").setHorizontalAlignment("center");
-      }
-      sheetInput.getRange(row, 11).setValue(fotoUrl);
     } else {
       photoWarning = "Revisi meter tersimpan, tetapi foto gagal diunggah ke Google Drive. Silakan coba unggah ulang lewat menu Revisi Meter.";
     }
@@ -1118,8 +1132,24 @@ function prosesPembayaran(idPelanggan, jumlahBayar, metode, kasir, keterangan, r
     sheetPembayaran.getRange(sheetPembayaran.getLastRow(), 2).setNumberFormat("@").setValue(tanggalFormat);
   }
 
+  var nextCustStatus = sisaTunggakan > 0 ? "BELUM LUNAS" : "LUNAS";
   sheetPelanggan.getRange(pRow, 4).setValue(sisaTunggakan);
-  sinkronkanStatusPelanggan(ss, idPelanggan, sisaTunggakan <= 0 ? "LUNAS" : "BELUM LUNAS");
+  sheetPelanggan.getRange(pRow, 5).setValue(nextCustStatus);
+  var sheetInputPay = ss.getSheetByName("INPUT METER");
+  if (sheetInputPay && sheetInputPay.getLastRow() >= 2) {
+    var payNormalizedId = String(idPelanggan).trim().toUpperCase();
+    var payInputData = sheetInputPay.getDataRange().getValues();
+    for (var pi = 1; pi < payInputData.length; pi++) {
+      if (String(payInputData[pi][0]).trim().toUpperCase() === payNormalizedId) {
+        var payMeterRecorded = payInputData[pi][3] !== "" && payInputData[pi][3] !== null;
+        var payInputStatus = payMeterRecorded
+          ? (sisaTunggakan > 0 ? "BELUM LUNAS" : "LUNAS")
+          : (sisaTunggakan > 0 ? "BELUM LUNAS" : "BELUM INPUT");
+        sheetInputPay.getRange(pi + 1, 10).setValue(payInputStatus);
+        break;
+      }
+    }
+  }
   SpreadsheetApp.flush();
 
   return {
@@ -1173,6 +1203,18 @@ function revisiPembayaranApi(data, session) {
   }
   if (!sheetRiwayat || !sheetPelanggan) throw new Error("Sheet pembayaran tidak lengkap.");
 
+  var requestKey = String((data && data.actionId) || "").replace(/[^A-Za-z0-9-]/g, "").slice(0, 80);
+  var revPayCacheKey = requestKey ? ("AIR_REVPAY_" + requestKey) : "";
+  var revPayCache = null;
+  if (revPayCacheKey) {
+    try {
+      revPayCache = CacheService.getScriptCache();
+      if (revPayCache && revPayCache.get(revPayCacheKey)) {
+        return { success: true, alreadyProcessed: true, message: "Revisi pembayaran sudah disimpan sebelumnya." };
+      }
+    } catch (eRevCacheGet) {}
+  }
+
   var riwayat = sheetRiwayat.getDataRange().getValues();
   var rowRiwayat = -1;
   for (var i = 1; i < riwayat.length; i++) {
@@ -1182,6 +1224,17 @@ function revisiPembayaranApi(data, session) {
     }
   }
   if (rowRiwayat === -1) return { success: false, status: "error", message: "Transaksi tidak ditemukan." };
+  if (requestKey) {
+    var existingNoteCheck = String(riwayat[rowRiwayat - 1][10] || "");
+    if (existingNoteCheck.indexOf(requestKey) !== -1) {
+      if (revPayCache) {
+        try {
+          revPayCache.put(revPayCacheKey, "1", 21600);
+        } catch (eRevCacheSeed) {}
+      }
+      return { success: true, alreadyProcessed: true, message: "Revisi pembayaran sudah disimpan sebelumnya." };
+    }
+  }
   var oldMethodRaw = String(riwayat[rowRiwayat - 1][6] || "").trim();
   var oldMethod = oldMethodRaw.toUpperCase();
   if (oldMethod === "DIBATALKAN" || oldMethod === "PENYESUAIAN" || oldMethod.indexOf("REVISI") === 0) {
@@ -1270,7 +1323,7 @@ function revisiPembayaranApi(data, session) {
 
   ensureRiwayatExtendedHeaders_(sheetRiwayat);
   var existingCatatan = String(sheetRiwayat.getRange(rowRiwayat, 11).getValue() || "").trim();
-  var revNote = "Direvisi oleh " + actorName + " (" + revServerTs + "): " + cleanAlasan;
+  var revNote = "Direvisi oleh " + actorName + " (" + revServerTs + "): " + cleanAlasan + (requestKey ? " [id:" + requestKey + "]" : "");
   var nextCatatan = existingCatatan ? (existingCatatan + " | " + revNote) : revNote;
 
   sheetRiwayat.getRange(rowRiwayat, 5).setValue(jumlahBaru);
@@ -1278,6 +1331,11 @@ function revisiPembayaranApi(data, session) {
   sheetRiwayat.getRange(rowRiwayat, 7).setValue(newMethod);
   sheetRiwayat.getRange(rowRiwayat, 8).setValue(amanSel_(newCashier));
   sheetRiwayat.getRange(rowRiwayat, 11).setValue(amanSel_(nextCatatan));
+  if (revPayCache && revPayCacheKey) {
+    try {
+      revPayCache.put(revPayCacheKey, "1", 21600);
+    } catch (eRevCachePut) {}
+  }
 
   if (sheetPembayaran && paymentRow !== -1) {
     sheetPembayaran.getRange(paymentRow, 6).setValue(jumlahBaru);
@@ -1677,6 +1735,36 @@ function arsipkanPeriode(ss, periodeText) {
     var rng = copy.getDataRange();
     rng.setValues(rng.getValues());   // formula -> nilai
     copy.setTabColor("#64748b");
+  }
+
+  // Bekukan juga baris RIWAYAT PEMBAYARAN khusus periode yang ditutup
+  var arsipTxName = ("ARSIP TRANSAKSI " + cleanPeriode).slice(0, 99);
+  var srcRiwayat = ss.getSheetByName("RIWAYAT PEMBAYARAN");
+  if (srcRiwayat && !ss.getSheetByName(arsipTxName) && srcRiwayat.getLastRow() >= 1) {
+    var targetMonthKey = typeof periodToMonthKeySheet === "function"
+      ? periodToMonthKeySheet(cleanPeriode)
+      : "";
+    var allTxVals = srcRiwayat.getDataRange().getValues();
+    var filteredTxRows = [allTxVals[0]];
+    if (targetMonthKey) {
+      for (var ti = 1; ti < allTxVals.length; ti++) {
+        if (!allTxVals[ti][0]) continue;
+        var rowKey = typeof getTxMonthKeySheet === "function"
+          ? getTxMonthKeySheet(allTxVals[ti][1], allTxVals[ti][0])
+          : "";
+        if (rowKey === targetMonthKey) {
+          filteredTxRows.push(allTxVals[ti]);
+        }
+      }
+    }
+    var txArchiveSheet = ss.insertSheet(arsipTxName);
+    var colCount = filteredTxRows[0].length || 1;
+    txArchiveSheet.getRange(1, 1, filteredTxRows.length, colCount).setValues(filteredTxRows);
+    if (filteredTxRows.length > 1) {
+      if (colCount >= 2) txArchiveSheet.getRange(2, 2, filteredTxRows.length - 1, 1).setNumberFormat("@");
+      if (colCount >= 10) txArchiveSheet.getRange(2, 9, filteredTxRows.length - 1, 2).setNumberFormat("@");
+    }
+    txArchiveSheet.setTabColor("#64748b");
   }
 }
 

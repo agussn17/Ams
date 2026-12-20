@@ -3,6 +3,7 @@ import { RefreshCw, X, AlertTriangle } from 'lucide-react';
 import { Customer, MeterRecord, SystemSettings } from '../../types';
 import { formatPeriode } from '../../utils/formatters';
 import { hasInflightActions, hasPendingOfflineActions } from '../../utils/offlineSync';
+import { useModalDialog } from '../../hooks/useModalDialog';
 
 interface PeriodeRolloverModalProps {
   settings: SystemSettings;
@@ -21,6 +22,7 @@ export const PeriodeRolloverModal: React.FC<PeriodeRolloverModalProps> = ({
   onConfirmRollover,
   onClose
 }) => {
+  useModalDialog(true, onClose);
   const currentPeriod = formatPeriode(settings.periodeAktif) || settings.periodeAktif;
   const [newPeriod] = useState(() => {
     const parts = currentPeriod.split(' ');
@@ -53,7 +55,11 @@ export const PeriodeRolloverModal: React.FC<PeriodeRolloverModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+    >
       <div className="bg-slate-800 border border-slate-700 rounded-2xl w-full max-w-lg p-6 shadow-2xl relative">
         <button
           onClick={onClose}

@@ -8,6 +8,7 @@ import {
 import { PaymentTransaction, SystemSettings } from '../../types';
 import { formatPeriode, formatRupiah } from '../../utils/formatters';
 import { filterTransactionsByPeriod } from '../../utils/periodReports';
+import { useModalDialog } from '../../hooks/useModalDialog';
 
 const RECONCILIATION_CATEGORIES = [
   'Selisih Kembalian',
@@ -58,6 +59,8 @@ export const CashReconciliationModal: React.FC<CashReconciliationModalProps> = (
     wasOpenRef.current = isOpen;
   }, [isOpen, totalKasSistem]);
 
+  useModalDialog(isOpen, onClose);
+
   if (!isOpen) return null;
 
   const numTarget = Number(targetCashInput) || 0;
@@ -101,7 +104,11 @@ export const CashReconciliationModal: React.FC<CashReconciliationModalProps> = (
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+    >
       <div className="bg-slate-800 border border-slate-700 rounded-2xl w-full max-w-2xl overflow-hidden shadow-2xl my-auto animate-in fade-in zoom-in-95 duration-150">
         {/* Header */}
         <div className="bg-slate-900/90 px-5 py-4 border-b border-slate-700/80 flex items-center justify-between">

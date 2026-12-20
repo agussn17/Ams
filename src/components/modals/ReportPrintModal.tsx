@@ -3,6 +3,7 @@ import { X, Download, Printer } from 'lucide-react';
 import { Customer, MeterRecord, PaymentTransaction, SystemSettings } from '../../types';
 import { formatPeriode, formatTanggal, formatRupiah, formatNumber, isRevisionLogMethod } from '../../utils/formatters';
 import { filterTransactionsByPeriod } from '../../utils/periodReports';
+import { useModalDialog } from '../../hooks/useModalDialog';
 
 interface ReportPrintModalProps {
   settings: SystemSettings;
@@ -21,6 +22,7 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
   subtitle,
   onClose
 }) => {
+  useModalDialog(true, onClose);
   const displayPeriode = formatPeriode(settings.periodeAktif) || settings.periodeAktif;
   const periodTransactions = filterTransactionsByPeriod(transactions, displayPeriode);
   const activeTransactions = periodTransactions.filter(t => !t.isCancelled && !isRevisionLogMethod(t.metode));
@@ -46,7 +48,11 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
+    >
       <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-5xl shadow-2xl flex flex-col max-h-[92vh] overflow-hidden my-auto">
         {/* Header Action Bar */}
         <div className="p-4 bg-slate-800/90 border-b border-slate-700 flex flex-wrap items-center justify-between gap-3 shrink-0">

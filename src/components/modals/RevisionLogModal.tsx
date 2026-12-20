@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { MeterRecord, PaymentTransaction } from '../../types';
 import { formatRupiah, formatNumber, formatTanggal } from '../../utils/formatters';
+import { useModalDialog } from '../../hooks/useModalDialog';
 
 interface RevisionLogModalProps {
   isOpen: boolean;
@@ -25,6 +26,8 @@ export const RevisionLogModal: React.FC<RevisionLogModalProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'meter' | 'payment'>('meter');
   const [searchTerm, setSearchTerm] = useState('');
+
+  useModalDialog(isOpen, onClose);
 
   if (!isOpen) return null;
 
@@ -168,7 +171,11 @@ export const RevisionLogModal: React.FC<RevisionLogModalProps> = ({
     .sort((a, b) => parseTimestampMs(b.timestamp) - parseTimestampMs(a.timestamp));
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+    >
       <div className="bg-slate-800 border border-slate-700 rounded-2xl w-full max-w-3xl overflow-hidden shadow-2xl my-auto animate-in fade-in zoom-in-95 duration-150">
         {/* Header */}
         <div className="bg-slate-900/90 px-5 py-4 border-b border-slate-700/80 flex items-center justify-between">

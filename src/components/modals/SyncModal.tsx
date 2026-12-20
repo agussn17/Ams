@@ -19,6 +19,7 @@ import { ArchivedPeriodReport, GoogleSyncConfig, Customer, MeterRecord, PaymentT
 import { copyTextToClipboard, formatPeriode, formatTanggal, formatRupiah, isValidGasWebAppUrl } from '../../utils/formatters';
 import { filterTransactionsByPeriod } from '../../utils/periodReports';
 import { flushOfflineActions, hasPendingOfflineActions } from '../../utils/offlineSync';
+import { useModalDialog } from '../../hooks/useModalDialog';
 
 interface SyncModalProps {
   isOpen: boolean;
@@ -110,6 +111,8 @@ export const SyncModal: React.FC<SyncModalProps> = ({
       setConfirmPhrase('');
     }
   }, [isOpen, syncConfig.webAppUrl]);
+
+  useModalDialog(isOpen, onClose, isLoading);
 
   if (!isOpen) return null;
 
@@ -438,7 +441,11 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     }
   };
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+    >
       <div className="bg-slate-900 border border-slate-700/80 rounded-2xl w-full max-w-2xl shadow-2xl overflow-hidden flex flex-col my-auto max-h-[92vh]">
         {/* Modal Header */}
         <div className="bg-slate-800/90 border-b border-slate-700/80 px-5 py-4 flex items-center justify-between">

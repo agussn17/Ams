@@ -2,6 +2,7 @@ import React from 'react';
 import { X, Printer, Send } from 'lucide-react';
 import { MeterRecord, PaymentTransaction, SystemSettings } from '../../types';
 import { formatPeriode, formatTanggal, formatRupiah, generateWhatsAppMessage, safeOpenWhatsApp } from '../../utils/formatters';
+import { loadOfflineQueue } from '../../utils/offlineSync';
 
 interface ReceiptModalProps {
   transaction: PaymentTransaction;
@@ -80,7 +81,10 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 KWITANSI HASIL REVISI / KOREKSI
               </div>
             )}
-            {transaction.isOfflineCreated && typeof navigator !== 'undefined' && !navigator.onLine && (
+            {transaction.isOfflineCreated && (
+              (typeof navigator !== 'undefined' && !navigator.onLine) ||
+              loadOfflineQueue().some(item => item.payload?.noTransaksi === transaction.noTransaksi)
+            ) && (
               <div className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-300 p-1 rounded text-center mb-1">
                 STRUK SEMENTARA (OFFLINE — MENUNGGU SINKRONISASI)
               </div>

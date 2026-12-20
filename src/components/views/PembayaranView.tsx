@@ -23,6 +23,7 @@ import {
   safeOpenWhatsApp
 } from '../../utils/formatters';
 import { filterTransactionsByPeriod, getTxMonthKey, periodNameToKey } from '../../utils/periodReports';
+import { loadOfflineQueue } from '../../utils/offlineSync';
 import { PaymentRevisionModal } from '../modals/PaymentRevisionModal';
 
 interface PembayaranViewProps {
@@ -465,7 +466,10 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                 id="preview-receipt"
                 className="bg-slate-950 p-4 rounded-xl border border-slate-800 font-mono text-xs text-slate-200 space-y-2"
               >
-                {lastTransaction.isOfflineCreated && typeof navigator !== 'undefined' && !navigator.onLine && (
+                {lastTransaction.isOfflineCreated && (
+                  (typeof navigator !== 'undefined' && !navigator.onLine) ||
+                  loadOfflineQueue().some(item => item.payload?.noTransaksi === lastTransaction.noTransaksi)
+                ) && (
                   <div className="text-[10px] font-bold text-amber-300 bg-amber-500/15 border border-amber-500/40 px-2 py-1 rounded text-center">
                     STRUK SEMENTARA (OFFLINE — MENUNGGU SINKRONISASI)
                   </div>

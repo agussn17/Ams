@@ -29,6 +29,7 @@ import {
   safeOpenWhatsApp
 } from '../../utils/formatters';
 import { filterTransactionsByPeriod } from '../../utils/periodReports';
+import { TabKey } from '../Navigation';
 
 interface DashboardViewProps {
   settings: SystemSettings;
@@ -38,7 +39,7 @@ interface DashboardViewProps {
   revisionRequests?: RevisionRequest[];
   onApproveRevisionRequest?: (idAjuan: string, catatanAdmin?: string) => void;
   onRejectRevisionRequest?: (idAjuan: string, catatanAdmin?: string) => void;
-  onNavigate: (tab: any) => void;
+  onNavigate: (tab: TabKey) => void;
   onSelectCustomerForPayment: (customerId: string) => void;
   onOpenMeterModal: (customerId?: string) => void;
   onOpenReconciliation?: () => void;

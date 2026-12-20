@@ -213,7 +213,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
 
   const totalPeriodPaid = useMemo(() => {
     return filteredHistory
-      .filter(t => !t.isCancelled)
+      .filter(t => !t.isCancelled && !isRevisionLogMethod(t.metode))
       .reduce((sum, t) => sum + (t.jumlahBayar || 0), 0);
   }, [filteredHistory]);
   return (

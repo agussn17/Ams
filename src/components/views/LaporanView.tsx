@@ -172,11 +172,12 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
     return matchesSearch && matchesStatus;
   });
 
+  const recordsToExport =
+    searchTerm.trim() || statusFilter !== 'ALL' ? filteredRecords : activeMeters;
+
   // Export Excel for selected period (includes Laporan Rekap + Transaksi Pembayaran sheets)
   const handleExportExcel = async () => {
     if (!isAdmin) return;
-    const recordsToExport =
-      searchTerm.trim() || statusFilter !== 'ALL' ? filteredRecords : activeMeters;
     const { exportLaporanPeriodToExcel } = await import('../../utils/sheetGenerator');
     await exportLaporanPeriodToExcel(
       activeSettings,
@@ -230,7 +231,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
     exportLaporanToPDF(
       activeSettings,
       activeCustomers,
-      activeMeters,
+      recordsToExport,
       activeTxs,
       selectedReport.isActive ? undefined : { subtitle: sourceLabel }
     );
@@ -867,7 +868,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
         <ReportPrintModal
           settings={activeSettings}
           customers={activeCustomers}
-          meterRecords={activeMeters}
+          meterRecords={recordsToExport}
           transactions={activeTxs}
           subtitle={selectedReport.isActive ? undefined : sourceLabel}
           onClose={() => setIsPrintModalOpen(false)}

@@ -98,10 +98,13 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
 
   const oldBayar = Number(transaction.jumlahBayar) || 0;
   const txTotalTagihan = Math.max(0, Number(transaction.totalTagihan) || 0);
+  const effectiveTxTotal = txTotalTagihan > 0
+    ? txTotalTagihan
+    : oldBayar + Math.max(0, Number(transaction.sisaTunggakan) || 0);
   const hasCustomerBalance = customerBalance !== undefined && Number.isFinite(customerBalance);
   const maxBayar = hasCustomerBalance
-    ? Math.min(txTotalTagihan, oldBayar + Math.max(0, Number(customerBalance)))
-    : txTotalTagihan;
+    ? Math.min(effectiveTxTotal, oldBayar + Math.max(0, Number(customerBalance)))
+    : effectiveTxTotal;
   const numBayar = Number(jumlahBayar) || 0;
   const selisih = numBayar - oldBayar;
   const isOverTagihan = numBayar > maxBayar;
@@ -397,7 +400,7 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
             </span>
             <div className="flex justify-between items-center text-slate-300">
               <span>Total Tagihan Awal Transaksi:</span>
-              <span className="font-mono text-white font-bold">{formatRupiah(transaction.totalTagihan)}</span>
+              <span className="font-mono text-white font-bold">{formatRupiah(effectiveTxTotal)}</span>
             </div>
             <div className="flex justify-between items-center text-slate-300">
               <span>Selisih Pembayaran (Efek Kas):</span>

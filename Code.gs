@@ -1223,8 +1223,6 @@ function revisiPembayaranApi(data, session) {
     };
   }
 
-  var newRemaining = Math.max(0, invoiceTotal - jumlahBaru);
-  var newPaymentStatus = newRemaining <= 0 ? "LUNAS" : "CICILAN";
   var idPelanggan = String(riwayat[rowRiwayat - 1][2] || "");
   var targetId = idPelanggan.trim().toUpperCase();
   var customerRows = sheetPelanggan.getDataRange().getValues();
@@ -1249,6 +1247,10 @@ function revisiPembayaranApi(data, session) {
     };
   }
   var newBalance = Math.max(0, customerBalance - diff);
+  var newRemaining = closedCheck.isClosedPeriod
+    ? Math.max(0, oldRemaining - diff)
+    : newBalance;
+  var newPaymentStatus = newRemaining <= 0 ? "LUNAS" : "CICILAN";
   var newCustomerStatus = newBalance > 0 ? "BELUM LUNAS" : "LUNAS";
   var rawMethod = (data.metode === undefined || data.metode === null || String(data.metode).trim() === "")
     ? (oldMethodRaw || "Tunai")

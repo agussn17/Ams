@@ -52,6 +52,12 @@ export interface OfflineStorageFullDetail {
   action?: string;
 }
 
+export interface OfflinePhotoWarningDetail {
+  action: string;
+  id?: string;
+  message: string;
+}
+
 /** Dipanggil App: akun & periode aktif, dipakai untuk menandai setiap aksi yang dikirim/diantrekan. */
 export function setOfflineContext(next: {
   username?: string;
@@ -81,6 +87,20 @@ function dispatchStorageFull(
       detail: { queueLength, message, ...extra }
     }));
   }
+}
+
+function dispatchPhotoWarning(payload: Record<string, any>, rawWarning: unknown): void {
+  const message = typeof rawWarning === 'string' ? rawWarning.trim() : '';
+  if (!message || typeof window === 'undefined') return;
+  const action = String(payload.action || '');
+  const id = payload.id !== undefined ? String(payload.id).trim() : undefined;
+  window.dispatchEvent(new CustomEvent<OfflinePhotoWarningDetail>('offline-photo-warning', {
+    detail: {
+      action,
+      ...(id ? { id } : {}),
+      message
+    }
+  }));
 }
 
 export function saveOfflineQueue(items: OfflineActionItem[], emitQuotaEvent = true): boolean {
@@ -228,6 +248,7 @@ export async function sendOrQueueAction(
     if (typeof data.dataVersion === 'number' && Number.isFinite(data.dataVersion)) {
       context.onDataVersion?.(data.dataVersion);
     }
+    dispatchPhotoWarning(stamped, data.photoWarning);
     return true;
   } catch {
     enqueue();
@@ -299,6 +320,7 @@ async function flushQueue(
       if (typeof data.dataVersion === 'number' && Number.isFinite(data.dataVersion)) {
         context.onDataVersion?.(data.dataVersion);
       }
+      dispatchPhotoWarning(item.payload, data.photoWarning);
       synced++;
       removeFromQueue(new Set([item.id])); // simpan per item agar aman bila tab tertutup di tengah jalan
       continue;

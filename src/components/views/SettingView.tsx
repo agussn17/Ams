@@ -220,6 +220,11 @@ export const SettingView: React.FC<SettingViewProps> = ({
       setSettingsError('Alasan perubahan pengaturan wajib diisi minimal 5 karakter.');
       return;
     }
+    const parsedTarif = Number(tarifInput);
+    if (!Number.isFinite(parsedTarif) || parsedTarif <= 0) {
+      setSettingsError('Tarif air harus lebih besar dari Rp 0.');
+      return;
+    }
     const parsedLonjakan = Number(batasLonjakanInput);
     const parsedSelisih = Number(batasSelisihInput);
     setSettingsError('');
@@ -227,7 +232,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
       {
         ...formSettings,
         periodeAktif: formattedActivePeriode,
-        tarifDefault: Number(tarifInput) || 0,
+        tarifDefault: Math.round(parsedTarif),
         batasLonjakan: Number.isFinite(parsedLonjakan) && parsedLonjakan > 0 ? Math.round(parsedLonjakan) : 40,
         batasSelisihRekonsiliasi: Number.isFinite(parsedSelisih) && parsedSelisih >= 0 ? Math.round(parsedSelisih) : 50000
       },
@@ -860,7 +865,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
               <input
                 type="number"
                 inputMode="numeric"
-                min="0"
+                min="1"
                 step="1"
                 placeholder="0"
                 value={tarifInput}

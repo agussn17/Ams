@@ -15,7 +15,7 @@ import {
   Database,
   Radio
 } from 'lucide-react';
-import { GoogleSyncConfig, Customer, MeterRecord, PaymentTransaction, SystemSettings, UserRole } from '../../types';
+import { ArchivedPeriodReport, GoogleSyncConfig, Customer, MeterRecord, PaymentTransaction, SystemSettings, UserRole } from '../../types';
 import { copyTextToClipboard, formatPeriode, formatTanggal, formatRupiah, isValidGasWebAppUrl } from '../../utils/formatters';
 import { filterTransactionsByPeriod } from '../../utils/periodReports';
 import { flushOfflineActions, hasPendingOfflineActions } from '../../utils/offlineSync';
@@ -34,6 +34,7 @@ interface SyncModalProps {
     meterRecords: MeterRecord[];
     transactions: PaymentTransaction[];
     settings?: SystemSettings;
+    archivedReports?: ArchivedPeriodReport[];
   }) => void;
   onDownloadSheet: () => void;
   authToken?: string;
@@ -227,7 +228,8 @@ export const SyncModal: React.FC<SyncModalProps> = ({
           customers: pulledCustomers !== undefined ? pulledCustomers : customers,
           meterRecords: pulledMeters !== undefined ? pulledMeters : meterRecords,
           transactions: pulledTransactions !== undefined ? pulledTransactions : transactions,
-          settings: pulledSettings
+          settings: pulledSettings,
+          archivedReports: Array.isArray(data.archivedReports) ? data.archivedReports : undefined
         });
 
         const timeStr = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });

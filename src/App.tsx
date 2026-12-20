@@ -32,7 +32,8 @@ import {
   sendOrQueueAction, flushOfflineActions, setOfflineContext, hasPendingOfflineActions,
   hasInflightActions, clearOfflineDeadLetters, clearOfflineQueue, loadDeadLetters,
   getPendingOfflineCountForCurrentUser,
-  REQUIRED_API_VERSION, parseApiVersion, setWritesBlockedByApiVersion, OfflineRejection, OfflineStorageFullDetail
+  REQUIRED_API_VERSION, parseApiVersion, setWritesBlockedByApiVersion,
+  OfflineRejection, OfflineStorageFullDetail, OfflinePhotoWarningDetail
 } from './utils/offlineSync';
 import { clearPrivatePhotoCache } from './utils/photoLoader';
 import { AlertTriangle, CheckCircle2, RefreshCw } from 'lucide-react';
@@ -234,7 +235,7 @@ export default function App() {
     setConfirmConfig({ isOpen: true, title, message, confirmText, isDanger, onConfirm: () => { setConfirmConfig(prev => ({ ...prev, isOpen: false })); onConfirm(); } });
   };
 
-  const handleApplySyncedData = (data: { customers?: Customer[]; meterRecords?: MeterRecord[]; transactions?: PaymentTransaction[]; settings?: SystemSettings; revisionRequests?: RevisionRequest[]; }) => {
+  const handleApplySyncedData = (data: { customers?: Customer[]; meterRecords?: MeterRecord[]; transactions?: PaymentTransaction[]; settings?: SystemSettings; revisionRequests?: RevisionRequest[]; archivedReports?: ArchivedPeriodReport[]; }) => {
     const sourceCustomers = Array.isArray(data.customers) ? data.customers : customers;
     const nextCustomers = sourceCustomers.map(c => {
       const tunggakanVal = Math.max(0, Number(c.tunggakan) || 0);
@@ -279,6 +280,35 @@ export default function App() {
     }
     if (Array.isArray(data.revisionRequests)) {
       setRevisionRequests(data.revisionRequests);
+    }
+    if (Array.isArray(data.archivedReports)) {
+      const normalizedServerArchives: ArchivedPeriodReport[] = data.archivedReports.map(rep => ({
+        ...rep,
+        periode: formatPeriode(rep.periode) || rep.periode,
+        transactions: Array.isArray(rep.transactions)
+          ? rep.transactions.map(t => ({ ...t, tanggal: formatTanggal(t.tanggal) || t.tanggal }))
+          : []
+      }));
+      setPeriodReports(prev => {
+        const mergedByKey = new Map<string, ArchivedPeriodReport>();
+        prev.forEach(rep => {
+          const k = periodNameToKey(rep.periode) || rep.id;
+          if (k) mergedByKey.set(k, rep);
+        });
+        normalizedServerArchives.forEach(rep => {
+          const k = periodNameToKey(rep.periode) || rep.id;
+          if (!k) return;
+          const existing = mergedByKey.get(k);
+          if (!existing || rep.source === 'rollover' || existing.source === 'reconstructed') {
+            mergedByKey.set(k, rep);
+          }
+        });
+        return Array.from(mergedByKey.values()).sort((a, b) => {
+          const ka = periodNameToKey(a.periode) || a.id;
+          const kb = periodNameToKey(b.periode) || b.id;
+          return kb.localeCompare(ka);
+        });
+      });
     }
     if (data.settings) setSettings(prev => ({ ...prev, ...data.settings, periodeAktif: formatPeriode(data.settings?.periodeAktif) || prev.periodeAktif }));
   };
@@ -407,6 +437,7 @@ export default function App() {
           meterRecords: Array.isArray(d.meterRecords) ? d.meterRecords : [],
           transactions: Array.isArray(d.transactions) ? d.transactions : [],
           revisionRequests: Array.isArray(d.revisionRequests) ? d.revisionRequests : undefined,
+          archivedReports: Array.isArray(d.archivedReports) ? d.archivedReports : undefined,
           settings: d.settings
         });
         if (!options?.silent) {
@@ -477,6 +508,7 @@ export default function App() {
         meterRecords: Array.isArray(d.meterRecords) ? d.meterRecords : [],
         transactions: loadedTx,
         revisionRequests: Array.isArray(d.revisionRequests) ? d.revisionRequests : undefined,
+        archivedReports: Array.isArray(d.archivedReports) ? d.archivedReports : undefined,
         settings: d.settings
       });
       showToast(
@@ -691,11 +723,19 @@ export default function App() {
         'Penyimpanan Perangkat Penuh'
       );
     };
+    const handlePhotoWarning = (e: Event) => {
+      const detail = (e as CustomEvent<OfflinePhotoWarningDetail>).detail;
+      if (detail?.message) {
+        showToast(detail.message, 'warning', 'Foto Belum Terunggah');
+      }
+    };
     window.addEventListener('offline-rejected', handleRejected);
     window.addEventListener('offline-storage-full', handleStorageFull);
+    window.addEventListener('offline-photo-warning', handlePhotoWarning);
     return () => {
       window.removeEventListener('offline-rejected', handleRejected);
       window.removeEventListener('offline-storage-full', handleStorageFull);
+      window.removeEventListener('offline-photo-warning', handlePhotoWarning);
     };
   }, [showToast]);
 
@@ -1277,7 +1317,7 @@ export default function App() {
     if (!safeSetLocalStorage(STORAGE_KEY_METERS, JSON.stringify(meterRecords))) {
       const stripped = meterRecords.map(({ fotoMeter, ...rest }) => rest);
       if (safeSetLocalStorage(STORAGE_KEY_METERS, JSON.stringify(stripped))) {
-        showToast('Memori browser penuh. Foto meter lama dibersihkan otomatis agar data tetap aman.', 'warning', 'Penyimpanan Penuh');
+        showToast('Memori browser penuh. Foto meter lokal dibersihkan otomatis—foto yang belum terunggah ke server tidak tersimpan, namun angka meter tetap aman.', 'warning', 'Penyimpanan Penuh');
       }
     }
   }, [meterRecords, showToast, currentUser]);
@@ -1516,13 +1556,39 @@ export default function App() {
     }
     const cleanTunggakan = Math.max(0, Number(updated.tunggakan) || 0);
     const normalizedCustomer: Customer = { ...updated, tunggakan: cleanTunggakan, status: cleanTunggakan <= 0 ? 'LUNAS' : 'BELUM LUNAS' };
+    const existingMeter = meterRecords.find(m => m.id === updated.id);
+    const hasRecordedMeter = Boolean(existingMeter?.isRecorded);
     setCustomers(prev => prev.map(c => c.id === updated.id ? normalizedCustomer : c));
     setMeterRecords(prev => prev.map(m => {
       if (m.id === updated.id) {
+        if (hasRecordedMeter) {
+          const deltaSaldo = cleanTunggakan - (Number(existingMeter?.sisaTagihan) || 0);
+          const nextTunggakanLalu = Math.max(0, (Number(existingMeter?.tunggakanLalu) || 0) + deltaSaldo);
+          const totalTagihan = (Number(existingMeter?.biayaAir) || 0) + nextTunggakanLalu;
+          const terbayar = Number(existingMeter?.terbayar) || 0;
+          const sisaTagihan = Math.max(0, totalTagihan - terbayar);
+          return {
+            ...m,
+            nama: normalizedCustomer.nama,
+            tunggakanLalu: nextTunggakanLalu,
+            totalTagihan,
+            sisaTagihan,
+            status: sisaTagihan > 0 ? 'BELUM LUNAS' : 'LUNAS'
+          };
+        }
         const totalTagihan = (Number(m.biayaAir) || 0) + cleanTunggakan;
         const terbayar = Number(m.terbayar) || 0;
         const sisaTagihan = Math.max(0, totalTagihan - terbayar);
-        return { ...m, nama: normalizedCustomer.nama, tunggakanLalu: cleanTunggakan, totalTagihan, sisaTagihan, status: sisaTagihan > 0 ? 'BELUM LUNAS' : (m.isRecorded ? 'LUNAS' : 'BELUM INPUT') };
+        return {
+          ...m,
+          nama: normalizedCustomer.nama,
+          meterLalu: normalizedCustomer.meterAwal,
+          meterKini: normalizedCustomer.meterAwal,
+          tunggakanLalu: cleanTunggakan,
+          totalTagihan,
+          sisaTagihan,
+          status: sisaTagihan > 0 ? 'BELUM LUNAS' : 'BELUM INPUT'
+        };
       }
       return m;
     }));
@@ -1872,11 +1938,14 @@ export default function App() {
     const diff = cleanNewBayar - oldBayar;
     const dateStr = formatTanggal(new Date());
     const logEntry: PaymentRevisionLog = { id: `REV-TX-${Date.now()}`, timestamp: dateStr, jumlahBayarSebelum: oldBayar, jumlahBayarSesudah: cleanNewBayar, metodeSebelum: tx.metode, metodeSesudah: newMetode, alasan: cleanReason, petugas: newKasir, tipe: 'REVISI_NOMINAL' };
-    const newSisaTunggakan = Math.max(0, invoiceTotalAtTx - cleanNewBayar);
-    const newStatus = newSisaTunggakan <= 0 ? 'LUNAS' : 'CICILAN';
     const targetId = String(tx.idPelanggan || '').trim().toUpperCase();
     const targetCustomer = customers.find(c => String(c.id || '').trim().toUpperCase() === targetId);
     const nextTunggakan = Math.max(0, Math.max(0, Number(targetCustomer?.tunggakan) || 0) - diff);
+    const oldRemaining = Math.max(0, Number(tx.sisaTunggakan) || 0);
+    const newSisaTunggakan = !isClosedPeriod && targetCustomer
+      ? nextTunggakan
+      : Math.max(0, oldRemaining - diff);
+    const newStatus = newSisaTunggakan <= 0 ? 'LUNAS' : 'CICILAN';
 
     setTransactions(prev => prev.map(t => {
       if (t.noTransaksi === noTransaksi) return { ...t, jumlahBayar: cleanNewBayar, sisaTunggakan: newSisaTunggakan, statusPembayaran: newStatus, metode: newMetode, kasir: newKasir, keterangan: newKeterangan, isRevised: true, revisionCount: (t.revisionCount || 0) + 1, lastRevisedAt: dateStr, lastRevisionReason: cleanReason, revisionHistory: [logEntry, ...(t.revisionHistory || [])] };

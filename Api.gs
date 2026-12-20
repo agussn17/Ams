@@ -1355,7 +1355,9 @@ function updateUserApi(data, session) {
   sheetUsers.getRange(foundRow, 4).setNumberFormat("@").setValue(nextRole);
   SpreadsheetApp.flush();
 
-  revokeSessionsForUsername(existingUsername);
+  if (Boolean(newPassword) || nextRole !== existingRole) {
+    revokeSessionsForUsername(existingUsername);
+  }
 
   return {
     success: true,
@@ -1992,7 +1994,29 @@ function updateCustomerApi(data) {
       var nextTunggakan = data.tunggakan !== undefined ? Math.max(0, Number(data.tunggakan) || 0) : before.tunggakan;
       if (data.nama !== undefined) sheetPelanggan.getRange(row, 2).setValue(safeCell_(nextNama));
       if (data.meterAwal !== undefined) sheetPelanggan.getRange(row, 3).setValue(nextMeterAwal);
-      if (data.tunggakan !== undefined) sheetPelanggan.getRange(row, 4).setValue(nextTunggakan);
+      if (data.tunggakan !== undefined) {
+        sheetPelanggan.getRange(row, 4).setValue(nextTunggakan);
+        var sheetInputUpd = ss.getSheetByName("INPUT METER");
+        if (sheetInputUpd) {
+          var deltaTunggakan = nextTunggakan - before.tunggakan;
+          var inputLastRow = sheetInputUpd.getLastRow();
+          if (inputLastRow >= 2 && deltaTunggakan !== 0) {
+            var inputRowsUpd = sheetInputUpd.getRange(2, 1, inputLastRow - 1, 8).getValues();
+            for (var mr = 0; mr < inputRowsUpd.length; mr++) {
+              if (String(inputRowsUpd[mr][0]).trim().toUpperCase() === id.toUpperCase()) {
+                var mKiniVal = inputRowsUpd[mr][3];
+                var hasMeterKini = mKiniVal !== "" && mKiniVal !== null && !isNaN(Number(mKiniVal));
+                if (hasMeterKini) {
+                  var oldTunggakanLalu = Number(inputRowsUpd[mr][7]) || 0;
+                  var nextTunggakanLalu = Math.max(0, oldTunggakanLalu + deltaTunggakan);
+                  sheetInputUpd.getRange(mr + 2, 8).setValue(nextTunggakanLalu);
+                }
+                break;
+              }
+            }
+          }
+        }
+      }
       var outstanding = Math.max(0, nextTunggakan);
       var requestedStatus = String(data.status !== undefined ? data.status : customers[i][4] || "").toUpperCase();
       var status = outstanding > 0 || requestedStatus === "BELUM LUNAS" ? "BELUM LUNAS" : "LUNAS";
@@ -2319,7 +2343,7 @@ function sinkronkanSemuaDataDariApp(payload) {
           syncServerTs,
           "",
           safeCell_(ketVal),
-          ""
+          safeCell_(String(t.kasirUsername || t.kasir || ""))
         ]);
         if (sheetPembayaran && !existingPembIds[noTrx] && cleanM !== "REVISI METER" && cleanM !== "REVISI PEMBAYARAN") {
           existingPembIds[noTrx] = true;
@@ -3428,13 +3452,142 @@ function clearAllDataCache_() {
     var cache = CacheService.getScriptCache();
     cache.remove(getAllDataCacheKey_("", false));
     cache.remove(getAllDataCacheKey_("", true));
+    cache.remove(getAllDataCacheKey_("", false) + "_ADMIN");
+    cache.remove(getAllDataCacheKey_("", true) + "_ADMIN");
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var sheetSetting = ss.getSheetByName("SETTING");
     if (sheetSetting) {
       var aktif = formatPeriodeSheet(sheetSetting.getRange("B3").getValue());
       cache.remove(getAllDataCacheKey_(aktif, false));
+      cache.remove(getAllDataCacheKey_(aktif, false) + "_ADMIN");
     }
   } catch (e) {}
+}
+
+function ambilArchivedReports_(ss, settings, allTransactions) {
+  var reports = [];
+  if (!ss) return reports;
+  var sheets = ss.getSheets();
+  var fallbackTarif = Number(settings && settings.tarifDefault) || 0;
+  var prefix = "ARSIP METER ";
+  var archiveTs = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM-dd HH:mm:ss");
+
+  for (var s = 0; s < sheets.length; s++) {
+    var sheet = sheets[s];
+    var name = String(sheet.getName() || "");
+    if (name.indexOf(prefix) !== 0) continue;
+
+    var rawPeriode = name.slice(prefix.length).trim();
+    if (!rawPeriode) continue;
+    var periodeName = formatPeriodeSheet(rawPeriode) || rawPeriode;
+    var monthKey = periodToMonthKeySheet(periodeName) || rawPeriode.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+
+    var archCustomers = [];
+    var archCustMap = {};
+    var pelSheet = ss.getSheetByName(("ARSIP PELANGGAN " + rawPeriode).slice(0, 99))
+      || ss.getSheetByName(("ARSIP PELANGGAN " + periodeName).slice(0, 99));
+    if (pelSheet && pelSheet.getLastRow() >= 2) {
+      var pRows = pelSheet.getDataRange().getValues();
+      for (var p = 1; p < pRows.length; p++) {
+        var pId = String(pRows[p][0] || "").trim();
+        if (!pId) continue;
+        var pTunggakan = Math.max(0, Number(pRows[p][3]) || 0);
+        var pStatus = pTunggakan > 0 ? "BELUM LUNAS" : "LUNAS";
+        var custObj = {
+          id: pId,
+          nama: String(pRows[p][1] || ""),
+          meterAwal: Number(pRows[p][2]) || 0,
+          tunggakan: pTunggakan,
+          status: pStatus
+        };
+        archCustomers.push(custObj);
+        archCustMap[pId.toUpperCase()] = custObj;
+      }
+    }
+
+    var archMeters = [];
+    var detectedTarif = 0;
+    if (sheet.getLastRow() >= 2) {
+      var mRows = sheet.getDataRange().getValues();
+      for (var m = 1; m < mRows.length; m++) {
+        var mId = String(mRows[m][0] || "").trim();
+        if (!mId) continue;
+        var mIdUpper = mId.toUpperCase();
+        var mLalu = Number(mRows[m][2]) || 0;
+        var mKiniRaw = mRows[m][3];
+        var isRecorded = mKiniRaw !== "" && mKiniRaw !== null && !isNaN(Number(mKiniRaw)) && Number(mKiniRaw) >= mLalu;
+        var mKini = (mKiniRaw !== "" && mKiniRaw !== null) ? (Number(mKiniRaw) || mLalu) : mLalu;
+        var mPemakaian = Number(mRows[m][4]) || Math.max(0, mKini - mLalu);
+        var mTarif = Number(mRows[m][5]) || fallbackTarif;
+        if (!detectedTarif && mTarif > 0) detectedTarif = mTarif;
+        var mBiayaAir = Number(mRows[m][6]) || (mPemakaian * mTarif);
+        var mTunggakanLalu = Number(mRows[m][7]) || 0;
+        var mTotalTagihan = Number(mRows[m][8]) || (mBiayaAir + mTunggakanLalu);
+        var mStatusRaw = String(mRows[m][9] || "").trim().toUpperCase();
+        var mFotoUrl = String(mRows[m][10] || "").trim();
+        var matchedCust = archCustMap[mIdUpper];
+        var sisaTagihan = matchedCust
+          ? Math.max(0, matchedCust.tunggakan)
+          : (mStatusRaw === "LUNAS" ? 0 : mTotalTagihan);
+        var terbayar = Math.max(0, mTotalTagihan - sisaTagihan);
+        var finalStatus = sisaTagihan > 0 ? "BELUM LUNAS" : (isRecorded ? "LUNAS" : "BELUM INPUT");
+
+        archMeters.push({
+          id: mId,
+          nama: String(mRows[m][1] || ""),
+          meterLalu: mLalu,
+          meterKini: mKini,
+          pemakaian: mPemakaian,
+          tarif: mTarif,
+          biayaAir: mBiayaAir,
+          tunggakanLalu: mTunggakanLalu,
+          totalTagihan: mTotalTagihan,
+          terbayar: terbayar,
+          sisaTagihan: sisaTagihan,
+          status: finalStatus,
+          isRecorded: isRecorded,
+          fotoUrl: mFotoUrl || undefined
+        });
+
+        if (!matchedCust && !pelSheet) {
+          var derivedCust = {
+            id: mId,
+            nama: String(mRows[m][1] || ""),
+            meterAwal: mLalu,
+            tunggakan: sisaTagihan,
+            status: sisaTagihan > 0 ? "BELUM LUNAS" : "LUNAS"
+          };
+          archCustomers.push(derivedCust);
+          archCustMap[mIdUpper] = derivedCust;
+        }
+      }
+    }
+
+    var archTxs = Array.isArray(allTransactions)
+      ? stripInternalTxFields_(allTransactions.filter(function(t) {
+        return getTxMonthKeySheet(t.tanggal, t.noTransaksi) === monthKey;
+      }))
+      : [];
+
+    reports.push({
+      id: monthKey,
+      periode: periodeName,
+      archivedAt: archiveTs,
+      source: "rollover",
+      tarifDefault: detectedTarif || fallbackTarif,
+      namaUsaha: (settings && settings.namaUsaha) || "",
+      alamatUsaha: (settings && settings.alamatUsaha) || "",
+      kontakHp: (settings && settings.kontakHp) || "",
+      customers: archCustomers,
+      meterRecords: archMeters,
+      transactions: archTxs
+    });
+  }
+
+  reports.sort(function(a, b) {
+    return String(b.id || "").localeCompare(String(a.id || ""));
+  });
+  return reports;
 }
 
 function finalizeAllDataForSession_(payloadResult, session) {
@@ -3482,6 +3635,7 @@ function finalizeAllDataForSession_(payloadResult, session) {
     meterRecords: payloadResult.meterRecords,
     transactions: stripInternalTxFields_(rawTx),
     revisionRequests: scopedRequests,
+    archivedReports: Array.isArray(payloadResult.archivedReports) ? payloadResult.archivedReports : [],
     activePeriodSummary: payloadResult.activePeriodSummary,
     hasOlderHistory: payloadResult.hasOlderHistory === true,
     includeAllHistory: payloadResult.includeAllHistory === true
@@ -3492,7 +3646,7 @@ function ambilSemuaData(periodeFilter, session, includeAllHistory) {
   var isNonAdmin = isPetugasSession_(session);
   var effectiveFilter = isNonAdmin ? "" : periodeFilter;
   var effectiveIncludeAll = !isNonAdmin && includeAllHistory === true;
-  var cacheKey = getAllDataCacheKey_(effectiveFilter, effectiveIncludeAll);
+  var cacheKey = getAllDataCacheKey_(effectiveFilter, effectiveIncludeAll) + (isNonAdmin ? "" : "_ADMIN");
   try {
     var cachedJson = CacheService.getScriptCache().get(cacheKey);
     if (cachedJson) {
@@ -3614,7 +3768,7 @@ function ambilSemuaData(periodeFilter, session, includeAllHistory) {
           sisaTagihan = mTotalTagihan;
           finalStatus = sisaTagihan > 0 ? "BELUM LUNAS" : (isRecorded ? "LUNAS" : "BELUM INPUT");
         }
-        var terbayar = Math.max(0, paidByCustomerMap[mIdUpper] || 0);
+        var terbayar = Math.max(0, mTotalTagihan - sisaTagihan);
 
         meterRecords.push({
           id: mId,
@@ -3641,6 +3795,7 @@ function ambilSemuaData(periodeFilter, session, includeAllHistory) {
   }, 0);
   
   var revisionRequests = ambilPengajuanRevisi_(ss);
+  var archivedReports = isNonAdmin ? [] : ambilArchivedReports_(ss, settings, allTransactions);
 
   var payloadResult = {
     status: "success",
@@ -3651,6 +3806,7 @@ function ambilSemuaData(periodeFilter, session, includeAllHistory) {
     meterRecords: meterRecords,
     transactions: returnedTransactions,
     revisionRequests: revisionRequests,
+    archivedReports: archivedReports,
     activePeriodSummary: {
       periode: periode,
       monthKey: activePeriodKey,

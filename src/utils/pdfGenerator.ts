@@ -36,8 +36,12 @@ export function exportLaporanToPDF(
     const sisa = cust ? Math.max(0, cust.tunggakan || 0) : Math.max(0, m.sisaTagihan ?? m.totalTagihan ?? 0);
     return acc + sisa;
   }, 0);
-  const lunasCount = customers.filter(c => c.status === 'LUNAS').length;
-  const belumLunasCount = customers.filter(c => c.status === 'BELUM LUNAS').length;
+  const lunasCount = meterRecords.filter(m => {
+    const cust = customers.find(c => c.id === m.id);
+    const sisa = cust ? cust.tunggakan : (m.sisaTagihan ?? m.totalTagihan);
+    return sisa <= 0;
+  }).length;
+  const belumLunasCount = meterRecords.length - lunasCount;
 
   // Title & Header Information
   doc.setFontSize(16);

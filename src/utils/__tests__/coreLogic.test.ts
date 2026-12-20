@@ -1,7 +1,18 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { extractDriveFileId, formatPeriode, formatTanggal, isSafeMeterPhotoRef, isValidGasWebAppUrl } from '../formatters';
 import { hashPasswordSha256, validateNewPassword, verifyLocalUserPassword } from '../auth';
 import { periodNameToKey, reconstructReportForMonthKey, shiftMonthKey } from '../periodReports';
+import {
+  clearOfflineDeadLetters,
+  clearOfflineQueue,
+  loadDeadLetters,
+  loadOfflineQueue,
+  OfflinePhotoWarningDetail,
+  OfflineStorageFullDetail,
+  sendOrQueueAction,
+  setOfflineContext,
+  setWritesBlockedByApiVersion
+} from '../offlineSync';
 import type { AppUser, Customer, MeterRecord, PaymentTransaction, SystemSettings } from '../../types';
 
 describe('formatters', () => {
@@ -174,5 +185,130 @@ describe('URL & Drive photo validation', () => {
     expect(isSafeMeterPhotoRef('data:image/jpeg;base64,/9j/4AAQSkZJRg==')).toBe('data:image/jpeg;base64,/9j/4AAQSkZJRg==');
     expect(isSafeMeterPhotoRef('javascript:alert(1)')).toBeUndefined();
     expect(isSafeMeterPhotoRef('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=')).toBeUndefined();
+  });
+});
+
+describe('offlineSync', () => {
+  const TEST_URL = 'https://script.google.com/macros/s/AKfycbTest123/exec';
+  let store: Map<string, string>;
+  let eventTarget: EventTarget;
+  let throwQuotaOnLargeQueue: boolean;
+
+  beforeEach(() => {
+    store = new Map<string, string>();
+    eventTarget = new EventTarget();
+    throwQuotaOnLargeQueue = false;
+
+    const mockLocalStorage = {
+      getItem: (key: string) => (store.has(key) ? store.get(key)! : null),
+      setItem: (key: string, value: string) => {
+        if (throwQuotaOnLargeQueue && key === 'air_system_offline_queue_v1' && value.includes('fotoMeter')) {
+          const err = new Error('Quota exceeded');
+          err.name = 'QuotaExceededError';
+          throw err;
+        }
+        store.set(key, value);
+      },
+      removeItem: (key: string) => {
+        store.delete(key);
+      },
+      clear: () => {
+        store.clear();
+      }
+    };
+
+    const mockWindow = {
+      addEventListener: eventTarget.addEventListener.bind(eventTarget),
+      removeEventListener: eventTarget.removeEventListener.bind(eventTarget),
+      dispatchEvent: eventTarget.dispatchEvent.bind(eventTarget)
+    };
+
+    vi.stubGlobal('localStorage', mockLocalStorage);
+    vi.stubGlobal('window', mockWindow);
+    vi.stubGlobal('navigator', { onLine: true });
+
+    setWritesBlockedByApiVersion(false);
+    setOfflineContext({ username: 'petugas1', periode: 'Desember 2026' });
+    clearOfflineQueue(false);
+    clearOfflineDeadLetters();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('drops fotoMeter and dispatches offline-storage-full on QuotaExceededError', async () => {
+    throwQuotaOnLargeQueue = true;
+    vi.stubGlobal('navigator', { onLine: false });
+
+    const events: OfflineStorageFullDetail[] = [];
+    eventTarget.addEventListener('offline-storage-full', (e) => {
+      events.push((e as CustomEvent<OfflineStorageFullDetail>).detail);
+    });
+
+    const ok = await sendOrQueueAction(TEST_URL, 'tok-123', {
+      action: 'saveMeter',
+      id: 'A001',
+      meterKini: 120,
+      fotoMeter: 'data:image/jpeg;base64,/9j/4AAQSkZJRg=='
+    });
+
+    const queue = loadOfflineQueue();
+    expect(ok).toBe(false);
+    expect(queue).toHaveLength(1);
+    expect(queue[0].payload.fotoMeter).toBeUndefined();
+    expect(events).toHaveLength(1);
+    expect(events[0].droppedPhotoCustomerId).toBe('A001');
+    expect(events[0].action).toBe('saveMeter');
+  });
+
+  it('moves permanently rejected actions into dead-letter storage', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      json: async () => ({
+        success: false,
+        code: 'OVERPAYMENT',
+        message: 'Nominal melebihi tagihan.'
+      })
+    }));
+
+    const ok = await sendOrQueueAction(TEST_URL, 'tok-123', {
+      action: 'savePayment',
+      idPelanggan: 'A001',
+      jumlahBayar: 999999
+    });
+
+    const dead = loadDeadLetters();
+    expect(ok).toBe(false);
+    expect(loadOfflineQueue()).toHaveLength(0);
+    expect(dead).toHaveLength(1);
+    expect(dead[0].action).toBe('savePayment');
+    expect(dead[0].code).toBe('OVERPAYMENT');
+    expect(dead[0].message).toBe('Nominal melebihi tagihan.');
+  });
+
+  it('dispatches offline-photo-warning when server response includes photoWarning', async () => {
+    const warnings: OfflinePhotoWarningDetail[] = [];
+    eventTarget.addEventListener('offline-photo-warning', (e) => {
+      warnings.push((e as CustomEvent<OfflinePhotoWarningDetail>).detail);
+    });
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      json: async () => ({
+        success: true,
+        photoWarning: 'Data meter tersimpan, tetapi foto gagal diunggah ke Google Drive.'
+      })
+    }));
+
+    const ok = await sendOrQueueAction(TEST_URL, 'tok-123', {
+      action: 'saveMeter',
+      id: 'A002',
+      meterKini: 150
+    });
+
+    expect(ok).toBe(true);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0].action).toBe('saveMeter');
+    expect(warnings[0].id).toBe('A002');
+    expect(warnings[0].message).toContain('foto gagal diunggah');
   });
 });

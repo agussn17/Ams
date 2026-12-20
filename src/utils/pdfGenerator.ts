@@ -85,6 +85,18 @@ export function exportLaporanToPDF(
   doc.text(`Kas Diterima (${activeTransactions.length} Trx): ${formatRupiah(totalKasMasuk)}`, 72, summaryY + 5);
   doc.text(`Sisa Piutang: ${formatRupiah(totalSisaPiutang)}`, 182, summaryY + 5);
 
+  const isReconstructed = Boolean(options?.subtitle && /rekonstruksi/i.test(options.subtitle));
+  if (isReconstructed) {
+    doc.setFontSize(7.5);
+    doc.setFont('helvetica', 'italic');
+    doc.setTextColor(180, 83, 9);
+    doc.text(
+      'Catatan: Kolom Pemakaian (m3) dan Biaya Air bernilai 0 karena laporan direkonstruksi dari riwayat pembayaran tanpa snapshot arsip tutup periode.',
+      14,
+      summaryY + 9.5
+    );
+  }
+
   // Prepare table data
   const tableData = meterRecords.map((m, index) => {
     const cust = customers.find(c => c.id === m.id);
@@ -109,7 +121,7 @@ export function exportLaporanToPDF(
 
   // Add autoTable
   autoTable(doc, {
-    startY: 45,
+    startY: isReconstructed ? 49.5 : 45,
     head: [[
       'No',
       'ID',

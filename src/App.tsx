@@ -282,37 +282,43 @@ export default function App() {
       setRevisionRequests(data.revisionRequests);
     }
     if (Array.isArray(data.archivedReports)) {
-      const normalizedServerArchives: ArchivedPeriodReport[] = data.archivedReports.map(rep => ({
-        ...rep,
-        periode: formatPeriode(rep.periode) || rep.periode,
-        transactions: Array.isArray(rep.transactions)
-          ? rep.transactions.map(t => ({ ...t, tanggal: formatTanggal(t.tanggal) || t.tanggal }))
-          : []
-      }));
-      setPeriodReports(prev => {
-        const mergedByKey = new Map<string, ArchivedPeriodReport>();
-        prev.forEach(rep => {
-          const k = periodNameToKey(rep.periode) || rep.id;
-          if (k) mergedByKey.set(k, rep);
-        });
-        normalizedServerArchives.forEach(rep => {
-          const k = periodNameToKey(rep.periode) || rep.id;
-          if (!k) return;
-          const existing = mergedByKey.get(k);
-          if (!existing || rep.source === 'rollover' || existing.source === 'reconstructed') {
-            mergedByKey.set(k, rep);
-          }
-        });
-        return Array.from(mergedByKey.values()).sort((a, b) => {
-          const ka = periodNameToKey(a.periode) || a.id;
-          const kb = periodNameToKey(b.periode) || b.id;
-          return kb.localeCompare(ka);
-        });
-      });
+      mergeArchivedReports(data.archivedReports);
     }
     if (data.settings) setSettings(prev => ({ ...prev, ...data.settings, periodeAktif: formatPeriode(data.settings?.periodeAktif) || prev.periodeAktif }));
   };
 
+  const mergeArchivedReports = useCallback((incoming: ArchivedPeriodReport[]) => {
+    const normalizedServerArchives: ArchivedPeriodReport[] = incoming.map(rep => ({
+      ...rep,
+      periode: formatPeriode(rep.periode) || rep.periode,
+      transactions: Array.isArray(rep.transactions)
+        ? rep.transactions.map(t => ({ ...t, tanggal: formatTanggal(t.tanggal) || t.tanggal }))
+        : []
+    }));
+    setPeriodReports(prev => {
+      const mergedByKey = new Map<string, ArchivedPeriodReport>();
+      prev.forEach(rep => {
+        const k = periodNameToKey(rep.periode) || rep.id;
+        if (k) mergedByKey.set(k, rep);
+      });
+      normalizedServerArchives.forEach(rep => {
+        const k = periodNameToKey(rep.periode) || rep.id;
+        if (!k) return;
+        const existing = mergedByKey.get(k);
+        if (!existing || rep.source === 'rollover' || existing.source === 'reconstructed') {
+          mergedByKey.set(k, rep);
+        }
+      });
+      return Array.from(mergedByKey.values()).sort((a, b) => {
+        const ka = periodNameToKey(a.periode) || a.id;
+        const kb = periodNameToKey(b.periode) || b.id;
+        return kb.localeCompare(ka);
+      });
+    });
+  }, []);
+
+  const [isLoadingArchives, setIsLoadingArchives] = useState(false);
+  const isFetchingArchivesRef = useRef(false);
   const [isAutoSyncing, setIsAutoSyncing] = useState(false);
   const [hasAllHistoryLoaded, setHasAllHistoryLoaded] = useState(false);
   const [hasOlderHistory, setHasOlderHistory] = useState(false);
@@ -437,7 +443,6 @@ export default function App() {
           meterRecords: Array.isArray(d.meterRecords) ? d.meterRecords : [],
           transactions: Array.isArray(d.transactions) ? d.transactions : [],
           revisionRequests: Array.isArray(d.revisionRequests) ? d.revisionRequests : undefined,
-          archivedReports: Array.isArray(d.archivedReports) ? d.archivedReports : undefined,
           settings: d.settings
         });
         if (!options?.silent) {
@@ -508,7 +513,6 @@ export default function App() {
         meterRecords: Array.isArray(d.meterRecords) ? d.meterRecords : [],
         transactions: loadedTx,
         revisionRequests: Array.isArray(d.revisionRequests) ? d.revisionRequests : undefined,
-        archivedReports: Array.isArray(d.archivedReports) ? d.archivedReports : undefined,
         settings: d.settings
       });
       showToast(
@@ -534,6 +538,47 @@ export default function App() {
   };
 
   const isAdmin = currentUser?.role === 'admin';
+
+  const loadArchivedReportsFromCloud = useCallback(async () => {
+    const activeUrl = (syncConfig.webAppUrl || '').trim();
+    const activeToken = currentUser?.token || '';
+    if (!isAdmin || !activeUrl || !/^https?:\/\//i.test(activeUrl) || !activeToken) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    if (isFetchingArchivesRef.current) return;
+
+    isFetchingArchivesRef.current = true;
+    setIsLoadingArchives(true);
+    try {
+      const res = await fetch(activeUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'getArchivedReports',
+          token: activeToken
+        })
+      });
+      if (!res.ok) return;
+      const d = await res.json();
+      if (d && d.authRequired) {
+        window.dispatchEvent(new Event('auth-expired'));
+        return;
+      }
+      if (d && d.status === 'success' && Array.isArray(d.archivedReports)) {
+        mergeArchivedReports(d.archivedReports);
+      }
+    } catch {
+      // Pertahankan arsip lokal yang sudah tersedia bila gagal memuat dari server
+    } finally {
+      isFetchingArchivesRef.current = false;
+      setIsLoadingArchives(false);
+    }
+  }, [syncConfig.webAppUrl, currentUser?.token, isAdmin, mergeArchivedReports]);
+
+  useEffect(() => {
+    if (activeTab === 'laporan' && isAdmin) {
+      void loadArchivedReportsFromCloud();
+    }
+  }, [activeTab, isAdmin, loadArchivedReportsFromCloud]);
   const requireAdminAction = (actionLabel = 'tindakan ini'): boolean => {
     if (!isAdmin) { showToast(`Akses ditolak. Hanya Admin yang dapat menjalankan ${actionLabel}.`, 'error', 'Hak Akses Terbatas'); return false; }
     return true;
@@ -2324,7 +2369,7 @@ export default function App() {
   const handleConfirmRollover = (newPeriodName: string) => {
     if (!requireAdminAction('pergantian periode bulanan')) return;
     if (!requireWritableBackend('menutup periode bulanan')) return;
-    if (hasPendingOfflineActions() || hasInflightActions()) {
+    if (pendingSyncCount > 0 || isAutoSyncing || hasPendingOfflineActions() || hasInflightActions()) {
       showToast('Tutup periode dibatalkan karena masih ada antrean offline atau proses sinkronisasi yang sedang berjalan.', 'warning', 'Sinkronisasi Belum Selesai');
       return;
     }
@@ -2779,7 +2824,7 @@ export default function App() {
             {activeTab === 'pelanggan' && <DataPelangganView customers={customers} meterRecords={meterRecords} transactions={transactions} settings={settings} onAddCustomer={handleAddCustomer} onBulkAddCustomers={handleBulkAddCustomers} onUpdateCustomer={handleUpdateCustomer} onDeleteCustomer={handleDeleteCustomer} onSelectCustomerForPayment={handleSelectCustomerForPayment} onOpenMeterModal={handleOpenMeterModal} onRequestConfirm={requestConfirm} onShowToast={showToast} userRole={currentUser.role} />}
             {activeTab === 'input_meter' && <InputMeterView customers={customers} meterRecords={meterRecords} settings={settings} onSaveMeter={handleSaveMeter} onReviseMeter={handleReviseMeter} onResetMeter={handleResetMeter} onSelectCustomerForPayment={handleSelectCustomerForPayment} initialSelectedCustomerId={targetCustomerId} transactions={transactions} revisionRequests={revisionRequests} onSubmitRevisionRequest={!isAdmin ? handleSubmitRevisionRequest : undefined} onRequestConfirm={requestConfirm} onShowToast={showToast} userRole={currentUser.role} currentUserName={currentUser.namaLengkap} webAppUrl={syncConfig.webAppUrl} authToken={currentUser.token} />}
             {activeTab === 'pembayaran' && currentUser.role !== 'pencatat' && <PembayaranView customers={customers} meterRecords={meterRecords} transactions={transactions} revisionRequests={revisionRequests} onSubmitRevisionRequest={!isAdmin ? handleSubmitRevisionRequest : undefined} settings={settings} onProcessPayment={handleProcessPayment} selectedCustomerId={targetCustomerId} onPrintReceipt={handlePrintReceipt} onNavigateToHistory={() => isAdmin && setActiveTab('riwayat')} onShowToast={showToast} userRole={currentUser.role} currentUserName={currentUser.namaLengkap} />}
-            {activeTab === 'laporan' && <LaporanView settings={settings} customers={customers} meterRecords={meterRecords} transactions={transactions} archivedReports={periodReports} onArchiveCurrentPeriod={handleArchiveCurrentPeriod} onShowToast={showToast} userRole={currentUser.role} onLoadAllHistory={isAdmin && Boolean((syncConfig.webAppUrl || '').trim()) ? handleLoadAllHistory : undefined} isLoadingAllHistory={isLoadingAllHistory} hasAllHistoryLoaded={hasAllHistoryLoaded} hasOlderHistory={hasOlderHistory} />}
+            {activeTab === 'laporan' && <LaporanView settings={settings} customers={customers} meterRecords={meterRecords} transactions={transactions} archivedReports={periodReports} onArchiveCurrentPeriod={handleArchiveCurrentPeriod} onShowToast={showToast} userRole={currentUser.role} onLoadAllHistory={isAdmin && Boolean((syncConfig.webAppUrl || '').trim()) ? handleLoadAllHistory : undefined} isLoadingAllHistory={isLoadingAllHistory} isLoadingArchives={isLoadingArchives} hasAllHistoryLoaded={hasAllHistoryLoaded} hasOlderHistory={hasOlderHistory} />}
             {isAdmin && activeTab === 'riwayat' && <RiwayatPembayaranView transactions={transactions} meterRecords={meterRecords} customers={customers} settings={settings} onPrintReceipt={handlePrintReceipt} onRevisePayment={handleRevisePayment} onCancelPayment={handleCancelPayment} onOpenReconciliation={() => setIsReconciliationModalOpen(true)} onShowToast={showToast} userRole={currentUser.role} onLoadAllHistory={Boolean((syncConfig.webAppUrl || '').trim()) ? handleLoadAllHistory : undefined} isLoadingAllHistory={isLoadingAllHistory} hasAllHistoryLoaded={hasAllHistoryLoaded} hasOlderHistory={hasOlderHistory} />}
             {activeTab === 'setting' && <SettingView settings={settings} customers={isAdmin ? customers : []} meterRecords={isAdmin ? meterRecords : []} transactions={isAdmin ? transactions : []} periodReports={isAdmin ? periodReports : []} onUpdateSettings={handleUpdateSettings} onExportJson={handleExportJson} onImportJson={handleImportJson} onResetDefault={isAdmin ? handleResetDefault : undefined} syncConfig={syncConfig} onUpdateSyncConfig={setSyncConfig} onOpenSyncModal={() => isAdmin && setIsSyncModalOpen(true)} onOpenRollover={() => isAdmin && setIsRolloverModalOpen(true)} onOpenGuide={() => setIsGuideModalOpen(true)} onDownloadSheet={isAdmin ? handleDownloadSheet : undefined} onOpenAppsScriptHub={isAdmin ? () => setActiveTab('apps_script') : undefined} onOpenHistory={isAdmin ? () => setActiveTab('riwayat') : undefined} currentUser={currentUser} users={isAdmin ? users : []} onAddUser={isAdmin ? handleAddUser : undefined} onUpdateUser={isAdmin ? handleUpdateUser : undefined} onDeleteUser={isAdmin ? handleDeleteUser : undefined} onForceLogoutUser={isAdmin ? handleForceLogoutUser : undefined} onRefreshUsers={isAdmin ? handleRefreshUsers : undefined} onChangeOwnPassword={handleChangeOwnPassword} onLogout={handleLogout} onRequestConfirm={requestConfirm} onShowToast={showToast} />}
             {isAdmin && activeTab === 'apps_script' && <AppsScriptHubView settings={settings} customers={customers} meterRecords={meterRecords} transactions={transactions} onDownloadTemplate={handleDownloadSheet} />}
@@ -2788,7 +2833,7 @@ export default function App() {
       </div>
       <Suspense fallback={null}>
         {isReceiptModalOpen && activeReceiptTx && <ReceiptModal transaction={activeReceiptTx} meterRecord={meterRecords.find(m => m.id === activeReceiptTx.idPelanggan)} settings={settings} onClose={() => setIsReceiptModalOpen(false)} />}
-        {isAdmin && isRolloverModalOpen && <PeriodeRolloverModal settings={settings} customers={customers} meterRecords={meterRecords} onConfirmRollover={handleConfirmRollover} onClose={() => setIsRolloverModalOpen(false)} />}
+        {isAdmin && isRolloverModalOpen && <PeriodeRolloverModal settings={settings} customers={customers} meterRecords={meterRecords} pendingSyncCount={pendingSyncCount} isSyncing={isAutoSyncing} onConfirmRollover={handleConfirmRollover} onClose={() => setIsRolloverModalOpen(false)} />}
         <UserGuideModal isOpen={isGuideModalOpen} onClose={() => setIsGuideModalOpen(false)} />
         {isAdmin && <CashReconciliationModal isOpen={isReconciliationModalOpen} onClose={() => setIsReconciliationModalOpen(false)} transactions={transactions} settings={settings} onReconcileCash={handleReconcileCash} />}
         {isAdmin && <SyncModal isOpen={isSyncModalOpen} onClose={() => setIsSyncModalOpen(false)} syncConfig={syncConfig} onUpdateSyncConfig={setSyncConfig} customers={customers} meterRecords={meterRecords} transactions={transactions} settings={settings} onApplySyncedData={handleApplySyncedData} onDownloadSheet={handleDownloadSheet} authToken={currentUser.token} userRole={currentUser.role} isBackendOutdated={isBackendOutdated} onApiVersionDetected={updateBackendApiVersion} onPushSuccess={() => { hasPendingLocalRestoreRef.current = false; }} />}

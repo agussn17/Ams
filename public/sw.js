@@ -1,6 +1,7 @@
 const PAGE_CACHE = 'air-pages-v3';
 const ASSET_CACHE = 'air-assets-v3';
 const CACHE_PREFIX = 'air-';
+const MAX_FONT_CACHE_ENTRIES = 30;
 const PRECACHE_ASSETS = [
   '/manifest.webmanifest',
   '/init.js',
@@ -10,6 +11,21 @@ const PRECACHE_ASSETS = [
   '/apple-touch-icon.png',
   '/favicon.png'
 ];
+
+async function trimFontCache(cache, maxEntries) {
+  const keys = await cache.keys();
+  const fontKeys = keys.filter((req) => {
+    try {
+      const u = new URL(req.url);
+      return u.origin === 'https://fonts.googleapis.com' || u.origin === 'https://fonts.gstatic.com';
+    } catch {
+      return false;
+    }
+  });
+  if (fontKeys.length <= maxEntries) return;
+  const toDelete = fontKeys.slice(0, fontKeys.length - maxEntries);
+  await Promise.all(toDelete.map((key) => cache.delete(key)));
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -60,7 +76,9 @@ self.addEventListener('fetch', (event) => {
 
       const response = await fetch(request);
       if (response.ok || response.type === 'opaque') {
-        event.waitUntil(cache.put(request, response.clone()));
+        event.waitUntil(
+          cache.put(request, response.clone()).then(() => trimFontCache(cache, MAX_FONT_CACHE_ENTRIES))
+        );
       }
       return response;
     })());

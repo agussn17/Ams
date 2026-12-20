@@ -48,6 +48,7 @@ interface LaporanViewProps {
   userRole?: UserRole;
   onLoadAllHistory?: () => void;
   isLoadingAllHistory?: boolean;
+  isLoadingArchives?: boolean;
   hasAllHistoryLoaded?: boolean;
   hasOlderHistory?: boolean;
 }
@@ -63,6 +64,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
   userRole = 'admin',
   onLoadAllHistory,
   isLoadingAllHistory = false,
+  isLoadingArchives = false,
   hasAllHistoryLoaded = false,
   hasOlderHistory = false
 }) => {
@@ -283,6 +285,12 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
             {!selectedReport.isActive && (
               <span className="text-[11px] bg-amber-500/20 text-amber-300 border border-amber-500/30 font-semibold px-2.5 py-0.5 rounded-full">
                 Arsip: {displayPeriode}
+              </span>
+            )}
+            {isAdmin && isLoadingArchives && (
+              <span className="text-[11px] text-cyan-300 flex items-center gap-1.5">
+                <RefreshCw className="w-3 h-3 animate-spin" />
+                <span>Memuat arsip...</span>
               </span>
             )}
           </div>

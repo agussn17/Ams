@@ -38,6 +38,7 @@ function doGet(e) {
     } else if (
       action === "getUsers" ||
       action === "getAllData" ||
+      action === "getArchivedReports" ||
       action === "getTransactions" ||
       action === "getCustomers" ||
       action === "getSettings" ||
@@ -202,6 +203,10 @@ function doPost(e) {
       var authAll = requireAuth(token);
       activeSession = authAll.ok ? authAll.session : null;
       res = authAll.ok ? ambilSemuaData(data.periode || "", authAll.session, data.includeAllHistory === true) : authAll.response;
+    } else if (action === "getArchivedReports") {
+      var authArch = requireAuth(token, "admin");
+      activeSession = authArch.ok ? authArch.session : null;
+      res = authArch.ok ? ambilArchivedReportsApi_() : authArch.response;
     } else if (action === "getTransactions") {
       var authTx = requireAuth(token);
       activeSession = authTx.ok ? authTx.session : null;
@@ -679,7 +684,7 @@ function touchUserActivity(username, forceWrite) {
 }
 
 var PASSWORD_HASH_PREFIX = "pbkdf2_sha256$";
-var PASSWORD_HASH_ITERATIONS = 1000;
+var PASSWORD_HASH_ITERATIONS = 3000;
 var SESSION_KEY_PREFIX = "AIR_SES_";
 
 function bytesToHexLower_(bytes) {
@@ -727,7 +732,7 @@ function hashPasswordSaltedGas_(rawPassword, saltHex, iterations) {
     var mac = Utilities.computeHmacSha256Signature(state, passwordStr);
     state = bytesToHexLower_(mac);
   }
-  return PASSWORD_HASH_PREFIX + cleanSalt + "$" + state;
+  return PASSWORD_HASH_PREFIX + iter + "$" + cleanSalt + "$" + state;
 }
 
 function hashPasswordGas(rawPassword) {
@@ -751,14 +756,34 @@ function verifyPasswordGas(inputPassword, storedCellValue) {
   if (!stored || !candidate) return false;
   if (stored.indexOf(PASSWORD_HASH_PREFIX) === 0) {
     var parts = stored.split("$");
-    if (parts.length !== 3) return false;
-    var saltHex = parts[1];
-    var expectedHex = parts[2];
-    if (!/^[0-9a-f]{16,}$/i.test(saltHex) || !/^[0-9a-f]{64}$/i.test(expectedHex)) {
-      return false;
+    var iter = 1000;
+    var saltHex = "";
+    var expectedHex = "";
+    if (parts.length === 4) {
+      iter = Number(parts[1]);
+      saltHex = parts[2];
+      expectedHex = parts[3];
+      if (!isFinite(iter) || iter < 1 || iter > 50000 || Math.floor(iter) !== iter) {
+        return false;
+      }
+      if (!/^[0-9a-f]{16,}$/i.test(saltHex) || !/^[0-9a-f]{64}$/i.test(expectedHex)) {
+        return false;
+      }
+      var derivedNew = hashPasswordSaltedGas_(candidate, saltHex, iter);
+      return constantTimeEquals_(derivedNew, stored.toLowerCase());
     }
-    var derived = hashPasswordSaltedGas_(candidate, saltHex, PASSWORD_HASH_ITERATIONS);
-    return constantTimeEquals_(derived, stored.toLowerCase());
+    if (parts.length === 3) {
+      saltHex = parts[1];
+      expectedHex = parts[2];
+      if (!/^[0-9a-f]{16,}$/i.test(saltHex) || !/^[0-9a-f]{64}$/i.test(expectedHex)) {
+        return false;
+      }
+      var derivedFull = hashPasswordSaltedGas_(candidate, saltHex, 1000);
+      var legacyParts = derivedFull.split("$");
+      var derivedLegacy = PASSWORD_HASH_PREFIX + legacyParts[2] + "$" + legacyParts[3];
+      return constantTimeEquals_(derivedLegacy, stored.toLowerCase());
+    }
+    return false;
   }
   if (stored.indexOf("sha256:") === 0) {
     return constantTimeEquals_(sha256PrefixedGas_(candidate), stored.toLowerCase());
@@ -907,9 +932,10 @@ function loginUserApi(usernameInput, passwordInput) {
         cache.remove(failKey);
       } catch (eClearFail) {}
 
-      // Otomatis tingkatkan password lama (plaintext / sha256:) ke format pbkdf2_sha256$ saat login berhasil
+      // Otomatis tingkatkan password lama (plaintext / sha256: / PBKDF2 lama) ke format iterasi terbaru saat login berhasil
       var storedStr = String(storedPass || "").trim();
-      if (storedStr && storedStr.indexOf(PASSWORD_HASH_PREFIX) !== 0) {
+      var currentHashPrefix = PASSWORD_HASH_PREFIX + PASSWORD_HASH_ITERATIONS + "$";
+      if (storedStr && storedStr.indexOf(currentHashPrefix) !== 0) {
         sheetUsers.getRange(i + 2, 3).setNumberFormat("@").setValue(hashPasswordGas(password));
       }
 
@@ -937,7 +963,7 @@ function loginUserApi(usernameInput, passwordInput) {
   // Samakan beban komputasi saat username tidak ditemukan agar tidak membocorkan keberadaan akun
   constantTimeEquals_(
     hashPasswordSaltedGas_(password, "00000000000000000000000000000000", PASSWORD_HASH_ITERATIONS),
-    PASSWORD_HASH_PREFIX + "00000000000000000000000000000000$0000000000000000000000000000000000000000000000000000000000000000"
+    PASSWORD_HASH_PREFIX + PASSWORD_HASH_ITERATIONS + "$00000000000000000000000000000000$0000000000000000000000000000000000000000000000000000000000000000"
   );
   return buildLoginFailedResponse_(recordLoginFailure_(cache, failKey));
 }
@@ -1571,7 +1597,7 @@ function resetAllDataApi_(data, session) {
   if (!verifiedRow) {
     constantTimeEquals_(
       hashPasswordSaltedGas_(adminPassword, "00000000000000000000000000000000", PASSWORD_HASH_ITERATIONS),
-      PASSWORD_HASH_PREFIX + "00000000000000000000000000000000$0000000000000000000000000000000000000000000000000000000000000000"
+      PASSWORD_HASH_PREFIX + PASSWORD_HASH_ITERATIONS + "$00000000000000000000000000000000$0000000000000000000000000000000000000000000000000000000000000000"
     );
     var failRes = recordLoginFailure_(cache, failKey);
     if (failRes.limited && failRes.waitSeconds > 0) {
@@ -1590,8 +1616,9 @@ function resetAllDataApi_(data, session) {
     cache.remove(failKey);
   } catch (eClearFail) {}
 
-  // Tingkatkan format password lama (plaintext / sha256:) di sheet USERS setelah verifikasi berhasil
-  if (verifiedRow.storedRaw && verifiedRow.storedRaw.indexOf(PASSWORD_HASH_PREFIX) !== 0) {
+  // Tingkatkan format password lama (plaintext / sha256: / PBKDF2 lama) di sheet USERS setelah verifikasi berhasil
+  var resetHashPrefix = PASSWORD_HASH_PREFIX + PASSWORD_HASH_ITERATIONS + "$";
+  if (verifiedRow.storedRaw && verifiedRow.storedRaw.indexOf(resetHashPrefix) !== 0) {
     sheetUsers.getRange(verifiedRow.rowNumber, 3).setNumberFormat("@").setValue(hashPasswordGas(adminPassword));
   }
 
@@ -3447,6 +3474,8 @@ function getAllDataCacheKey_(periodeFilter, includeAllHistory) {
   return ALL_DATA_CACHE_PREFIX + getDataVersion_() + "_" + cleanKey + scopeSuffix;
 }
 
+var ARCHIVED_REPORTS_CACHE_PREFIX = "AIR_ARCHIVED_REPORTS_V1_";
+
 function clearAllDataCache_() {
   try {
     var cache = CacheService.getScriptCache();
@@ -3454,6 +3483,7 @@ function clearAllDataCache_() {
     cache.remove(getAllDataCacheKey_("", true));
     cache.remove(getAllDataCacheKey_("", false) + "_ADMIN");
     cache.remove(getAllDataCacheKey_("", true) + "_ADMIN");
+    cache.remove(ARCHIVED_REPORTS_CACHE_PREFIX + getDataVersion_());
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var sheetSetting = ss.getSheetByName("SETTING");
     if (sheetSetting) {
@@ -3590,6 +3620,63 @@ function ambilArchivedReports_(ss, settings, allTransactions) {
   return reports;
 }
 
+function ambilArchivedReportsApi_() {
+  var cacheKey = ARCHIVED_REPORTS_CACHE_PREFIX + getDataVersion_();
+  try {
+    var cached = CacheService.getScriptCache().get(cacheKey);
+    if (cached) {
+      var parsed = JSON.parse(cached);
+      if (Array.isArray(parsed)) {
+        return { success: true, status: "success", archivedReports: parsed };
+      }
+    }
+  } catch (eCacheRead) {}
+
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var settings = ambilSettings().settings;
+  var sheetRiwayat = ss.getSheetByName("RIWAYAT PEMBAYARAN");
+  var allTransactions = [];
+  if (sheetRiwayat) {
+    var rData = sheetRiwayat.getDataRange().getValues();
+    for (var k = 1; k < rData.length; k++) {
+      if (rData[k][0]) {
+        var rSisa = Math.max(0, Number(rData[k][5]) || 0);
+        var rMetode = String(rData[k][6]) || "Tunai";
+        var isVoid = rMetode.toUpperCase() === "DIBATALKAN";
+        var rCatatan = String(rData[k][10] || "").trim();
+        allTransactions.push({
+          noTransaksi: String(rData[k][0]),
+          tanggal: formatTanggalSheet(rData[k][1]),
+          idPelanggan: String(rData[k][2]),
+          namaPelanggan: String(rData[k][3]),
+          totalTagihan: rMetode.toUpperCase() === "PENYESUAIAN"
+            ? 0
+            : (Number(rData[k][4]) || 0) + rSisa,
+          jumlahBayar: Number(rData[k][4]) || 0,
+          sisaTunggakan: rSisa,
+          statusPembayaran: isVoid ? "DIBATALKAN" : (rSisa <= 0 ? "LUNAS" : "CICILAN"),
+          keterangan: rCatatan || "Pembayaran Air",
+          metode: rMetode,
+          kasir: String(rData[k][7]) || "Admin Kasir",
+          isCancelled: isVoid,
+          cancelReason: isVoid && rCatatan ? rCatatan : undefined,
+          _kasirUsername: String(rData[k][11] || "").trim()
+        });
+      }
+    }
+  }
+
+  var reports = ambilArchivedReports_(ss, settings, allTransactions);
+  try {
+    var serialized = JSON.stringify(reports);
+    if (serialized.length < 95000) {
+      CacheService.getScriptCache().put(cacheKey, serialized, ALL_DATA_CACHE_TTL);
+    }
+  } catch (eCacheWrite) {}
+
+  return { success: true, status: "success", archivedReports: reports };
+}
+
 function finalizeAllDataForSession_(payloadResult, session) {
   if (!payloadResult) return payloadResult;
   var isNonAdmin = isNonAdminSession_(session);
@@ -3635,7 +3722,6 @@ function finalizeAllDataForSession_(payloadResult, session) {
     meterRecords: payloadResult.meterRecords,
     transactions: stripInternalTxFields_(rawTx),
     revisionRequests: scopedRequests,
-    archivedReports: Array.isArray(payloadResult.archivedReports) ? payloadResult.archivedReports : [],
     activePeriodSummary: payloadResult.activePeriodSummary,
     hasOlderHistory: payloadResult.hasOlderHistory === true,
     includeAllHistory: payloadResult.includeAllHistory === true
@@ -3646,7 +3732,7 @@ function ambilSemuaData(periodeFilter, session, includeAllHistory) {
   var isNonAdmin = isPetugasSession_(session);
   var effectiveFilter = isNonAdmin ? "" : periodeFilter;
   var effectiveIncludeAll = !isNonAdmin && includeAllHistory === true;
-  var cacheKey = getAllDataCacheKey_(effectiveFilter, effectiveIncludeAll) + (isNonAdmin ? "" : "_ADMIN");
+  var cacheKey = getAllDataCacheKey_(effectiveFilter, effectiveIncludeAll);
   try {
     var cachedJson = CacheService.getScriptCache().get(cacheKey);
     if (cachedJson) {
@@ -3795,7 +3881,6 @@ function ambilSemuaData(periodeFilter, session, includeAllHistory) {
   }, 0);
   
   var revisionRequests = ambilPengajuanRevisi_(ss);
-  var archivedReports = isNonAdmin ? [] : ambilArchivedReports_(ss, settings, allTransactions);
 
   var payloadResult = {
     status: "success",
@@ -3806,7 +3891,6 @@ function ambilSemuaData(periodeFilter, session, includeAllHistory) {
     meterRecords: meterRecords,
     transactions: returnedTransactions,
     revisionRequests: revisionRequests,
-    archivedReports: archivedReports,
     activePeriodSummary: {
       periode: periode,
       monthKey: activePeriodKey,

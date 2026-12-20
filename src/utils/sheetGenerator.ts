@@ -278,6 +278,9 @@ function buildPeriodReportWorksheetRows(
     [`LAPORAN DISTRIBUSI AIR - ${settings.namaUsaha.toUpperCase()}`],
     [`Periode: ${displayPeriode} | Tarif Default: Rp ${settings.tarifDefault.toLocaleString('id-ID')} / m³${subtitle ? ` | ${subtitle}` : ''}`],
     [`Kas Diterima Periode Ini: Rp ${totalKasMasuk.toLocaleString('id-ID')} (${activeTransactions.length} Transaksi) | Sisa Piutang: Rp ${totalSisaPiutang.toLocaleString('id-ID')}`],
+    ...(subtitle && /rekonstruksi/i.test(subtitle)
+      ? [['Catatan: Kolom Pemakaian (m³) dan Biaya Air bernilai 0 karena laporan direkonstruksi dari riwayat pembayaran tanpa snapshot arsip tutup periode.']]
+      : []),
     [],
     ['No', 'ID', 'Nama Pelanggan', 'Meter Lalu', 'Meter Kini', 'Pemakaian (m³)', 'Biaya Air', 'Tunggakan Lalu', 'Total Tagihan', 'Terbayar', 'Sisa Piutang', 'Status']
   ];

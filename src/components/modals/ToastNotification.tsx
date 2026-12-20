@@ -19,7 +19,7 @@ export const ToastNotification: React.FC<ToastNotificationProps> = ({ toasts, on
   if (toasts.length === 0) return null;
 
   return (
-    <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0">
+    <div className="fixed bottom-20 md:bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0">
       {toasts.map(toast => {
         return (
           <div

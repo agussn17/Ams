@@ -43,6 +43,7 @@ interface DashboardViewProps {
   onOpenReconciliation?: () => void;
   onShowToast?: (message: string, type?: 'success' | 'error' | 'warning' | 'info', title?: string) => void;
   userRole?: UserRole;
+  currentUsername?: string;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -58,7 +59,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onOpenMeterModal,
   onOpenReconciliation,
   onShowToast,
-  userRole = 'admin'
+  userRole = 'admin',
+  currentUsername
 }) => {
   const isAdmin = userRole === 'admin';
   const isPencatat = userRole === 'pencatat';
@@ -66,7 +68,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     () => revisionRequests.filter(r => r.status === 'PENDING'),
     [revisionRequests]
   );
-  const myRequests = revisionRequests;
+  const myRequests = useMemo(() => {
+    if (!currentUsername) return revisionRequests;
+    const lowerUser = currentUsername.trim().toLowerCase();
+    return revisionRequests.filter(
+      r => String(r.pemohonUsername || '').trim().toLowerCase() === lowerUser
+    );
+  }, [revisionRequests, currentUsername]);
+  const myPendingCount = useMemo(
+    () => myRequests.filter(r => r.status === 'PENDING').length,
+    [myRequests]
+  );
   const [reviewingAction, setReviewingAction] = useState<{
     idAjuan: string;
     mode: 'approve' | 'reject';
@@ -400,9 +412,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </p>
               </div>
             </div>
-            {pendingRequests.length > 0 && (
+            {myPendingCount > 0 && (
               <span className="px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[11px] font-bold">
-                {pendingRequests.length} Menunggu ACC
+                {myPendingCount} Menunggu ACC
               </span>
             )}
           </div>

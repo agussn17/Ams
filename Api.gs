@@ -2738,7 +2738,10 @@ function scopeRevisionRequestsForSession_(list, session) {
   if (isNonAdminSession_(session)) {
     var sesUser = String(session.username || "").trim().toLowerCase();
     return arr.filter(function(item) {
-      return String(item.pemohonUsername || "").trim().toLowerCase() === sesUser;
+      return (
+        String(item.pemohonUsername || "").trim().toLowerCase() === sesUser ||
+        String(item.status || "").toUpperCase() === "PENDING"
+      );
     });
   }
   var pending = [];

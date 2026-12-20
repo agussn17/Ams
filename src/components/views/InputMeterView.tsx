@@ -82,11 +82,13 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
 }) => {
   const isAdmin = userRole === 'admin';
   const isPencatat = userRole === 'pencatat';
-  const pendingMeterIds = new Set(
-    revisionRequests
-      .filter(r => r.status === 'PENDING' && (r.tipe === 'REVISI_METER' || r.tipe === 'RESET_METER'))
-      .map(r => String(r.targetId || '').trim().toUpperCase())
-  );
+  const pendingMeterMap = new Map<string, RevisionRequest>();
+  revisionRequests
+    .filter(r => r.status === 'PENDING' && (r.tipe === 'REVISI_METER' || r.tipe === 'RESET_METER'))
+    .forEach(r => {
+      const key = String(r.targetId || '').trim().toUpperCase();
+      if (key && !pendingMeterMap.has(key)) pendingMeterMap.set(key, r);
+    });
   const [searchTerm, setSearchTerm] = useState('');
   const [filterMode, setFilterMode] = useState<'all' | 'unrecorded' | 'recorded' | 'revised'>('all');
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>(
@@ -447,12 +449,22 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
               <p>
                 Catatan meter periode ini sudah tersimpan ({formatNumber(activeMeterRecord.meterKini)} m³). Perubahan langsung hanya oleh Admin.
               </p>
-              {pendingMeterIds.has(activeMeterRecord.id.trim().toUpperCase()) ? (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[11px] font-semibold">
-                  <History className="w-3 h-3" />
-                  <span>Menunggu ACC Admin</span>
-                </span>
-              ) : (
+              {(() => {
+                const pendingReq = pendingMeterMap.get(activeMeterRecord.id.trim().toUpperCase());
+                if (pendingReq) {
+                  return (
+                    <span
+                      title={`Menunggu ACC (oleh ${pendingReq.pemohonNama || '-'})`}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[11px] font-semibold"
+                    >
+                      <History className="w-3 h-3" />
+                      <span>Menunggu ACC Admin</span>
+                    </span>
+                  );
+                }
+                return null;
+              })()}
+              {!pendingMeterMap.has(activeMeterRecord.id.trim().toUpperCase()) && (
                 onSubmitRevisionRequest && (
                   <button
                     type="button"
@@ -493,7 +505,7 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
             </div>
           )}
 
-          {isPemakaianSpike && (
+          {isPemakaianSpike && !(activeMeterRecord?.isRecorded && !isAdmin) && (
             <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-start gap-2">
               <ShieldAlert className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
               <span>
@@ -561,13 +573,14 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
                   step="any"
                   min={meterLalu}
                   value={inputMeterKini}
+                  readOnly={Boolean(activeMeterRecord?.isRecorded && !isAdmin)}
                   onChange={(e) => {
                     const cleaned = e.target.value.replace(/^0+(?=\d)/, '');
                     if (e.target.value !== cleaned) e.target.value = cleaned;
                     setInputMeterKini(cleaned);
                   }}
                   placeholder="0"
-                  className="w-full bg-slate-950 border-2 border-cyan-500/50 focus:border-cyan-400 rounded-xl px-3 py-2 text-lg font-bold text-white font-mono tabular-nums outline-none text-right"
+                  className="w-full bg-slate-950 border-2 border-cyan-500/50 focus:border-cyan-400 rounded-xl px-3 py-2 text-lg font-bold text-white font-mono tabular-nums outline-none text-right read-only:opacity-70 read-only:cursor-not-allowed"
                   required
                 />
               </div>
@@ -963,8 +976,11 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
                                     <Edit3 className="w-3 h-3" />
                                     <span className="hidden xl:inline">Revisi</span>
                                   </button>
-                                ) : pendingMeterIds.has(m.id.trim().toUpperCase()) ? (
-                                  <span className="px-2 py-1 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-semibold whitespace-nowrap">
+                                ) : pendingMeterMap.has(m.id.trim().toUpperCase()) ? (
+                                  <span
+                                    title={`Menunggu ACC (oleh ${pendingMeterMap.get(m.id.trim().toUpperCase())?.pemohonNama || '-'})`}
+                                    className="px-2 py-1 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-semibold whitespace-nowrap"
+                                  >
                                     Menunggu ACC
                                   </span>
                                 ) : onSubmitRevisionRequest ? (

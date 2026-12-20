@@ -70,14 +70,16 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
   const [showAllPeriods, setShowAllPeriods] = useState(false);
   const [revisionTx, setRevisionTx] = useState<PaymentTransaction | null>(null);
   const [isRevisionModalOpen, setIsRevisionModalOpen] = useState(false);
-  const pendingTxIds = useMemo(
-    () => new Set(
-      revisionRequests
-        .filter(r => r.status === 'PENDING' && (r.tipe === 'REVISI_BAYAR' || r.tipe === 'BATAL_BAYAR'))
-        .map(r => String(r.targetId || '').trim().toUpperCase())
-    ),
-    [revisionRequests]
-  );
+  const pendingTxMap = useMemo(() => {
+    const map = new Map<string, RevisionRequest>();
+    revisionRequests
+      .filter(r => r.status === 'PENDING' && (r.tipe === 'REVISI_BAYAR' || r.tipe === 'BATAL_BAYAR'))
+      .forEach(r => {
+        const key = String(r.targetId || '').trim().toUpperCase();
+        if (key && !map.has(key)) map.set(key, r);
+      });
+    return map;
+  }, [revisionRequests]);
 
   useEffect(() => {
     if (initialId) {
@@ -597,7 +599,8 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                         !isRevLog &&
                         isActivePeriod &&
                         Boolean(onSubmitRevisionRequest);
-                      const hasPendingRev = pendingTxIds.has(String(tx.noTransaksi || '').trim().toUpperCase());
+                      const pendingTxReq = pendingTxMap.get(String(tx.noTransaksi || '').trim().toUpperCase());
+                      const hasPendingRev = Boolean(pendingTxReq);
                       return (
                         <tr
                           key={tx.noTransaksi}
@@ -644,7 +647,10 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                             <div className="flex items-center justify-center gap-1.5">
                               {canRequestRevision && (
                                 hasPendingRev ? (
-                                  <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-semibold">
+                                  <span
+                                    title={`Menunggu ACC (oleh ${pendingTxReq?.pemohonNama || '-'})`}
+                                    className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-semibold"
+                                  >
                                     Menunggu ACC
                                   </span>
                                 ) : (

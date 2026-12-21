@@ -6,6 +6,7 @@ import {
   CreditCard,
   FileText,
   History,
+  ScrollText,
   Settings,
   LogOut
 } from 'lucide-react';
@@ -18,6 +19,7 @@ export type TabKey =
   | 'pembayaran'
   | 'laporan'
   | 'riwayat'
+  | 'audit_log'
   | 'setting'
   | 'apps_script';
 
@@ -83,6 +85,13 @@ export const Navigation: React.FC<NavigationProps> = ({
       adminOnly: true
     },
     {
+      id: 'audit_log',
+      label: 'Log Audit',
+      mobileLabel: 'Audit',
+      icon: ScrollText,
+      adminOnly: true
+    },
+    {
       id: 'setting',
       label: userRole === 'admin' ? 'Setting' : 'Akun',
       mobileLabel: userRole === 'admin' ? 'Setting' : 'Akun',
@@ -100,7 +109,7 @@ export const Navigation: React.FC<NavigationProps> = ({
   // Admin: Dashboard, Pelanggan, Meter, Bayar, Laporan, Setting (6 items)
   // Petugas: Dashboard, Pelanggan, Meter, Bayar, Laporan, Akun (6 items)
   // Pencatat: Dashboard, Pelanggan, Meter, Laporan, Akun (5 items)
-  const mobileBottomItems = visibleSidebarItems.filter((item) => item.id !== 'riwayat');
+  const mobileBottomItems = visibleSidebarItems.filter((item) => item.id !== 'riwayat' && item.id !== 'audit_log');
 
   return (
     <>

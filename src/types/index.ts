@@ -172,3 +172,18 @@ export interface AuthSessionUser {
   token?: string;
   lastActive?: string;
 }
+
+export interface AuditLogEntry {
+  timestamp: string;
+  requestId: string;
+  username: string;
+  role: string;
+  aksi: string;
+  entityType: string;
+  entityId: string;
+  sebelum: string;
+  sesudah: string;
+  alasan: string;
+  meta: string;
+}
+

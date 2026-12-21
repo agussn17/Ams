@@ -10,7 +10,8 @@ import {
   Ban,
   Scale,
   AlertTriangle,
-  RefreshCw
+  RefreshCw,
+  ScrollText
 } from 'lucide-react';
 import { Customer, MeterRecord, PaymentTransaction, SystemSettings, UserRole } from '../../types';
 import { formatPeriode, formatTanggal, formatRupiah, generateWhatsAppMessage, isRevisionLogMethod, safeOpenWhatsApp } from '../../utils/formatters';
@@ -36,6 +37,7 @@ interface RiwayatPembayaranViewProps {
   ) => void;
   onCancelPayment: (noTransaksi: string, reason: string, allowClosedPeriod?: boolean) => void;
   onOpenReconciliation?: () => void;
+  onOpenAuditLog?: () => void;
   onShowToast?: (message: string, type?: 'success' | 'error' | 'warning' | 'info', title?: string) => void;
   userRole?: UserRole;
   onLoadAllHistory?: () => void;
@@ -53,6 +55,7 @@ export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
   onRevisePayment,
   onCancelPayment,
   onOpenReconciliation,
+  onOpenAuditLog,
   onShowToast,
   userRole = 'admin',
   onLoadAllHistory,
@@ -255,11 +258,23 @@ export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
 
           <button
             onClick={() => setIsLogModalOpen(true)}
-            className="flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 px-3 py-2 rounded-xl text-xs font-semibold transition-colors"
+            className="flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 px-3 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
           >
             <History className="w-4 h-4 text-cyan-400" />
             <span className="hidden sm:inline">Buku Log Revisi</span>
           </button>
+
+          {isAdmin && onOpenAuditLog && (
+            <button
+              type="button"
+              onClick={onOpenAuditLog}
+              className="flex items-center gap-1.5 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 px-3 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
+              title="Buka jejak audit server dari Google Sheets"
+            >
+              <ScrollText className="w-4 h-4 text-cyan-400" />
+              <span className="hidden sm:inline">Log Audit Server</span>
+            </button>
+          )}
 
           <div className="bg-slate-900 px-4 py-2 rounded-xl border border-slate-700/70 text-right self-start sm:self-auto">
             <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Kas Masuk ({selectedPeriodLabel})</span>

@@ -15,6 +15,7 @@ import {
   FileSpreadsheet,
   Code2,
   History,
+  ScrollText,
   Users,
   UserPlus,
   Eye,
@@ -63,6 +64,7 @@ interface SettingViewProps {
   onDownloadSheet?: () => void;
   onOpenAppsScriptHub?: () => void;
   onOpenHistory?: () => void;
+  onOpenAuditLog?: () => void;
   currentUser?: AuthSessionUser | null;
   users?: AppUser[];
   onAddUser?: (payload: {
@@ -112,6 +114,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
   onDownloadSheet,
   onOpenAppsScriptHub,
   onOpenHistory,
+  onOpenAuditLog,
   currentUser,
   users = [],
   onAddUser,
@@ -822,6 +825,22 @@ export const SettingView: React.FC<SettingViewProps> = ({
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-white">Riwayat Transaksi</p>
                 <p className="text-[11px] text-slate-400 truncate">Log lengkap &amp; pembatalan</p>
+              </div>
+            </button>
+          )}
+
+          {isAdmin && onOpenAuditLog && (
+            <button
+              type="button"
+              onClick={onOpenAuditLog}
+              className="flex items-center gap-3 p-3.5 rounded-xl bg-slate-950 hover:bg-slate-800/80 border border-slate-800 hover:border-cyan-500/40 text-left transition-colors cursor-pointer"
+            >
+              <div className="w-9 h-9 rounded-lg bg-cyan-500/15 text-cyan-400 flex items-center justify-center shrink-0">
+                <ScrollText className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-white">Log Audit Server</p>
+                <p className="text-[11px] text-slate-400 truncate">Jejak perubahan AUDIT_LOG</p>
               </div>
             </button>
           )}

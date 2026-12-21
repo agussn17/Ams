@@ -24,6 +24,7 @@ import { Customer, MeterRecord, PaymentTransaction, RevisionRequest, SystemSetti
 import { formatPeriode, formatRupiah, formatNumber, generateWhatsAppMessage, isSafeMeterPhotoRef, safeOpenWhatsApp } from '../../utils/formatters';
 import { estimateBase64Bytes, compressMeterPhoto } from '../../utils/photoLoader';
 import { useResolvedMeterPhoto } from '../../hooks/useResolvedMeterPhoto';
+import { useModalDialog } from '../../hooks/useModalDialog';
 import { MeterRevisionModal } from '../modals/MeterRevisionModal';
 import { RevisionLogModal } from '../modals/RevisionLogModal';
 
@@ -90,6 +91,7 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
       if (key && !pendingMeterMap.has(key)) pendingMeterMap.set(key, r);
     });
   const [searchTerm, setSearchTerm] = useState('');
+  const [customerSearch, setCustomerSearch] = useState('');
   const [filterMode, setFilterMode] = useState<'all' | 'unrecorded' | 'recorded' | 'revised'>('all');
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>(
     initialSelectedCustomerId || (customers.length > 0 ? customers[0].id : '')
@@ -115,6 +117,7 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
   const [compressedPhotoKb, setCompressedPhotoKb] = useState<number | null>(null);
   const [isCompressingPhoto, setIsCompressingPhoto] = useState(false);
   const [activePhotoModal, setActivePhotoModal] = useState<string | null>(null);
+  const photoModalRef = useModalDialog(Boolean(activePhotoModal), () => setActivePhotoModal(null));
   const thumbPhoto = useResolvedMeterPhoto(fotoMeter, webAppUrl, authToken, true);
   const modalPhoto = useResolvedMeterPhoto(activePhotoModal, webAppUrl, authToken, Boolean(activePhotoModal));
 
@@ -147,9 +150,18 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
       setCompressedPhotoKb(null);
       if (cameraInputRef.current) cameraInputRef.current.value = '';
       if (galleryInputRef.current) galleryInputRef.current.value = '';
+    } else if (
+      prevMeterStateRef.current.id === selectedCustomerId &&
+      !prevMeterStateRef.current.isRecorded &&
+      currentRecorded
+    ) {
+      setSaveErrorMsg('');
+      setSaveSuccessMsg(
+        `Berhasil menyimpan meter pelanggan ${selectedCustomerId}${activeMeterRecord?.nama ? ` (${activeMeterRecord.nama})` : ''}.`
+      );
     }
     prevMeterStateRef.current = { id: selectedCustomerId, isRecorded: currentRecorded };
-  }, [selectedCustomerId, activeMeterRecord?.isRecorded]);
+  }, [selectedCustomerId, activeMeterRecord?.isRecorded, activeMeterRecord?.nama]);
 
   useEffect(() => {
     if (photoRemoved || (fotoMeter && fotoMeter.startsWith('data:image/'))) return;
@@ -172,6 +184,28 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
     setSaveSuccessMsg('');
     setSaveErrorMsg('');
   };
+
+  useEffect(() => {
+    if (customers.length === 0) {
+      if (selectedCustomerId !== '') handleSelectCustomer('');
+      return;
+    }
+    if (!customers.some(c => c.id === selectedCustomerId)) {
+      handleSelectCustomer(customers[0]?.id || '');
+    }
+  }, [customers, selectedCustomerId]);
+
+  const filteredCustomerOptions = customers.filter(c => {
+    const q = customerSearch.trim().toLowerCase();
+    if (!q) return true;
+    return c.id.toLowerCase().includes(q) || c.nama.toLowerCase().includes(q);
+  });
+
+  useEffect(() => {
+    if (customerSearch.trim() && filteredCustomerOptions.length > 0 && !filteredCustomerOptions.some(c => c.id === selectedCustomerId)) {
+      handleSelectCustomer(filteredCustomerOptions[0].id);
+    }
+  }, [customerSearch, filteredCustomerOptions.length, selectedCustomerId]);
 
   const meterLalu = activeCustomer ? activeCustomer.meterAwal : 0;
   const numMeterKini = inputMeterKini === '' ? meterLalu : (Number(inputMeterKini) || 0);
@@ -536,21 +570,45 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
                   </button>
                 )}
               </div>
+              <div className="relative mb-2">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  placeholder="Cari cepat ID atau nama pelanggan..."
+                  value={customerSearch}
+                  onChange={(e) => setCustomerSearch(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-700 focus:border-cyan-500 rounded-xl pl-8 pr-8 py-2 text-xs text-white placeholder-slate-500 outline-none"
+                />
+                {customerSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setCustomerSearch('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                    aria-label="Hapus pencarian pelanggan"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
               <select
                 value={selectedCustomerId}
                 onChange={(e) => handleSelectCustomer(e.target.value)}
                 className="w-full bg-slate-950 border border-slate-700 focus:border-cyan-500 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none"
               >
-                {customers.map((c) => {
-                  const m = meterRecords.find(rec => rec.id === c.id);
-                  const isDone = m?.isRecorded;
-                  const isRev = m?.isRevised;
-                  return (
-                    <option key={c.id} value={c.id}>
-                      {isDone ? (isRev ? '[Rev] ' : '[OK] ') : '[Baru] '}{c.id} - {c.nama} (Awal: {c.meterAwal} m³)
-                    </option>
-                  );
-                })}
+                {filteredCustomerOptions.length === 0 ? (
+                  <option value="">Pelanggan tidak ditemukan</option>
+                ) : (
+                  filteredCustomerOptions.map((c) => {
+                    const m = meterRecords.find(rec => rec.id === c.id);
+                    const isDone = m?.isRecorded;
+                    const isRev = m?.isRevised;
+                    return (
+                      <option key={c.id} value={c.id}>
+                        {isDone ? (isRev ? '[Rev] ' : '[OK] ') : '[Baru] '}{c.id} - {c.nama} (Awal: {c.meterAwal} m³)
+                      </option>
+                    );
+                  })
+                )}
               </select>
             </div>
 
@@ -572,6 +630,7 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
                   inputMode="decimal"
                   step="any"
                   min={meterLalu}
+                  max={9999999}
                   value={inputMeterKini}
                   readOnly={Boolean(activeMeterRecord?.isRecorded && !isAdmin)}
                   onChange={(e) => {
@@ -800,10 +859,10 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
               <button
                 type="button"
                 onClick={() => setFilterMode('all')}
-                className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer border ${
                   filterMode === 'all'
-                    ? 'bg-cyan-600 text-white'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                    ? 'bg-cyan-600 text-white border-cyan-600'
+                    : 'bg-transparent text-slate-400 border-transparent hover:text-white hover:bg-slate-800'
                 }`}
               >
                 Semua ({totalCount})
@@ -812,10 +871,10 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
               <button
                 type="button"
                 onClick={() => setFilterMode('unrecorded')}
-                className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer border ${
                   filterMode === 'unrecorded'
-                    ? 'bg-amber-500 text-slate-950 font-semibold'
-                    : 'bg-amber-50 text-amber-800 hover:bg-amber-100 dark:bg-amber-500/10 dark:text-amber-300 dark:hover:bg-amber-500/20'
+                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 font-semibold'
+                    : 'bg-transparent text-slate-400 border-transparent hover:text-amber-300 hover:bg-slate-800'
                 }`}
               >
                 Belum Dicatat ({unrecordedCount})
@@ -824,10 +883,10 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
               <button
                 type="button"
                 onClick={() => setFilterMode('recorded')}
-                className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer border ${
                   filterMode === 'recorded'
-                    ? 'bg-emerald-600 text-white'
-                    : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:bg-emerald-500/10 dark:text-emerald-300 dark:hover:bg-emerald-500/20'
+                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 font-semibold'
+                    : 'bg-transparent text-slate-400 border-transparent hover:text-emerald-300 hover:bg-slate-800'
                 }`}
               >
                 Sudah Dicatat ({recordedCount})
@@ -837,10 +896,10 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setFilterMode('revised')}
-                  className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                  className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer border ${
                     filterMode === 'revised'
-                      ? 'bg-amber-500 text-slate-950 font-semibold'
-                      : 'bg-amber-50 text-amber-800 hover:bg-amber-100 dark:bg-amber-500/10 dark:text-amber-300 dark:hover:bg-amber-500/20'
+                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 font-semibold'
+                      : 'bg-transparent text-slate-400 border-transparent hover:text-amber-300 hover:bg-slate-800'
                   }`}
                 >
                   Revisi ({revisedCount})
@@ -1081,7 +1140,13 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
 
       {/* Lightbox Modal untuk Preview Foto Meteran */}
       {activePhotoModal && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+        <div
+          ref={photoModalRef}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Bukti Fisik Angka Meter"
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
+        >
           <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-lg w-full p-4 relative shadow-2xl">
             <button
               type="button"

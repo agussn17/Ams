@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { extractDriveFileId, formatPeriode, formatTanggal, isSafeMeterPhotoRef, isValidGasWebAppUrl } from '../formatters';
-import { hashPasswordSha256, validateNewPassword, verifyLocalUserPassword } from '../auth';
+import { hashPasswordLocal, hashPasswordSha256, validateNewPassword, verifyLocalUserPassword } from '../auth';
 import { periodNameToKey, reconstructReportForMonthKey, shiftMonthKey } from '../periodReports';
 import {
   clearOfflineDeadLetters,
@@ -58,6 +58,18 @@ describe('auth', () => {
 
     expect(await verifyLocalUserPassword('PasswordKuat88', userWithBareHex)).toBe(true);
     expect(await verifyLocalUserPassword('PasswordSalah', userWithBareHex)).toBe(false);
+  });
+
+  it('hashes and verifies pbkdf2_v1 password hash and rejects plaintext passwords', async () => {
+    const hash = await hashPasswordLocal('RahasiaPBKDF2!');
+    expect(hash.startsWith('pbkdf2_v1$100000$')).toBe(true);
+    const userWithPbkdf2: AppUser = { ...baseUser, passwordHash: hash };
+
+    expect(await verifyLocalUserPassword('RahasiaPBKDF2!', userWithPbkdf2)).toBe(true);
+    expect(await verifyLocalUserPassword('SalahPassword!', userWithPbkdf2)).toBe(false);
+
+    const userWithPlaintext: AppUser = { ...baseUser, passwordHash: 'RahasiaPBKDF2!' };
+    expect(await verifyLocalUserPassword('RahasiaPBKDF2!', userWithPlaintext)).toBe(false);
   });
 
   it('validateNewPassword rejects short passwords and username matches', () => {
@@ -183,6 +195,9 @@ describe('URL & Drive photo validation', () => {
 
   it('isSafeMeterPhotoRef allows safe photo references and blocks javascript:/SVG data URLs', () => {
     expect(isSafeMeterPhotoRef('drive:1AbCdEfGhIjKlMnOpQrSt')).toBe('drive:1AbCdEfGhIjKlMnOpQrSt');
+    expect(isSafeMeterPhotoRef('idb:A001-1734790000000-abc123')).toBe('idb:A001-1734790000000-abc123');
+    expect(isSafeMeterPhotoRef('idb:bad key with spaces')).toBeUndefined();
+    expect(isSafeMeterPhotoRef('idb:ab')).toBeUndefined();
     expect(isSafeMeterPhotoRef('data:image/jpeg;base64,/9j/4AAQSkZJRg==')).toBe('data:image/jpeg;base64,/9j/4AAQSkZJRg==');
     expect(isSafeMeterPhotoRef('javascript:alert(1)')).toBeUndefined();
     expect(isSafeMeterPhotoRef('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=')).toBeUndefined();
@@ -273,7 +288,7 @@ describe('offlineSync', () => {
     }));
 
     const ok = await sendOrQueueAction(TEST_URL, 'tok-123', {
-      action: 'savePayment',
+      action: 'processPayment',
       idPelanggan: 'A001',
       jumlahBayar: 999999
     });
@@ -282,7 +297,7 @@ describe('offlineSync', () => {
     expect(ok).toBe(false);
     expect(loadOfflineQueue()).toHaveLength(0);
     expect(dead).toHaveLength(1);
-    expect(dead[0].action).toBe('savePayment');
+    expect(dead[0].action).toBe('processPayment');
     expect(dead[0].code).toBe('OVERPAYMENT');
     expect(dead[0].message).toBe('Nominal melebihi tagihan.');
   });

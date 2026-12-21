@@ -47,16 +47,22 @@ export const CashReconciliationModal: React.FC<CashReconciliationModalProps> = (
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [successMsg, setSuccessMsg] = useState('');
   const wasOpenRef = useRef(false);
+  const prevTotalKasRef = useRef(totalKasSistem);
 
   useEffect(() => {
-    if (isOpen && !wasOpenRef.current) {
+    const justOpened = isOpen && !wasOpenRef.current;
+    const totalChangedWhileOpen = isOpen && prevTotalKasRef.current !== totalKasSistem;
+    if (justOpened) {
       setTargetCashInput(String(totalKasSistem));
       setKategori('');
       setAlasan('');
       setErrorMsg('');
       setSuccessMsg('');
+    } else if (totalChangedWhileOpen) {
+      setTargetCashInput(String(totalKasSistem));
     }
     wasOpenRef.current = isOpen;
+    prevTotalKasRef.current = totalKasSistem;
   }, [isOpen, totalKasSistem]);
 
   useModalDialog(isOpen, onClose);
@@ -65,7 +71,7 @@ export const CashReconciliationModal: React.FC<CashReconciliationModalProps> = (
 
   const numTarget = Number(targetCashInput) || 0;
   const isTargetValid = Number.isFinite(numTarget) && numTarget >= 0;
-  const selisih = totalKasSistem - numTarget;
+  const selisih = numTarget - totalKasSistem;
   const rawBatasSelisih = settings?.batasSelisihRekonsiliasi;
   const batasSelisih = typeof rawBatasSelisih === 'number' && Number.isFinite(rawBatasSelisih) && rawBatasSelisih >= 0
     ? rawBatasSelisih
@@ -210,8 +216,8 @@ export const CashReconciliationModal: React.FC<CashReconciliationModalProps> = (
                 {selisih === 0
                   ? 'Uang kas cocok sempurna'
                   : selisih > 0
-                  ? 'Kelebihan di sistem (uang fisik kurang)'
-                  : 'Kekurangan di sistem (uang fisik lebih)'}
+                  ? 'Uang fisik lebih besar dari sistem (kas bertambah)'
+                  : 'Uang fisik lebih kecil dari sistem (kas berkurang)'}
               </span>
             </div>
           </div>
@@ -226,7 +232,7 @@ export const CashReconciliationModal: React.FC<CashReconciliationModalProps> = (
                   <p className="text-slate-300 mt-0.5 leading-relaxed">
                     Uang fisik Anda adalah <strong>{formatRupiah(numTarget)}</strong>, sedangkan di sistem tercatat{' '}
                     <strong>{formatRupiah(totalKasSistem)}</strong> (
-                    {selisih > 0 ? 'kelebihan di sistem / uang fisik kurang' : 'kekurangan di sistem / uang fisik lebih'}{' '}
+                    {selisih > 0 ? 'uang fisik lebih / kekurangan di sistem' : 'uang fisik kurang / kelebihan di sistem'}{' '}
                     <strong>{formatRupiah(Math.abs(selisih))}</strong>). Waktu pencatatan mengikuti jam server.
                   </p>
                 </div>
@@ -292,7 +298,7 @@ export const CashReconciliationModal: React.FC<CashReconciliationModalProps> = (
                 <span className="text-slate-400 text-[11px]">
                   Akan dicatat baris <strong className="text-amber-300">PENYESUAIAN</strong> sebesar{' '}
                   <strong className="font-mono text-white">
-                    {selisih > 0 ? `-${formatRupiah(Math.abs(selisih))}` : `+${formatRupiah(Math.abs(selisih))}`}
+                    {selisih > 0 ? `+${formatRupiah(Math.abs(selisih))}` : `-${formatRupiah(Math.abs(selisih))}`}
                   </strong>.
                 </span>
                 <button

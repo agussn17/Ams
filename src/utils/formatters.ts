@@ -265,9 +265,15 @@ export function generateWhatsAppMessage(params: {
 }): string {
   const isBayar = params.jumlahBayar !== undefined && params.jumlahBayar > 0;
   const displayPeriode = formatPeriode(params.periode) || params.periode;
+  const namaUsahaClean = params.namaUsaha?.trim();
+  const headerPrefix = namaUsahaClean ? `*${namaUsahaClean.toUpperCase()}*\n` : '';
+  const rekeningClean = params.namaBankRek?.trim();
+  const rekeningSection = rekeningClean
+    ? `Pembayaran Transfer:\n${rekeningClean}\n----------------------------------------\n`
+    : '';
   
   if (isBayar) {
-    return `*BUKTI PEMBAYARAN AIR*
+    return `${headerPrefix}*BUKTI PEMBAYARAN AIR*
 ----------------------------------------
 Nama : *${params.namaPelanggan}*
 Periode : *${displayPeriode}*
@@ -281,7 +287,7 @@ Status : *${(params.sisaTunggakan || 0) <= 0 ? 'LUNAS ✅' : 'CICILAN ⏳'}*
 Terima kasih.`;
   }
 
-  return `*TAGIHAN PEMAKAIAN AIR*
+  return `${headerPrefix}*TAGIHAN PEMAKAIAN AIR*
 ----------------------------------------
 Nama : *${params.namaPelanggan}*
 Periode : *${displayPeriode}*
@@ -297,7 +303,7 @@ Rincian Tagihan:
 ----------------------------------------
 *TOTAL TAGIHAN : ${formatRupiah(params.totalTagihan)}*
 ----------------------------------------
-Terima kasih.`;
+${rekeningSection}Terima kasih.`;
 }
 
 export function generateGroupSummaryWhatsApp(
@@ -455,10 +461,13 @@ export function getDriveViewUrl(src?: string | null): string | undefined {
   return `https://drive.google.com/file/d/${encodeURIComponent(fileId)}/view`;
 }
 
+const OFFLINE_PHOTO_REF_RE = /^idb:[A-Za-z0-9_.:-]{4,120}$/;
+
 export function isSafeMeterPhotoRef(src?: string | null): string | undefined {
   if (!src || typeof src !== 'string') return undefined;
   const trimmed = src.trim();
   if (!trimmed) return undefined;
+  if (OFFLINE_PHOTO_REF_RE.test(trimmed)) return trimmed;
   if (DRIVE_PHOTO_REF_RE.test(trimmed)) return trimmed;
   return isSafeImageSrc(trimmed);
 }

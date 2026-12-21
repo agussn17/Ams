@@ -279,6 +279,16 @@ export function exportLaporanToPDF(
   }
 
   // Save the PDF directly to user's device
-  const filename = `Laporan_Air_${settings.namaUsaha.replace(/\s+/g, '_')}_${displayPeriode.replace(/\s+/g, '_')}.pdf`;
+  const safeUsaha = (settings.namaUsaha || 'AIR')
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .replace(/\s+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '') || 'AIR';
+  const safePeriode = (displayPeriode || 'Periode')
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .replace(/\s+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '') || 'Periode';
+  const filename = `Laporan_Air_${safeUsaha}_${safePeriode}.pdf`;
   doc.save(filename);
 }

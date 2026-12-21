@@ -43,6 +43,7 @@ import { formatPeriode, formatRupiah, isValidGasWebAppUrl } from '../../utils/fo
 import { filterTransactionsByPeriod } from '../../utils/periodReports';
 import { MIN_PASSWORD_LENGTH, validateNewPassword } from '../../utils/auth';
 import { usePwaInstall } from '../../hooks/usePwaInstall';
+import { useModalDialog } from '../../hooks/useModalDialog';
 
 interface SettingViewProps {
   settings: SystemSettings;
@@ -225,12 +226,22 @@ export const SettingView: React.FC<SettingViewProps> = ({
       setSettingsError('Tarif air harus lebih besar dari Rp 0.');
       return;
     }
+    const cleanKontak = (formSettings.kontakHp || '').trim();
+    if (cleanKontak) {
+      const digitsOnly = cleanKontak.replace(/\D/g, '');
+      const validChars = /^[+\d\s\-()]+$/.test(cleanKontak);
+      if (!validChars || digitsOnly.length < 8 || digitsOnly.length > 15) {
+        setSettingsError('Format No. WhatsApp Admin tidak valid. Gunakan 8–15 digit angka (boleh diawali + atau dipisah spasi/tanda hubung).');
+        return;
+      }
+    }
     const parsedLonjakan = Number(batasLonjakanInput);
     const parsedSelisih = Number(batasSelisihInput);
     setSettingsError('');
     onUpdateSettings(
       {
         ...formSettings,
+        kontakHp: cleanKontak,
         periodeAktif: formattedActivePeriode,
         tarifDefault: Math.round(parsedTarif),
         batasLonjakan: Number.isFinite(parsedLonjakan) && parsedLonjakan > 0 ? Math.round(parsedLonjakan) : 40,
@@ -289,6 +300,13 @@ export const SettingView: React.FC<SettingViewProps> = ({
     const cleanName = newFullName.trim();
     if (!cleanUsername || !newPassword || !cleanName) {
       setUserFeedback({ type: 'error', message: 'Username, password, dan nama lengkap wajib diisi.' });
+      return;
+    }
+    if (/\s/.test(cleanUsername) || /^[=+\-@]/.test(cleanUsername) || !/^[A-Za-z0-9._]{3,32}$/.test(cleanUsername)) {
+      setUserFeedback({
+        type: 'error',
+        message: 'Username harus 3–32 karakter (huruf, angka, titik, atau garis bawah), tanpa spasi atau karakter formula (=, +, -, @).'
+      });
       return;
     }
     const pwCheck = validateNewPassword(newPassword, cleanUsername);
@@ -422,6 +440,19 @@ export const SettingView: React.FC<SettingViewProps> = ({
     setOwnPwError(null);
   };
 
+  const closeResetModal = () => {
+    if (isResettingData) return;
+    setIsResetModalOpen(false);
+    setResetConfirmText('');
+    setResetAdminPassword('');
+    setShowResetPassword(false);
+    setResetError(null);
+  };
+
+  const changePwDialogRef = useModalDialog(isChangePwModalOpen, closeChangePwModal, isChangingOwnPw);
+  const editUserDialogRef = useModalDialog(Boolean(editingUser), closeEditUserModal, isUpdatingUser);
+  const resetDialogRef = useModalDialog(isResetModalOpen, closeResetModal, isResettingData);
+
   const handleSubmitChangeOwnPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!onChangeOwnPassword) return;
@@ -461,6 +492,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
 
   const changePasswordModal = isChangePwModalOpen ? (
     <div
+      ref={changePwDialogRef}
       className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
@@ -1351,6 +1383,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
                                         }}
                                         className="p-1.5 rounded-lg bg-slate-800 hover:bg-amber-600/30 text-amber-400 border border-slate-700 hover:border-amber-500/40 disabled:opacity-50 transition-colors cursor-pointer"
                                         title="Logout Paksa Perangkat Petugas"
+                                        aria-label={`Logout paksa ${u.username}`}
                                       >
                                         <LogOut className="w-3.5 h-3.5" />
                                       </button>
@@ -1609,6 +1642,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
       {/* Modal Edit Pengguna (Ganti Password & Role) */}
       {editingUser && (
         <div
+          ref={editUserDialogRef}
           className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
@@ -1726,8 +1760,9 @@ export const SettingView: React.FC<SettingViewProps> = ({
       {/* Modal Konfirmasi Reset Data Default */}
       {isResetModalOpen && (
         <div
+          ref={resetDialogRef}
           className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
-          role="alertdialog"
+          role="dialog"
           aria-modal="true"
           aria-labelledby="reset-default-modal-title"
         >
@@ -1740,13 +1775,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
               <button
                 type="button"
                 disabled={isResettingData}
-                onClick={() => {
-                  setIsResetModalOpen(false);
-                  setResetConfirmText('');
-                  setResetAdminPassword('');
-                  setShowResetPassword(false);
-                  setResetError(null);
-                }}
+                onClick={closeResetModal}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer"
                 aria-label="Tutup modal reset"
               >

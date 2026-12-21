@@ -25,9 +25,7 @@ export const Header: React.FC<HeaderProps> = ({
   const isAdmin = currentUser?.role === 'admin';
   const isPencatat = currentUser?.role === 'pencatat';
   const cleanSubtitle =
-    (settings.namaUsaha || 'Distribusi Air')
-      .replace(/\s*Kp\.\s*Maja/gi, '')
-      .trim() || 'Distribusi Air';
+    (settings.namaUsaha || 'Distribusi Air').trim() || 'Distribusi Air';
 
   return (
     <header className="bg-slate-900/95 backdrop-blur-md border-b border-slate-800 sticky top-0 z-40 px-4 sm:px-6 py-2.5 sm:py-3">

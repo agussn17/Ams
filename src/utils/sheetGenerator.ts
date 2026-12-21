@@ -492,10 +492,13 @@ export async function exportAllPeriodsToExcel(
       p.sourceLabel
     );
 
-    let rekapName = sanitizeSheetName(cleanPeriode, 'Periode');
+    const baseName = sanitizeSheetName(cleanPeriode, 'Periode');
+    let rekapName = baseName;
     let suffix = 2;
     while (usedSheetNames.has(rekapName)) {
-      rekapName = sanitizeSheetName(`${cleanPeriode}_${suffix}`, 'Periode');
+      const suffixStr = `_${suffix}`;
+      const maxBaseLen = Math.max(1, 31 - suffixStr.length);
+      rekapName = `${baseName.slice(0, maxBaseLen).trim()}${suffixStr}`.slice(0, 31);
       suffix++;
     }
     usedSheetNames.add(rekapName);

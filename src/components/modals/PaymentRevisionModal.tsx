@@ -120,8 +120,15 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
 
   const finalReason = reason === 'Lainnya' ? customReason.trim() : reason.trim();
   const trimmedCancelReason = cancelReason.trim();
+  const initialMetode = transaction.metode === 'Transfer' ? 'Transfer' : 'Tunai';
+  const hasAnyChange =
+    numBayar !== oldBayar ||
+    metode !== initialMetode ||
+    kasir.trim() !== (transaction.kasir || '').trim() ||
+    keterangan.trim() !== (transaction.keterangan || '').trim();
   const isSaveDisabled =
     Boolean(transaction.isCancelled) ||
+    !hasAnyChange ||
     !Number.isFinite(numBayar) ||
     numBayar <= 0 ||
     isOverTagihan ||
@@ -149,6 +156,10 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
           ? `Jumlah bayar (${formatRupiah(numBayar)}) melebihi batas maksimal revisi (${formatRupiah(maxBayar)}) karena sisa tagihan pelanggan saat ini ${formatRupiah(Math.max(0, Number(customerBalance)))}.`
           : `Jumlah bayar (${formatRupiah(numBayar)}) tidak boleh melebihi total tagihan transaksi (${formatRupiah(maxBayar)}).`
       );
+      return;
+    }
+    if (!hasAnyChange) {
+      setErrorMsg('Tidak ada perubahan nilai dibanding data lama. Ubah nominal, metode, kasir, atau keterangan terlebih dahulu.');
       return;
     }
     if (finalReason.length < minReasonLen) {
@@ -607,32 +618,40 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
               </div>
             </div>
           ) : (
-            <div className="pt-2 border-t border-slate-700/60 flex flex-wrap items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => setIsCancelConfirmOpen(true)}
-                className="text-xs text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5"
-              >
-                <Ban className="w-3.5 h-3.5" />
-                <span>{isRequestMode ? 'Ajukan Pembatalan Transaksi' : 'Batalkan Transaksi (Void)'}</span>
-              </button>
-
-              <div className="flex items-center gap-2 ml-auto">
+            <div className="pt-2 border-t border-slate-700/60 space-y-2.5">
+              {!hasAnyChange && !transaction.isCancelled && (
+                <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-1.5 flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+                  <span>Tidak ada perubahan nilai dibanding data sebelumnya.</span>
+                </p>
+              )}
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <button
                   type="button"
-                  onClick={onClose}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:bg-slate-750"
+                  onClick={() => setIsCancelConfirmOpen(true)}
+                  className="text-xs text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5"
                 >
-                  Batal
+                  <Ban className="w-3.5 h-3.5" />
+                  <span>{isRequestMode ? 'Ajukan Pembatalan Transaksi' : 'Batalkan Transaksi (Void)'}</span>
                 </button>
-                <button
-                  type="submit"
-                  disabled={isSaveDisabled}
-                  className="bg-cyan-600 hover:bg-cyan-500 disabled:bg-slate-700 disabled:text-slate-400 disabled:shadow-none disabled:cursor-not-allowed text-white font-bold px-5 py-2 rounded-xl text-xs flex items-center gap-1.5 shadow-lg shadow-cyan-600/20 cursor-pointer"
-                >
-                  <Save className="w-4 h-4" />
-                  <span>{isRequestMode ? 'Kirim Pengajuan' : 'Simpan Revisi Pembayaran'}</span>
-                </button>
+
+                <div className="flex items-center gap-2 ml-auto">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:bg-slate-750"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSaveDisabled}
+                    className="bg-cyan-600 hover:bg-cyan-500 disabled:bg-slate-700 disabled:text-slate-400 disabled:shadow-none disabled:cursor-not-allowed text-white font-bold px-5 py-2 rounded-xl text-xs flex items-center gap-1.5 shadow-lg shadow-cyan-600/20 cursor-pointer"
+                  >
+                    <Save className="w-4 h-4" />
+                    <span>{isRequestMode ? 'Kirim Pengajuan' : 'Simpan Revisi Pembayaran'}</span>
+                  </button>
+                </div>
               </div>
             </div>
           )}

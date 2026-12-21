@@ -17,6 +17,7 @@ import { formatPeriode, formatTanggal, formatRupiah, generateWhatsAppMessage, is
 import { getTxMonthKey, keyToPeriodName, periodNameToKey } from '../../utils/periodReports';
 import { PaymentRevisionModal } from '../modals/PaymentRevisionModal';
 import { RevisionLogModal } from '../modals/RevisionLogModal';
+import { useModalDialog } from '../../hooks/useModalDialog';
 
 interface RiwayatPembayaranViewProps {
   transactions: PaymentTransaction[];
@@ -65,7 +66,7 @@ export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
 
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedMonthKey, setSelectedMonthKey] = useState<string>('ACTIVE');
-  const [metodeFilter, setMetodeFilter] = useState<'ALL' | 'Tunai' | 'Transfer'>('ALL');
+  const [metodeFilter, setMetodeFilter] = useState<'ALL' | 'Tunai' | 'Transfer' | 'PENYESUAIAN'>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'AKTIF' | 'DIREVISI' | 'DIBATALKAN'>('ALL');
 
   // Modal states
@@ -78,6 +79,10 @@ export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
   const [cancelReasonInput, setCancelReasonInput] = useState('');
   const [cancelAllowClosed, setCancelAllowClosed] = useState(false);
   const [cancelError, setCancelError] = useState('');
+  const cancelModalRef = useModalDialog(Boolean(cancelPromptTx), () => {
+    setCancelPromptTx(null);
+    setCancelError('');
+  });
 
   const availableMonths = useMemo(() => {
     const keys = new Set<string>();
@@ -115,7 +120,7 @@ export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
       t.idPelanggan.toLowerCase().includes(searchTerm.toLowerCase()) ||
       t.namaPelanggan.toLowerCase().includes(searchTerm.toLowerCase());
     const matchesMetode =
-      metodeFilter === 'ALL' || t.metode === metodeFilter;
+      metodeFilter === 'ALL' || String(t.metode || '').toUpperCase() === metodeFilter.toUpperCase();
 
     let matchesStatus = true;
     if (statusFilter === 'AKTIF') matchesStatus = !t.isCancelled;
@@ -187,11 +192,13 @@ export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
       return;
     }
     const custMeter = meterRecords.find(m => m.id === t.idPelanggan);
+    const txMonthKey = getTxMonthKey(t);
+    const txPeriode = (txMonthKey ? keyToPeriodName(txMonthKey) : '') || formatPeriode(settings.periodeAktif) || settings.periodeAktif;
     const msg = generateWhatsAppMessage({
       namaUsaha: settings.namaUsaha,
       namaPelanggan: t.namaPelanggan,
       idPelanggan: t.idPelanggan,
-      periode: formatPeriode(settings.periodeAktif) || settings.periodeAktif,
+      periode: txPeriode,
       meterLalu: custMeter?.meterLalu || 0,
       meterKini: custMeter?.meterKini || 0,
       pemakaian: custMeter?.pemakaian || 0,
@@ -297,7 +304,7 @@ export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
                 ))}
               {isAdmin && (
                 <option value="ALL" className="bg-slate-900">
-                  Semua Bulan ({transactions.length} Trx)
+                  Semua Bulan ({transactions.filter(t => !isRevisionLogMethod(t.metode)).length} Trx)
                 </option>
               )}
             </select>
@@ -364,10 +371,10 @@ export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
           </div>
 
           {/* Metode filter */}
-          <div className="flex items-center gap-1 bg-slate-800 p-1 rounded-xl border border-slate-700">
+          <div className="flex items-center gap-1 bg-slate-800 p-1 rounded-xl border border-slate-700 overflow-x-auto">
             <button
               onClick={() => setMetodeFilter('ALL')}
-              className={`px-2.5 py-1.5 rounded-lg text-xs font-medium ${
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap ${
                 metodeFilter === 'ALL' ? 'bg-slate-700 text-white' : 'text-slate-400'
               }`}
             >
@@ -375,7 +382,7 @@ export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
             </button>
             <button
               onClick={() => setMetodeFilter('Tunai')}
-              className={`px-2.5 py-1.5 rounded-lg text-xs font-medium ${
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap ${
                 metodeFilter === 'Tunai' ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400'
               }`}
             >
@@ -383,11 +390,19 @@ export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
             </button>
             <button
               onClick={() => setMetodeFilter('Transfer')}
-              className={`px-2.5 py-1.5 rounded-lg text-xs font-medium ${
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap ${
                 metodeFilter === 'Transfer' ? 'bg-purple-500/20 text-purple-300' : 'text-slate-400'
               }`}
             >
               Transfer
+            </button>
+            <button
+              onClick={() => setMetodeFilter('PENYESUAIAN')}
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap ${
+                metodeFilter === 'PENYESUAIAN' ? 'bg-amber-500/20 text-amber-300' : 'text-slate-400'
+              }`}
+            >
+              Penyesuaian
             </button>
           </div>
         </div>
@@ -539,7 +554,13 @@ export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
 
       {/* Quick Cancel Prompt Modal */}
       {cancelPromptTx && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <div
+          ref={cancelModalRef}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Batalkan Transaksi Pembayaran"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+        >
           <div className="bg-slate-800 border-2 border-rose-500/50 rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl">
             <div className="flex items-center gap-2.5 text-rose-400">
               <Ban className="w-5 h-5 shrink-0" />

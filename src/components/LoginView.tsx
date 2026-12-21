@@ -16,7 +16,7 @@ import {
 import { AppUser, AuthSessionUser } from '../types';
 import {
   MIN_PASSWORD_LENGTH,
-  hashPasswordSha256,
+  hashPasswordLocal,
   normalizeUserRole,
   stripUserSecrets,
   validateNewPassword,
@@ -114,7 +114,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
     setIsSubmitting(true);
     setErrorMessage('');
     try {
-      const passwordHash = await hashPasswordSha256(password);
+      const passwordHash = await hashPasswordLocal(password);
       onLoginSuccess(
         {
           id: 'U001',
@@ -156,7 +156,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
         const data = await res.json();
         if (data && data.success && data.user) {
-          const passwordHash = await hashPasswordSha256(password);
+          const passwordHash = await hashPasswordLocal(password);
           onLoginSuccess(
             {
               id: String(data.user.id || 'U001'),
@@ -283,7 +283,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
             <div className="p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/25 text-cyan-200 text-xs flex items-start gap-2">
               <ShieldCheck className="w-4 h-4 shrink-0 text-cyan-400 mt-0.5" />
-              <span>Belum ada akun terdaftar di perangkat ini. Password disimpan sebagai hash SHA-256.</span>
+              <span>Belum ada akun terdaftar di perangkat ini. Password disimpan sebagai hash PBKDF2-SHA256.</span>
             </div>
 
             <div>

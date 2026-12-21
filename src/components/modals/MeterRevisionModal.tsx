@@ -134,6 +134,12 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
 
   const finalReason = reason === 'Lainnya' ? customReason.trim() : reason.trim();
   const trimmedResetReason = resetReason.trim();
+  const initialPhoto = isSafeMeterPhotoRef(record.fotoMeter) || isSafeMeterPhotoRef(record.fotoUrl);
+  const hasMeterChange =
+    numMeterKini !== (Number(record.meterKini) || 0) ||
+    numMeterLalu !== (Number(record.meterLalu) || 0);
+  const hasPhotoChange = !isRequestMode && (photoRemoved || fotoMeter !== initialPhoto);
+  const hasAnyChange = hasMeterChange || hasPhotoChange;
 
   // Photo handlers
   const handlePhotoCapture = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -174,6 +180,10 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
     }
     if (isOverpaid) {
       setErrorMsg(`Total tagihan baru (${formatRupiah(newTotalTagihan)}) lebih kecil dari jumlah yang sudah dibayar (${formatRupiah(terbayar)}). Batalkan atau revisi pembayaran terkait terlebih dahulu.`);
+      return;
+    }
+    if (!hasAnyChange) {
+      setErrorMsg('Tidak ada perubahan nilai dibanding data lama. Ubah angka meter terlebih dahulu sebelum menyimpan.');
       return;
     }
     if (finalReason.length < 5) {
@@ -376,6 +386,7 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
                   inputMode="decimal"
                   step="any"
                   min="0"
+                  max={9999999}
                   placeholder="0"
                   value={meterLalu}
                   onChange={(e) => {
@@ -409,6 +420,7 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
                 inputMode="decimal"
                 step="any"
                 min="0"
+                max={9999999}
                 placeholder="0"
                 value={meterKini}
                 onChange={(e) => {
@@ -758,32 +770,40 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
               </div>
             </div>
           ) : (
-            <div className="pt-2 border-t border-slate-700/60 flex flex-wrap items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => setIsResetConfirmOpen(true)}
-                className="text-xs text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>{isRequestMode ? 'Ajukan Pembatalan Catatan' : 'Batal Catat (Reset ke Belum Dicatat)'}</span>
-              </button>
-
-              <div className="flex items-center gap-2 ml-auto">
+            <div className="pt-2 border-t border-slate-700/60 space-y-2.5">
+              {!hasAnyChange && !isNegative && !isOverpaid && (
+                <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-1.5 flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+                  <span>Tidak ada perubahan nilai dibanding data sebelumnya.</span>
+                </p>
+              )}
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <button
                   type="button"
-                  onClick={onClose}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:bg-slate-750"
+                  onClick={() => setIsResetConfirmOpen(true)}
+                  className="text-xs text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5"
                 >
-                  Batal
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>{isRequestMode ? 'Ajukan Pembatalan Catatan' : 'Batal Catat (Reset ke Belum Dicatat)'}</span>
                 </button>
-                <button
-                  type="submit"
-                  disabled={isNegative || isOverpaid || finalReason.length < 5}
-                  className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-5 py-2 rounded-xl text-xs flex items-center gap-1.5 shadow-lg shadow-amber-500/20 disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  <Save className="w-4 h-4" />
-                  <span>{isRequestMode ? 'Kirim Pengajuan' : 'Simpan Perubahan'}</span>
-                </button>
+
+                <div className="flex items-center gap-2 ml-auto">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:bg-slate-750"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isNegative || isOverpaid || !hasAnyChange || finalReason.length < 5}
+                    className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-5 py-2 rounded-xl text-xs flex items-center gap-1.5 shadow-lg shadow-amber-500/20 disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <Save className="w-4 h-4" />
+                    <span>{isRequestMode ? 'Kirim Pengajuan' : 'Simpan Perubahan'}</span>
+                  </button>
+                </div>
               </div>
             </div>
           )}

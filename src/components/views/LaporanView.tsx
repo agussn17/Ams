@@ -32,7 +32,8 @@ import {
   formatNumber,
   generateGroupSummaryWhatsApp,
   isRevisionLogMethod,
-  safeOpenWhatsApp
+  safeOpenWhatsApp,
+  copyTextToClipboard
 } from '../../utils/formatters';
 import { buildAllPeriodReports, filterTransactionsByPeriod } from '../../utils/periodReports';
 import { ReportPrintModal } from '../modals/ReportPrintModal';
@@ -69,8 +70,9 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
   hasOlderHistory = false
 }) => {
   const isAdmin = userRole === 'admin';
+  const isPencatat = userRole === 'pencatat';
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'LUNAS' | 'BELUM LUNAS'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'LUNAS' | 'BELUM LUNAS' | 'BELUM INPUT'>('ALL');
   const [selectedPeriodId, setSelectedPeriodId] = useState<string>('ACTIVE');
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
   const [isCopiedGroup, setIsCopiedGroup] = useState(false);
@@ -123,6 +125,15 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
   const activeMeters = selectedReport.meterRecords;
   const displayPeriode = formatPeriode(selectedReport.periode) || selectedReport.periode;
 
+  const activeCustomerMap = useMemo(() => {
+    const map = new Map<string, Customer>();
+    activeCustomers.forEach(c => {
+      const key = String(c.id || '').trim().toUpperCase();
+      if (key && !map.has(key)) map.set(key, c);
+    });
+    return map;
+  }, [activeCustomers]);
+
   // Pastikan transaksi selalu terfilter ketat sesuai bulan & tahun periode terpilih
   const activeTxs = useMemo(() => {
     return filterTransactionsByPeriod(selectedReport.transactions, displayPeriode);
@@ -159,10 +170,18 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
   const totalPenyesuaianKas = reconciliationTxs.reduce((acc, t) => acc + (t.jumlahBayar || 0), 0);
   const totalKasMasuk = totalPembayaranMasuk + totalPenyesuaianKas;
   const totalSisaPiutang = activeMeters.reduce((acc, m) => {
-    const cust = activeCustomers.find(c => c.id === m.id);
+    const cust = activeCustomerMap.get(String(m.id || '').trim().toUpperCase());
     const sisa = cust ? Math.max(0, cust.tunggakan || 0) : Math.max(0, m.sisaTagihan ?? m.totalTagihan ?? 0);
     return acc + sisa;
   }, 0);
+
+  const getRecordStatus = (m: MeterRecord): 'LUNAS' | 'BELUM LUNAS' | 'BELUM INPUT' => {
+    const targetUpper = String(m.id || '').trim().toUpperCase();
+    const cust = activeCustomerMap.get(targetUpper);
+    const sisa = cust ? cust.tunggakan : (m.sisaTagihan ?? m.totalTagihan);
+    if (sisa > 0) return 'BELUM LUNAS';
+    return m.isRecorded ? 'LUNAS' : 'BELUM INPUT';
+  };
 
   // Filtered rows
   const filteredRecords = activeMeters.filter(m => {
@@ -170,7 +189,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
       m.id.toLowerCase().includes(searchTerm.toLowerCase()) ||
       m.nama.toLowerCase().includes(searchTerm.toLowerCase());
     const matchesStatus =
-      statusFilter === 'ALL' || m.status === statusFilter;
+      statusFilter === 'ALL' || getRecordStatus(m) === statusFilter;
     return matchesSearch && matchesStatus;
   });
 
@@ -244,7 +263,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
     );
   };
 
-  const handleCopyGroupWhatsApp = () => {
+  const handleCopyGroupWhatsApp = async () => {
     if (!isAdmin) return;
     const text = generateGroupSummaryWhatsApp(
       activeCustomers.map(c => ({
@@ -254,9 +273,13 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
       })),
       displayPeriode
     );
-    navigator.clipboard.writeText(text);
-    setIsCopiedGroup(true);
-    setTimeout(() => setIsCopiedGroup(false), 2500);
+    const copied = await copyTextToClipboard(text);
+    if (copied) {
+      setIsCopiedGroup(true);
+      setTimeout(() => setIsCopiedGroup(false), 2500);
+    } else {
+      onShowToast?.('Gagal menyalin ringkasan ke clipboard.', 'error', 'Gagal Menyalin');
+    }
   };
 
   const handleShareGroupWhatsApp = () => {
@@ -582,10 +605,10 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
           />
         </div>
 
-        <div className="flex items-center gap-1 bg-slate-800 p-1 rounded-xl border border-slate-700">
+        <div className="flex items-center gap-1 bg-slate-800 p-1 rounded-xl border border-slate-700 overflow-x-auto">
           <button
             onClick={() => setStatusFilter('ALL')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap ${
               statusFilter === 'ALL' ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-white'
             }`}
           >
@@ -593,7 +616,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
           </button>
           <button
             onClick={() => setStatusFilter('LUNAS')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap ${
               statusFilter === 'LUNAS' ? 'bg-emerald-500/20 text-emerald-300' : 'text-slate-400'
             }`}
           >
@@ -601,11 +624,19 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
           </button>
           <button
             onClick={() => setStatusFilter('BELUM LUNAS')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap ${
               statusFilter === 'BELUM LUNAS' ? 'bg-rose-500/20 text-rose-300' : 'text-slate-400'
             }`}
           >
             Belum Lunas
+          </button>
+          <button
+            onClick={() => setStatusFilter('BELUM INPUT')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap ${
+              statusFilter === 'BELUM INPUT' ? 'bg-amber-500/20 text-amber-300' : 'text-slate-400'
+            }`}
+          >
+            Belum Input
           </button>
         </div>
       </div>
@@ -621,26 +652,27 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
                 <th className="py-3 px-2.5 text-right whitespace-nowrap">Meter Lalu</th>
                 <th className="py-3 px-2.5 text-right whitespace-nowrap">Meter Kini</th>
                 <th className="py-3 px-2.5 text-right whitespace-nowrap">Pemakaian</th>
-                <th className="py-3 px-3 text-right whitespace-nowrap">Biaya Air</th>
+                {!isPencatat && <th className="py-3 px-3 text-right whitespace-nowrap">Biaya Air</th>}
                 <th className="py-3 px-3 text-right whitespace-nowrap">Tunggakan Lalu</th>
-                <th className="py-3 px-3 text-right whitespace-nowrap">Total Tagihan</th>
+                {!isPencatat && <th className="py-3 px-3 text-right whitespace-nowrap">Total Tagihan</th>}
                 <th className="py-3 px-3 text-right whitespace-nowrap">Terbayar</th>
-                <th className="py-3 px-3 text-right whitespace-nowrap">Sisa Piutang</th>
+                {!isPencatat && <th className="py-3 px-3 text-right whitespace-nowrap">Sisa Piutang</th>}
                 <th className="py-3 px-3 text-center whitespace-nowrap">Status</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-700/60 font-medium">
               {filteredRecords.length === 0 ? (
                 <tr>
-                  <td colSpan={11} className="py-10 text-center text-slate-400 text-xs">
+                  <td colSpan={isPencatat ? 8 : 11} className="py-10 text-center text-slate-400 text-xs">
                     Tidak ada data laporan yang cocok.
                   </td>
                 </tr>
               ) : (
                 filteredRecords.map((m) => {
-                  const cust = activeCustomers.find(c => c.id === m.id);
+                  const targetUpper = String(m.id || '').trim().toUpperCase();
+                  const cust = activeCustomerMap.get(targetUpper);
                   const sisa = cust ? cust.tunggakan : (m.sisaTagihan ?? m.totalTagihan);
-                  const isLunas = sisa <= 0;
+                  const rowStatus = getRecordStatus(m);
 
                   return (
                     <tr key={m.id} className="hover:bg-slate-700/30 transition-colors">
@@ -651,20 +683,22 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
                       <td className="py-3 px-2 text-right font-mono font-bold text-cyan-300">
                         {m.pemakaian > 0 ? `${formatNumber(m.pemakaian)} m³` : '-'}
                       </td>
-                      <td className="py-3 px-3 text-right font-mono text-slate-200">{formatRupiah(m.biayaAir)}</td>
+                      {!isPencatat && <td className="py-3 px-3 text-right font-mono text-slate-200">{formatRupiah(m.biayaAir)}</td>}
                       <td className="py-3 px-3 text-right font-mono text-amber-400">{formatRupiah(m.tunggakanLalu)}</td>
-                      <td className="py-3 px-3 text-right font-mono font-bold text-white">{formatRupiah(m.totalTagihan)}</td>
+                      {!isPencatat && <td className="py-3 px-3 text-right font-mono font-bold text-white">{formatRupiah(m.totalTagihan)}</td>}
                       <td className="py-3 px-3 text-right font-mono font-semibold text-emerald-400">{formatRupiah(m.terbayar || 0)}</td>
-                      <td className="py-3 px-3 text-right font-mono font-bold text-rose-400">{formatRupiah(sisa)}</td>
+                      {!isPencatat && <td className="py-3 px-3 text-right font-mono font-bold text-rose-400">{formatRupiah(sisa)}</td>}
                       <td className="py-3 px-3 text-center">
                         <span
-                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                            isLunas
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full whitespace-nowrap ${
+                            rowStatus === 'LUNAS'
                               ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                              : 'bg-rose-500/15 text-rose-400 border border-rose-500/30'
+                              : rowStatus === 'BELUM LUNAS'
+                              ? 'bg-rose-500/15 text-rose-400 border border-rose-500/30'
+                              : 'bg-amber-500/15 text-amber-400 border border-amber-500/30'
                           }`}
                         >
-                          {isLunas ? 'LUNAS' : 'BELUM LUNAS'}
+                          {rowStatus}
                         </span>
                       </td>
                     </tr>

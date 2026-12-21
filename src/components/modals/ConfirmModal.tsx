@@ -46,6 +46,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
+        event.stopPropagation();
         if (!submittingRef.current) {
           onCancelRef.current();
         }

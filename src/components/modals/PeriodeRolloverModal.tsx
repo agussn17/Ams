@@ -10,6 +10,7 @@ interface PeriodeRolloverModalProps {
   customers: Customer[];
   meterRecords: MeterRecord[];
   pendingSyncCount?: number;
+  pendingRevisionCount?: number;
   isSyncing?: boolean;
   onConfirmRollover: (newPeriodName: string) => void;
   onClose: () => void;
@@ -18,6 +19,7 @@ interface PeriodeRolloverModalProps {
 export const PeriodeRolloverModal: React.FC<PeriodeRolloverModalProps> = ({
   settings,
   pendingSyncCount = 0,
+  pendingRevisionCount = 0,
   isSyncing = false,
   onConfirmRollover,
   onClose
@@ -48,9 +50,11 @@ export const PeriodeRolloverModal: React.FC<PeriodeRolloverModalProps> = ({
     hasPendingOfflineActions() ||
     hasInflightActions();
 
+  const hasPendingRevisions = (pendingRevisionCount || 0) > 0;
+
   const handleExecute = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newPeriod.trim() || hasUnsyncedActions) return;
+    if (!newPeriod.trim() || hasUnsyncedActions || hasPendingRevisions) return;
     onConfirmRollover(newPeriod.trim());
   };
 
@@ -116,6 +120,15 @@ export const PeriodeRolloverModal: React.FC<PeriodeRolloverModalProps> = ({
           </div>
         )}
 
+        {hasPendingRevisions && (
+          <div role="alert" className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl text-rose-300 text-xs flex items-start gap-2 mb-4">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" />
+            <span>
+              Tutup periode diblokir karena masih ada <strong>{pendingRevisionCount}</strong> pengajuan revisi berstatus <strong>PENDING</strong>. Setujui atau tolak seluruh pengajuan revisi di Dashboard terlebih dahulu sebelum menutup periode.
+            </span>
+          </div>
+        )}
+
         <form onSubmit={handleExecute} className="space-y-4">
           <div className="bg-slate-900/90 p-4 rounded-xl border border-slate-700/80 space-y-3">
             <div className="flex items-center justify-between text-xs">
@@ -163,7 +176,7 @@ export const PeriodeRolloverModal: React.FC<PeriodeRolloverModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={!confirmedCheck || hasUnsyncedActions}
+              disabled={!confirmedCheck || hasUnsyncedActions || hasPendingRevisions}
               className="px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-40 disabled:pointer-events-none text-white text-xs font-semibold shadow-md shadow-amber-600/30 transition-all flex items-center gap-1.5"
             >
               <RefreshCw className="w-3.5 h-3.5" />

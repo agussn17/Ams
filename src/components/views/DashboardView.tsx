@@ -144,11 +144,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     );
   }, [transactions, displayPeriode]);
 
-  const meterMap = useMemo(() => new Map(meterRecords.map(m => [m.id, m])), [meterRecords]);
+  const meterMap = useMemo(() => {
+    const map = new Map<string, (typeof meterRecords)[number]>();
+    meterRecords.forEach(m => {
+      const key = String(m.id || '').trim().toUpperCase();
+      if (key && !map.has(key)) map.set(key, m);
+    });
+    return map;
+  }, [meterRecords]);
 
   const customersWithSyncedDebt = useMemo(() => {
     return customers.map(c => {
-      const m = meterMap.get(c.id);
+      const m = meterMap.get(String(c.id || '').trim().toUpperCase());
       const effectiveTunggakan = m ? Math.max(0, Number(m.sisaTagihan) || 0) : Math.max(0, Number(c.tunggakan) || 0);
       return {
         ...c,
@@ -178,7 +185,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     .sort((a, b) => b.tunggakan - a.tunggakan);
 
   const handleSendReminderWA = (c: Customer) => {
-    const meter = meterRecords.find(m => m.id === c.id);
+    const meter = meterMap.get(String(c.id || '').trim().toUpperCase());
     const msg = generateWhatsAppMessage({
       namaUsaha: settings.namaUsaha,
       namaPelanggan: c.nama,
@@ -889,7 +896,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           ) : (
             <div className="divide-y divide-slate-800 border border-slate-800 rounded-xl overflow-hidden">
               {overdueCustomers.slice(0, 6).map((c) => {
-                const mRec = meterRecords.find(m => m.id === c.id);
+                const mRec = meterMap.get(String(c.id || '').trim().toUpperCase());
                 return (
                   <div
                     key={c.id}

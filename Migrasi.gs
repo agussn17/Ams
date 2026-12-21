@@ -38,12 +38,17 @@ function migrasiV2(dryRun) {
   if (isDryRun) {
     steps.push("[DRY-RUN] Akan membuat salinan backup: " + plannedBackupName);
   } else {
+    var backupCopy = null;
     try {
-      DriveApp.getFileById(ss.getId()).makeCopy(plannedBackupName);
+      backupCopy = DriveApp.getFileById(ss.getId()).makeCopy(plannedBackupName);
+      bersihkanSheetUsersPadaBackup_(backupCopy);
       backupName = plannedBackupName;
       steps.push("Backup dibuat: " + backupName);
     } catch (errBackup) {
-      throw new Error("Migrasi dibatalkan karena gagal membuat backup Drive: " + errBackup);
+      if (backupCopy && backupCopy.setTrashed) {
+        try { backupCopy.setTrashed(true); } catch (eTrashMig) {}
+      }
+      throw new Error("Migrasi dibatalkan karena gagal membuat backup Drive yang aman: " + errBackup);
     }
   }
 
@@ -166,6 +171,76 @@ function migrasiV2(dryRun) {
     } else {
       steps.push("Sheet AUDIT_LOG sudah ada (tidak ada perubahan).");
     }
+  }
+
+  // 3b. Sheet PENGAJUAN_REVISI (16 kolom: A:P)
+  var revReqHeaders = [[
+    "ID_AJUAN", "TIMESTAMP", "TIPE", "TARGET_ID", "NAMA_PELANGGAN", "PERIODE",
+    "DATA_LAMA_JSON", "DATA_BARU_JSON", "ALASAN", "PEMOHON_USERNAME",
+    "PEMOHON_NAMA", "PEMOHON_ROLE", "STATUS", "ADMIN_NAMA", "ADMIN_TIMESTAMP", "CATATAN_ADMIN"
+  ]];
+  var sheetRevReq = ss.getSheetByName("PENGAJUAN_REVISI");
+  if (!sheetRevReq) {
+    if (isDryRun) {
+      steps.push("[DRY-RUN] Akan membuat sheet baru: PENGAJUAN_REVISI (16 kolom A:P).");
+      changedCount += 1;
+    } else {
+      sheetRevReq = ss.insertSheet("PENGAJUAN_REVISI");
+      sheetRevReq.getRange("A1:P1").setValues(revReqHeaders)
+        .setFontWeight("bold")
+        .setBackground("#0f172a")
+        .setFontColor("#38bdf8")
+        .setHorizontalAlignment("center");
+      sheetRevReq.setFrozenRows(1);
+      sheetRevReq.getRange("A2:F500").setNumberFormat("@");
+      sheetRevReq.getRange("I2:P500").setNumberFormat("@");
+      var revWidths = [185, 165, 130, 145, 180, 130, 240, 240, 240, 140, 160, 100, 110, 150, 165, 220];
+      for (var rw = 0; rw < revWidths.length; rw++) {
+        sheetRevReq.setColumnWidth(rw + 1, revWidths[rw]);
+      }
+      changedCount += 1;
+      steps.push("Sheet PENGAJUAN_REVISI (16 kolom A:P) berhasil dibuat.");
+    }
+  } else {
+    var revMaxCols = sheetRevReq.getMaxColumns();
+    var missingRevHeaders = [];
+    var existingRevRow1 = revMaxCols >= 1
+      ? sheetRevReq.getRange(1, 1, 1, Math.min(16, revMaxCols)).getValues()[0]
+      : [];
+    for (var rh = 0; rh < revReqHeaders[0].length; rh++) {
+      if (String(existingRevRow1[rh] || "").trim() === "") {
+        missingRevHeaders.push({ col: rh + 1, label: revReqHeaders[0][rh] });
+      }
+    }
+    if (missingRevHeaders.length === 0 && revMaxCols >= 16) {
+      steps.push("Sheet PENGAJUAN_REVISI sudah ada dan lengkap (tidak ada perubahan).");
+    } else if (isDryRun) {
+      steps.push("[DRY-RUN] Akan melengkapi kolom/header sheet PENGAJUAN_REVISI (A1:P1).");
+      changedCount += 1;
+    } else {
+      if (revMaxCols < 16) {
+        sheetRevReq.insertColumnsAfter(revMaxCols, 16 - revMaxCols);
+      }
+      for (var mrh = 0; mrh < missingRevHeaders.length; mrh++) {
+        sheetRevReq.getRange(1, missingRevHeaders[mrh].col).setValue(missingRevHeaders[mrh].label);
+      }
+      sheetRevReq.getRange("A1:P1")
+        .setFontWeight("bold")
+        .setBackground("#0f172a")
+        .setFontColor("#38bdf8")
+        .setHorizontalAlignment("center");
+      sheetRevReq.setFrozenRows(1);
+      var revLastRow = Math.max(500, sheetRevReq.getLastRow());
+      sheetRevReq.getRange("A2:F" + revLastRow).setNumberFormat("@");
+      sheetRevReq.getRange("I2:P" + revLastRow).setNumberFormat("@");
+      changedCount += 1;
+      steps.push("Header sheet PENGAJUAN_REVISI berhasil dilengkapi ke 16 kolom A:P.");
+    }
+  }
+
+  // Pastikan seluruh perubahan struktur sheet sudah tersimpan sebelum membekukan tarif
+  if (!isDryRun) {
+    SpreadsheetApp.flush();
   }
 
   // 4. Bekukan nilai tarif (kolom F) pada baris INPUT METER yang sudah tercatat

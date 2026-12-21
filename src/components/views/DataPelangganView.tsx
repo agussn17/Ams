@@ -20,6 +20,7 @@ import { Customer, MeterRecord, PaymentTransaction, SystemSettings, UserRole } f
 import { formatPeriode, formatRupiah, formatNumber, generateWhatsAppMessage, isRevisionLogMethod, safeOpenWhatsApp } from '../../utils/formatters';
 import { filterTransactionsByPeriod } from '../../utils/periodReports';
 import { BulkParseError, getNextCustomerId, parseBulkCustomersText } from '../../utils/bulkParser';
+import { useModalDialog } from '../../hooks/useModalDialog';
 
 interface DataPelangganViewProps {
   customers: Customer[];
@@ -79,6 +80,16 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
   const [formAlasan, setFormAlasan] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState('');
   const numFormTunggakan = Number(formTunggakan) || 0;
+  const isEditingMeterRecorded = Boolean(
+    editingCustomer &&
+    meterRecords.some(
+      m => String(m.id || '').trim().toUpperCase() === String(editingCustomer.id || '').trim().toUpperCase() && m.isRecorded
+    )
+  );
+
+  const customerModalRef = useModalDialog(isModalOpen, () => setIsModalOpen(false));
+  const bulkModalRef = useModalDialog(isBulkModalOpen, () => setIsBulkModalOpen(false));
+  const forceDeleteModalRef = useModalDialog(Boolean(forceDeleteTarget), () => setForceDeleteTarget(null));
 
   // Auto-generate next ID like A009
   const getNextId = (offset = 0) => getNextCustomerId(customers, offset);
@@ -522,7 +533,13 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
 
       {/* Modal Tambah / Edit Pelanggan */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+        <div
+          ref={customerModalRef}
+          role="dialog"
+          aria-modal="true"
+          aria-label={editingCustomer ? 'Edit Data Pelanggan' : 'Tambah Pelanggan Baru'}
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+        >
           <div className="bg-slate-800 border border-slate-700 rounded-2xl w-full max-w-md p-6 shadow-2xl relative">
             <h3 className="text-lg font-bold text-white mb-4 flex items-center gap-2">
               <Users className="w-5 h-5 text-cyan-400" />
@@ -581,14 +598,22 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
                     step="any"
                     placeholder="0"
                     value={formMeterAwal}
+                    readOnly={isEditingMeterRecorded}
                     onChange={(e) => {
+                      if (isEditingMeterRecorded) return;
                       const cleaned = e.target.value.replace(/^0+(?=\d)/, '');
                       if (e.target.value !== cleaned) e.target.value = cleaned;
                       setFormMeterAwal(cleaned);
                     }}
-                    className="w-full bg-slate-900 border border-slate-700 focus:border-cyan-500 rounded-xl px-3.5 py-2 text-sm text-white font-mono outline-none"
+                    className={`w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-white font-mono outline-none ${
+                      isEditingMeterRecorded ? 'opacity-60 cursor-not-allowed' : 'focus:border-cyan-500'
+                    }`}
                   />
-                  <span className="text-[10px] text-slate-400">Angka meteran awal (m³)</span>
+                  <span className={`text-[10px] ${isEditingMeterRecorded ? 'text-amber-300' : 'text-slate-400'}`}>
+                    {isEditingMeterRecorded
+                      ? 'Meter sudah tercatat. Ubah melalui menu Revisi Meter.'
+                      : 'Angka meteran awal (m³)'}
+                  </span>
                 </div>
 
                 <div>
@@ -669,7 +694,13 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
 
       {/* Modal Tempel Data Banyak Sekaligus (Bulk Import) */}
       {isBulkModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <div
+          ref={bulkModalRef}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Tempel Data Pelanggan Sekaligus"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+        >
           <div className="bg-slate-800 border border-slate-700 rounded-2xl w-full max-w-2xl p-6 shadow-2xl relative max-h-[90vh] flex flex-col">
             <button
               onClick={() => setIsBulkModalOpen(false)}
@@ -851,7 +882,13 @@ Rudi Hartono	90	Rp 19.000`}
 
       {/* Modal Konfirmasi Hapus Paksa Pelanggan Terlindungi */}
       {forceDeleteTarget && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <div
+          ref={forceDeleteModalRef}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Konfirmasi Hapus Paksa Pelanggan"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+        >
           <div className="bg-slate-800 border border-rose-500/40 rounded-2xl w-full max-w-md p-5 shadow-2xl space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-start gap-2.5">

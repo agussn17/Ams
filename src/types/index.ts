@@ -82,6 +82,7 @@ export interface PaymentTransaction {
   cancelledAt?: string;
   cancelReason?: string;
   isOfflineCreated?: boolean;
+  uangDiterima?: number;
 }
 
 export interface SystemSettings {

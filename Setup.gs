@@ -41,6 +41,33 @@ function setupSemuaSheetInternal_(forceReset) {
   setupSheetUsers(ss, isForce);
   setupSheetAuditLog(ss, isForce);
   setupSheetPengajuanRevisi(ss, isForce);
+  if (isForce) {
+    var archivePrefixes = ["ARSIP METER ", "ARSIP PELANGGAN ", "ARSIP TRANSAKSI "];
+    var allSheetsSetup = ss.getSheets();
+    for (var sIdx = allSheetsSetup.length - 1; sIdx >= 0; sIdx--) {
+      var sh = allSheetsSetup[sIdx];
+      var shName = sh.getName();
+      var isArchiveSheet = false;
+      for (var ap = 0; ap < archivePrefixes.length; ap++) {
+        if (shName.indexOf(archivePrefixes[ap]) === 0) {
+          isArchiveSheet = true;
+          break;
+        }
+      }
+      if (!isArchiveSheet) continue;
+      if (shName.indexOf("ARSIP METER ") === 0 && sh.getLastRow() >= 2 && sh.getMaxColumns() >= 11 && sh.getLastColumn() >= 11) {
+        var arsipPhotoVals = sh.getRange(2, 11, sh.getLastRow() - 1, 1).getValues();
+        for (var apIdx = 0; apIdx < arsipPhotoVals.length; apIdx++) {
+          if (arsipPhotoVals[apIdx][0] && typeof hapusFotoMeterDrive_ === "function") {
+            hapusFotoMeterDrive_(arsipPhotoVals[apIdx][0]);
+          }
+        }
+      }
+      if (ss.getSheets().length > 1) {
+        ss.deleteSheet(sh);
+      }
+    }
+  }
   SpreadsheetApp.flush();
 }
 
@@ -76,12 +103,17 @@ function resetTotalDenganKonfirmasi() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var stamp = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyyMMdd-HHmmss");
   var backupName = "BACKUP_AIR_RESET_" + stamp;
+  var backupCopy = null;
   try {
-    DriveApp.getFileById(ss.getId()).makeCopy(backupName);
+    backupCopy = DriveApp.getFileById(ss.getId()).makeCopy(backupName);
+    bersihkanSheetUsersPadaBackup_(backupCopy);
   } catch (errBackup) {
+    if (backupCopy && backupCopy.setTrashed) {
+      try { backupCopy.setTrashed(true); } catch (eTrashBackup) {}
+    }
     ui.alert(
       "❌ Reset Dibatalkan!",
-      "Gagal membuat salinan backup Drive (" + errBackup + "). Tidak ada data yang dihapus.",
+      "Gagal membuat salinan backup Drive yang aman (" + errBackup + "). Tidak ada data yang dihapus.",
       ui.ButtonSet.OK
     );
     return { success: false, message: "Gagal membuat backup Drive: " + errBackup };
@@ -190,6 +222,7 @@ function setupSheetDataPelanggan(ss, forceReset) {
     // Data Awal Pelanggan (kosong - diisi dari aplikasi web)
     var customerData = [];
     if (customerData.length > 0) {
+      sheet.getRange(2, 1, customerData.length, 1).setNumberFormat("@");
       sheet.getRange(2, 1, customerData.length, 5).setValues(customerData);
     }
   } else {
@@ -206,6 +239,7 @@ function setupSheetDataPelanggan(ss, forceReset) {
     .setHorizontalAlignment("center");
 
   var lastRow = Math.max(100, sheet.getLastRow());
+  sheet.getRange("A2:A" + lastRow).setNumberFormat("@");
   sheet.getRange("C2:C" + lastRow).setNumberFormat("#,##0");
   sheet.getRange("D2:D" + lastRow).setNumberFormat("Rp #,##0");
   sheet.getRange("A2:A" + lastRow).setHorizontalAlignment("center");
@@ -241,6 +275,7 @@ function setupSheetInputMeter(ss, forceReset) {
     // Data Input Meter Awal (kosong)
     var meterData = [];
     if (meterData.length > 0) {
+      sheet.getRange(2, 1, meterData.length, 1).setNumberFormat("@");
       sheet.getRange(2, 1, meterData.length, meterData[0].length).setValues(meterData);
       var statusFormulas = [];
       for (var statusIdx = 0; statusIdx < meterData.length; statusIdx++) {
@@ -267,6 +302,7 @@ function setupSheetInputMeter(ss, forceReset) {
     .setHorizontalAlignment("center");
 
   var lastRow = Math.max(100, sheet.getLastRow());
+  sheet.getRange("A2:A" + lastRow).setNumberFormat("@");
   sheet.getRange("C2:E" + lastRow).setNumberFormat("#,##0");
   sheet.getRange("F2:I" + lastRow).setNumberFormat("Rp #,##0");
   sheet.getRange("A2:A" + lastRow).setHorizontalAlignment("center");
@@ -421,13 +457,13 @@ function setupSheetLaporan(ss, forceReset) {
     var laporanFormulas = [];
     for (var row = 2; row <= maxReportRow; row++) {
       laporanFormulas.push([
-        "=IFERROR(IF('INPUT METER'!A" + row + "=\"\"; \"\"; 'INPUT METER'!A" + row + "); \"\")",
-        "=IFERROR(IF('INPUT METER'!A" + row + "=\"\"; \"\"; 'INPUT METER'!B" + row + "); \"\")",
-        "=IFERROR(IF('INPUT METER'!A" + row + "=\"\"; \"\"; 'INPUT METER'!E" + row + "); \"\")",
-        "=IFERROR(IF('INPUT METER'!A" + row + "=\"\"; \"\"; 'INPUT METER'!G" + row + "); \"\")",
-        "=IFERROR(IF('INPUT METER'!A" + row + "=\"\"; \"\"; 'INPUT METER'!H" + row + "); \"\")",
-        "=IFERROR(IF('INPUT METER'!A" + row + "=\"\"; \"\"; 'INPUT METER'!I" + row + "); \"\")",
-        "=IFERROR(IF('INPUT METER'!A" + row + "=\"\"; \"\"; 'INPUT METER'!J" + row + "); \"\")"
+        "=IFERROR(IF(INDEX('INPUT METER'!$A:$A; ROW()-3)=\"\"; \"\"; INDEX('INPUT METER'!$A:$A; ROW()-3)); \"\")",
+        "=IFERROR(IF(INDEX('INPUT METER'!$A:$A; ROW()-3)=\"\"; \"\"; INDEX('INPUT METER'!$B:$B; ROW()-3)); \"\")",
+        "=IFERROR(IF(INDEX('INPUT METER'!$A:$A; ROW()-3)=\"\"; \"\"; INDEX('INPUT METER'!$E:$E; ROW()-3)); \"\")",
+        "=IFERROR(IF(INDEX('INPUT METER'!$A:$A; ROW()-3)=\"\"; \"\"; INDEX('INPUT METER'!$G:$G; ROW()-3)); \"\")",
+        "=IFERROR(IF(INDEX('INPUT METER'!$A:$A; ROW()-3)=\"\"; \"\"; INDEX('INPUT METER'!$H:$H; ROW()-3)); \"\")",
+        "=IFERROR(IF(INDEX('INPUT METER'!$A:$A; ROW()-3)=\"\"; \"\"; INDEX('INPUT METER'!$I:$I; ROW()-3)); \"\")",
+        "=IFERROR(IF(INDEX('INPUT METER'!$A:$A; ROW()-3)=\"\"; \"\"; INDEX('INPUT METER'!$J:$J; ROW()-3)); \"\")"
       ]);
     }
     sheet.getRange(5, 1, laporanFormulas.length, 7).setValues(laporanFormulas);
@@ -469,13 +505,13 @@ function ensureLaporanRowCapacity_(ss, targetInputRow) {
   var formulas = [];
   for (var row = startInputRow; row <= target; row++) {
     formulas.push([
-      "=IFERROR(IF('INPUT METER'!A" + row + "=\"\"; \"\"; 'INPUT METER'!A" + row + "); \"\")",
-      "=IFERROR(IF('INPUT METER'!A" + row + "=\"\"; \"\"; 'INPUT METER'!B" + row + "); \"\")",
-      "=IFERROR(IF('INPUT METER'!A" + row + "=\"\"; \"\"; 'INPUT METER'!E" + row + "); \"\")",
-      "=IFERROR(IF('INPUT METER'!A" + row + "=\"\"; \"\"; 'INPUT METER'!G" + row + "); \"\")",
-      "=IFERROR(IF('INPUT METER'!A" + row + "=\"\"; \"\"; 'INPUT METER'!H" + row + "); \"\")",
-      "=IFERROR(IF('INPUT METER'!A" + row + "=\"\"; \"\"; 'INPUT METER'!I" + row + "); \"\")",
-      "=IFERROR(IF('INPUT METER'!A" + row + "=\"\"; \"\"; 'INPUT METER'!J" + row + "); \"\")"
+      "=IFERROR(IF(INDEX('INPUT METER'!$A:$A; ROW()-3)=\"\"; \"\"; INDEX('INPUT METER'!$A:$A; ROW()-3)); \"\")",
+      "=IFERROR(IF(INDEX('INPUT METER'!$A:$A; ROW()-3)=\"\"; \"\"; INDEX('INPUT METER'!$B:$B; ROW()-3)); \"\")",
+      "=IFERROR(IF(INDEX('INPUT METER'!$A:$A; ROW()-3)=\"\"; \"\"; INDEX('INPUT METER'!$E:$E; ROW()-3)); \"\")",
+      "=IFERROR(IF(INDEX('INPUT METER'!$A:$A; ROW()-3)=\"\"; \"\"; INDEX('INPUT METER'!$G:$G; ROW()-3)); \"\")",
+      "=IFERROR(IF(INDEX('INPUT METER'!$A:$A; ROW()-3)=\"\"; \"\"; INDEX('INPUT METER'!$H:$H; ROW()-3)); \"\")",
+      "=IFERROR(IF(INDEX('INPUT METER'!$A:$A; ROW()-3)=\"\"; \"\"; INDEX('INPUT METER'!$I:$I; ROW()-3)); \"\")",
+      "=IFERROR(IF(INDEX('INPUT METER'!$A:$A; ROW()-3)=\"\"; \"\"; INDEX('INPUT METER'!$J:$J; ROW()-3)); \"\")"
     ]);
   }
   var startReportRow = startInputRow + 3;
@@ -583,6 +619,12 @@ function setupSheetUsers(ss, forceReset) {
   sheet.setColumnWidth(4, 120);
   sheet.setColumnWidth(5, 220);
   sheet.setColumnWidth(6, 180);
+
+  try {
+    if (sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET).length === 0) {
+      sheet.protect().setWarningOnly(true);
+    }
+  } catch (errProtectUsers) {}
 }
 
 // -------------------------------------------------------------
@@ -637,6 +679,12 @@ function setupSheetAuditLog(ss, forceReset) {
   sheet.setColumnWidth(9, 240);
   sheet.setColumnWidth(10, 240);
   sheet.setColumnWidth(11, 220);
+
+  try {
+    if (sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET).length === 0) {
+      sheet.protect().setWarningOnly(true);
+    }
+  } catch (errProtectAudit) {}
 }
 
 // -------------------------------------------------------------

@@ -1,9 +1,16 @@
+import {
+  deleteOfflineMeterPhoto,
+  getOfflineMeterPhoto,
+  isOfflinePhotoRef,
+  saveOfflineMeterPhoto
+} from './offlinePhotoStore';
+
 export const REQUIRED_API_VERSION = 2;
 
 const QUEUE_KEY = 'air_system_offline_queue_v1';
 const DEAD_KEY = 'air_system_offline_dead_v1';
-const MAX_BAD_RESPONSE_ATTEMPTS = 5;
 const MAX_DEAD_LETTERS = 50;
+const MAX_QUEUE_SIZE = 200;
 
 let activeFlush: Promise<number> | null = null;
 let inflightActionCount = 0;
@@ -43,6 +50,8 @@ export interface OfflineRejection {
   code?: string;
   at: string;
   payload: Record<string, any>;
+  /** Pemilik aksi yang ditolak agar pembersihan dead-letter saat logout tidak menghapus akun lain. */
+  username?: string;
 }
 
 export interface OfflineStorageFullDetail {
@@ -142,7 +151,8 @@ function reportRejected(payload: Record<string, any>, message: string, code?: st
     message: message || 'Ditolak server.',
     code: code ? String(code) : undefined,
     at: new Date().toISOString(),
-    payload
+    payload,
+    username: context.username
   };
   try {
     const dead = [entry, ...loadDeadLetters()].slice(0, MAX_DEAD_LETTERS);
@@ -183,26 +193,39 @@ export async function sendOrQueueAction(
 
   const stamped = stamp(payload);
 
-  const enqueue = () => {
+  const enqueue = async () => {
     const current = loadOfflineQueue();
+    if (current.length >= MAX_QUEUE_SIZE) {
+      dispatchStorageFull(
+        current.length,
+        `Antrean offline telah mencapai batas maksimal (${MAX_QUEUE_SIZE} aksi). Hubungkan internet dan lakukan sinkronisasi sebelum menambahkan aksi baru.`,
+        { action: String(stamped.action || '') }
+      );
+      return;
+    }
+    let queuePayload = stamped;
+    if (typeof stamped.fotoMeter === 'string' && stamped.fotoMeter.startsWith('data:image/')) {
+      const storedRef = await saveOfflineMeterPhoto(stamped.fotoMeter, String(stamped.id || 'photo'));
+      queuePayload = { ...stamped, fotoMeter: storedRef };
+    }
     const item: OfflineActionItem = {
       id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       createdAt: new Date().toISOString(),
-      payload: stamped,
+      payload: queuePayload,
       username: context.username,
       attempts: 0
     };
     current.push(item);
-    const hasPhoto = Boolean(stamped.fotoMeter);
+    const hasPhoto = Boolean(queuePayload.fotoMeter);
     if (!saveOfflineQueue(current, !hasPhoto) && hasPhoto) {
-      const payloadWithoutPhoto = { ...stamped };
+      const payloadWithoutPhoto = { ...queuePayload };
       delete payloadWithoutPhoto.fotoMeter;
       current[current.length - 1] = { ...item, payload: payloadWithoutPhoto };
       if (saveOfflineQueue(current, true)) {
-        const actionName = String(stamped.action || '');
+        const actionName = String(queuePayload.action || '');
         const droppedPhotoCustomerId =
           actionName === 'saveMeter' || actionName === 'reviseMeter'
-            ? String(stamped.id || '').trim()
+            ? String(queuePayload.id || '').trim()
             : '';
         dispatchStorageFull(
           current.length,
@@ -217,41 +240,59 @@ export async function sendOrQueueAction(
   };
 
   if (!token || (typeof navigator !== 'undefined' && !navigator.onLine)) {
-    enqueue();
+    await enqueue();
     return false;
   }
 
   inflightActionCount++;
   try {
+    const rawPhotoRef = typeof stamped.fotoMeter === 'string' ? stamped.fotoMeter.trim() : '';
+    const requestPayload = { ...stamped };
+    let sentOfflinePhotoRef = '';
+    if (isOfflinePhotoRef(rawPhotoRef)) {
+      const loadedDataUrl = await getOfflineMeterPhoto(rawPhotoRef);
+      if (loadedDataUrl) {
+        requestPayload.fotoMeter = loadedDataUrl;
+        sentOfflinePhotoRef = rawPhotoRef;
+      } else {
+        delete requestPayload.fotoMeter;
+        dispatchPhotoWarning(
+          stamped,
+          'Foto meter offline tidak ditemukan di penyimpanan lokal; angka meter tetap disimpan.'
+        );
+      }
+    }
+
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ ...stamped, offlineQueued: false, token })
+      body: JSON.stringify({ ...requestPayload, offlineQueued: false, token })
     });
     const data = await res.json();
-    if (!data) {
-      enqueue();
-      return false;
-    }
-    if (data.success === false) {
-      if (data.authRequired) {
-        enqueue();
-        window.dispatchEvent(new Event('auth-expired'));
-      } else if (data.retryable) {
-        enqueue();
-      } else {
-        // Ditolak permanen oleh server: jangan hilang diam-diam, beri tahu pengguna.
-        reportRejected(stamped, data.message, data.code);
+    if (data && data.success === true) {
+      if (sentOfflinePhotoRef) {
+        void deleteOfflineMeterPhoto(sentOfflinePhotoRef);
       }
+      if (typeof data.dataVersion === 'number' && Number.isFinite(data.dataVersion)) {
+        context.onDataVersion?.(data.dataVersion);
+      }
+      dispatchPhotoWarning(stamped, data.photoWarning);
+      return true;
+    }
+    if (data?.authRequired) {
+      await enqueue();
+      window.dispatchEvent(new Event('auth-expired'));
       return false;
     }
-    if (typeof data.dataVersion === 'number' && Number.isFinite(data.dataVersion)) {
-      context.onDataVersion?.(data.dataVersion);
+    if (!data || data.success !== false || data.retryable) {
+      await enqueue();
+      return false;
     }
-    dispatchPhotoWarning(stamped, data.photoWarning);
-    return true;
+    // Ditolak permanen oleh server: jangan hilang diam-diam, beri tahu pengguna.
+    reportRejected(stamped, data.message, data.code);
+    return false;
   } catch {
-    enqueue();
+    await enqueue();
     return false;
   } finally {
     inflightActionCount = Math.max(0, inflightActionCount - 1);
@@ -294,29 +335,45 @@ async function flushQueue(
   let synced = 0;
 
   for (const item of queue) {
+    const rawPhotoRef = typeof item.payload.fotoMeter === 'string' ? item.payload.fotoMeter.trim() : '';
+    const requestPayload = { ...item.payload };
+    let sentOfflinePhotoRef = '';
+    if (isOfflinePhotoRef(rawPhotoRef)) {
+      const loadedDataUrl = await getOfflineMeterPhoto(rawPhotoRef);
+      if (loadedDataUrl) {
+        requestPayload.fotoMeter = loadedDataUrl;
+        sentOfflinePhotoRef = rawPhotoRef;
+      } else {
+        delete requestPayload.fotoMeter;
+        dispatchPhotoWarning(
+          item.payload,
+          'Foto meter offline tidak ditemukan di penyimpanan lokal; angka meter tetap dikirim.'
+        );
+      }
+    }
+
     let data: any;
     try {
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ ...item.payload, offlineQueued: true, token })
+        body: JSON.stringify({ ...requestPayload, offlineQueued: true, token })
       });
       data = await res.json();
     } catch (err) {
       if (err instanceof SyntaxError) {
-        // Server membalas non-JSON (mis. halaman error Google). Beri batas percobaan.
+        // Respons non-JSON bersifat sementara (mis. halaman error/maintenance Google).
+        // Pertahankan item di antrean tanpa memindahkannya ke dead-letter agar dapat dicoba ulang.
         const attempts = (item.attempts || 0) + 1;
-        if (attempts >= MAX_BAD_RESPONSE_ATTEMPTS) {
-          reportRejected(item.payload, 'Server membalas respons tidak valid berulang kali.');
-          removeFromQueue(new Set([item.id]));
-        } else {
-          removeFromQueue(new Set(), new Map([[item.id, attempts]]));
-        }
+        removeFromQueue(new Set(), new Map([[item.id, attempts]]));
       }
       break; // jaringan bermasalah / respons buruk: coba lagi nanti, urutan dijaga
     }
 
-    if (data && data.success !== false) {
+    if (data && data.success === true) {
+      if (sentOfflinePhotoRef) {
+        void deleteOfflineMeterPhoto(sentOfflinePhotoRef);
+      }
       if (typeof data.dataVersion === 'number' && Number.isFinite(data.dataVersion)) {
         context.onDataVersion?.(data.dataVersion);
       }
@@ -329,8 +386,8 @@ async function flushQueue(
       window.dispatchEvent(new Event('auth-expired'));
       break;
     }
-    if (data?.retryable) {
-      break; // server sibuk: urutan tetap dijaga
+    if (!data || data.success !== false || data.retryable) {
+      break; // respons tidak valid / server sibuk: urutan tetap dijaga
     }
     // Ditolak permanen: pindahkan ke dead-letter agar TIDAK memblokir item di belakangnya.
     reportRejected(item.payload, data?.message || 'Ditolak server.', data?.code);
@@ -361,9 +418,21 @@ export function hasInflightActions(): boolean {
   return inflightActionCount > 0 || activeFlush !== null;
 }
 
-/** Bersihkan catatan penolakan aksi (dead-letter) dari perangkat saat logout/reset. */
-export function clearOfflineDeadLetters(): void {
+/** Bersihkan catatan penolakan aksi (dead-letter) dari perangkat (default: hanya milik akun saat ini). */
+export function clearOfflineDeadLetters(onlyCurrentUser = true): void {
   try {
+    const me = (context.username || '').trim().toLowerCase();
+    if (onlyCurrentUser && me) {
+      const remaining = loadDeadLetters().filter(
+        item => Boolean(item.username && item.username.trim().toLowerCase() !== me)
+      );
+      if (remaining.length === 0) {
+        localStorage.removeItem(DEAD_KEY);
+      } else {
+        localStorage.setItem(DEAD_KEY, JSON.stringify(remaining));
+      }
+      return;
+    }
     localStorage.removeItem(DEAD_KEY);
   } catch {
     // ignore storage errors

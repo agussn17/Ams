@@ -27,15 +27,22 @@ import { ConfirmModal } from './components/modals/ConfirmModal';
 import { ToastNotification, ToastItem, ToastType } from './components/modals/ToastNotification';
 import { createSnapshotFromState, filterTransactionsByPeriod, getTxMonthKey, periodNameToKey } from './utils/periodReports';
 import { formatPeriode, formatTanggal, formatRupiah, formatNumber, isRevisionLogMethod } from './utils/formatters';
-import { hashPasswordSha256, normalizeUserRole, validateNewPassword, verifyLocalUserPassword } from './utils/auth';
+import { hashPasswordLocal, normalizeUserRole, validateNewPassword, verifyLocalUserPassword } from './utils/auth';
 import {
   sendOrQueueAction, flushOfflineActions, setOfflineContext, hasPendingOfflineActions,
   hasInflightActions, clearOfflineDeadLetters, clearOfflineQueue, loadDeadLetters,
-  getPendingOfflineCountForCurrentUser,
+  loadOfflineQueue, getPendingOfflineCountForCurrentUser,
   REQUIRED_API_VERSION, parseApiVersion, setWritesBlockedByApiVersion,
   OfflineRejection, OfflineStorageFullDetail, OfflinePhotoWarningDetail
 } from './utils/offlineSync';
 import { clearPrivatePhotoCache } from './utils/photoLoader';
+import {
+  clearAllOfflineMeterPhotos,
+  deleteOfflineMeterPhoto,
+  isOfflinePhotoRef,
+  saveOfflineMeterPhoto
+} from './utils/offlinePhotoStore';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { AlertTriangle, CheckCircle2, RefreshCw } from 'lucide-react';
 
 const STORAGE_KEY_SETTINGS = 'air_system_settings_v5';
@@ -242,12 +249,13 @@ export default function App() {
       const status = tunggakanVal > 0 || String(c.status || '').toUpperCase() === 'BELUM LUNAS' ? 'BELUM LUNAS' : 'LUNAS';
       return { ...c, meterAwal: Number(c.meterAwal) || 0, tunggakan: tunggakanVal, status: status as 'LUNAS' | 'BELUM LUNAS' };
     });
-    const custMap = new Map(nextCustomers.map(c => [c.id, c]));
+    const custMap = new Map(nextCustomers.map(c => [String(c.id || '').trim().toUpperCase(), c]));
 
     const sourceMeters = Array.isArray(data.meterRecords) ? data.meterRecords : meterRecords;
     const nextMeters = sourceMeters.map(m => {
-      const existing = meterRecords.find(old => old.id === m.id);
-      const cust = custMap.get(m.id);
+      const mKey = String(m.id || '').trim().toUpperCase();
+      const existing = meterRecords.find(old => String(old.id || '').trim().toUpperCase() === mKey);
+      const cust = custMap.get(mKey);
       const meterLalu = Number(m.meterLalu) || 0;
       const meterKini = Number(m.meterKini) || meterLalu;
       const pemakaian = Math.max(0, m.pemakaian !== undefined ? Number(m.pemakaian) : meterKini - meterLalu);
@@ -268,9 +276,14 @@ export default function App() {
         : isRecorded ? 'LUNAS' : 'BELUM INPUT';
 
       const fotoUrl = m.fotoUrl || undefined;
+      if (fotoUrl && existing?.fotoMeter && isOfflinePhotoRef(existing.fotoMeter)) {
+        void deleteOfflineMeterPhoto(existing.fotoMeter);
+      }
       const fotoMeter = fotoUrl
         ? undefined
-        : (existing?.fotoMeter?.startsWith('data:image/') ? existing.fotoMeter : undefined);
+        : (existing?.fotoMeter && (existing.fotoMeter.startsWith('data:image/') || isOfflinePhotoRef(existing.fotoMeter))
+          ? existing.fotoMeter
+          : undefined);
       return { ...m, meterLalu, meterKini, pemakaian, tarif, biayaAir, tunggakanLalu, totalTagihan, terbayar, sisaTagihan, status: finalStatus, isRecorded, fotoUrl, fotoMeter };
     });
 
@@ -368,8 +381,8 @@ export default function App() {
     return null;
   }, [updateBackendApiVersion]);
 
-  const pullLatestDataFromCloud = useCallback(async (options?: { force?: boolean; silent?: boolean }) => {
-    const activeUrl = (syncConfig.webAppUrl || '').trim();
+  const pullLatestDataFromCloud = useCallback(async (options?: { force?: boolean; silent?: boolean; urlOverride?: string }) => {
+    const activeUrl = (options?.urlOverride ?? syncConfig.webAppUrl ?? '').trim();
     const activeToken = currentUser?.token || '';
     if (!activeUrl || !/^https?:\/\//i.test(activeUrl) || !activeToken) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
@@ -458,6 +471,16 @@ export default function App() {
       setIsAutoSyncing(false);
     }
   }, [syncConfig.webAppUrl, currentUser?.token, showToast, checkBackendVersion, updateBackendApiVersion]);
+
+  const handleUpdateSyncConfig = useCallback((nextConfig: GoogleSyncConfig) => {
+    const prevUrl = (syncConfig.webAppUrl || '').trim();
+    const nextUrl = (nextConfig.webAppUrl || '').trim();
+    setSyncConfig(nextConfig);
+    if (nextUrl && nextUrl !== prevUrl && /^https?:\/\//i.test(nextUrl) && currentUser?.token) {
+      serverDataVersionRef.current = null;
+      void pullLatestDataFromCloud({ force: true, silent: true, urlOverride: nextUrl });
+    }
+  }, [syncConfig.webAppUrl, currentUser?.token, pullLatestDataFromCloud]);
 
   const handleLoadAllHistory = useCallback(async () => {
     const activeUrl = (syncConfig.webAppUrl || '').trim();
@@ -816,6 +839,7 @@ export default function App() {
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
       if (hasPendingLocalRestoreRef.current) {
+        hasPendingLocalRestoreRef.current = false;
         scheduleNext(BASE_POLL_MS);
         return;
       }
@@ -859,6 +883,7 @@ export default function App() {
 
         if (versionChanged || pendingVersionPullRef.current) {
           if (hasPendingLocalRestoreRef.current) {
+            hasPendingLocalRestoreRef.current = false;
             scheduleNext(BASE_POLL_MS);
             return;
           }
@@ -918,6 +943,18 @@ export default function App() {
     };
   }, [currentUser?.token, syncConfig.webAppUrl, updateBackendApiVersion]);
 
+  useEffect(() => {
+    if (pendingSyncCount <= 0) return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, [pendingSyncCount]);
+
   const handleLogout = useCallback(() => {
     const activeUrl = (syncConfig.webAppUrl || '').trim();
     const activeToken = currentUser?.token || '';
@@ -943,9 +980,11 @@ export default function App() {
         'air_system_checkpoint_v5'
       ].forEach(key => localStorage.removeItem(key));
     } catch {}
+    clearOfflineQueue(true);
     clearOfflineDeadLetters();
     setDeadLetterCount(0);
     clearPrivatePhotoCache();
+    void clearAllOfflineMeterPhotos();
     serverDataVersionRef.current = null;
     pendingVersionPullRef.current = false;
     lastPullTimestampRef.current = 0;
@@ -1053,7 +1092,7 @@ export default function App() {
       } catch (err: any) { return { success: false, message: `Gagal koneksi: ${err?.message}` }; }
     }
 
-    const passwordHash = await hashPasswordSha256(payload.password);
+    const passwordHash = await hashPasswordLocal(payload.password);
     const maxNum = users.reduce((max, u) => { const m = String(u.id).match(/\d+/); const n = m ? parseInt(m[0], 10) : 0; return n > max ? n : max; }, 0);
     const newId = remoteAssignedId || `U${String(maxNum + 1).padStart(3, '0')}`;
 
@@ -1086,7 +1125,7 @@ export default function App() {
       } catch (err: any) { return { success: false, message: `Gagal koneksi: ${err?.message}` }; }
     }
 
-    const updatedHash = newPassword ? await hashPasswordSha256(newPassword) : targetUser.passwordHash;
+    const updatedHash = newPassword ? await hashPasswordLocal(newPassword) : targetUser.passwordHash;
     setUsers(prev => prev.map(u => u.id === targetUser.id ? { ...u, role: cleanRole, passwordHash: updatedHash } : u));
     return { success: true, message: `User "${targetUser.namaLengkap}" diperbarui.` };
   };
@@ -1233,7 +1272,7 @@ export default function App() {
       if (!isMatch) return { success: false, message: 'Password saat ini salah.' };
     }
 
-    const updatedHash = await hashPasswordSha256(newPassword);
+    const updatedHash = await hashPasswordLocal(newPassword);
     const updatedOnlineTs = hasRemote ? new Date().toISOString() : undefined;
     setUsers(prev =>
       prev.map(u =>
@@ -1345,37 +1384,55 @@ export default function App() {
   useEffect(() => {
     if (!currentUser) return;
     if (storageSyncedKeysRef.current.delete(STORAGE_KEY_USERS)) return;
-    safeSetLocalStorage(STORAGE_KEY_USERS, JSON.stringify(users));
+    const timerId = window.setTimeout(() => {
+      safeSetLocalStorage(STORAGE_KEY_USERS, JSON.stringify(users));
+    }, 250);
+    return () => window.clearTimeout(timerId);
   }, [users, currentUser]);
   useEffect(() => {
     if (!currentUser) return;
     if (storageSyncedKeysRef.current.delete(STORAGE_KEY_SETTINGS)) return;
-    safeSetLocalStorage(STORAGE_KEY_SETTINGS, JSON.stringify(settings));
+    const timerId = window.setTimeout(() => {
+      safeSetLocalStorage(STORAGE_KEY_SETTINGS, JSON.stringify(settings));
+    }, 250);
+    return () => window.clearTimeout(timerId);
   }, [settings, currentUser]);
   useEffect(() => {
     if (!currentUser) return;
     if (storageSyncedKeysRef.current.delete(STORAGE_KEY_CUSTOMERS)) return;
-    safeSetLocalStorage(STORAGE_KEY_CUSTOMERS, JSON.stringify(customers));
+    const timerId = window.setTimeout(() => {
+      safeSetLocalStorage(STORAGE_KEY_CUSTOMERS, JSON.stringify(customers));
+    }, 250);
+    return () => window.clearTimeout(timerId);
   }, [customers, currentUser]);
   useEffect(() => {
     if (!currentUser) return;
     if (storageSyncedKeysRef.current.delete(STORAGE_KEY_METERS)) return;
-    if (!safeSetLocalStorage(STORAGE_KEY_METERS, JSON.stringify(meterRecords))) {
-      const stripped = meterRecords.map(({ fotoMeter, ...rest }) => rest);
-      if (safeSetLocalStorage(STORAGE_KEY_METERS, JSON.stringify(stripped))) {
-        showToast('Memori browser penuh. Foto meter lokal dibersihkan otomatis—foto yang belum terunggah ke server tidak tersimpan, namun angka meter tetap aman.', 'warning', 'Penyimpanan Penuh');
+    const timerId = window.setTimeout(() => {
+      if (!safeSetLocalStorage(STORAGE_KEY_METERS, JSON.stringify(meterRecords))) {
+        const stripped = meterRecords.map(({ fotoMeter, ...rest }) => rest);
+        if (safeSetLocalStorage(STORAGE_KEY_METERS, JSON.stringify(stripped))) {
+          showToast('Memori browser penuh. Foto meter lokal dibersihkan otomatis—foto yang belum terunggah ke server tidak tersimpan, namun angka meter tetap aman.', 'warning', 'Penyimpanan Penuh');
+        }
       }
-    }
+    }, 250);
+    return () => window.clearTimeout(timerId);
   }, [meterRecords, showToast, currentUser]);
   useEffect(() => {
     if (!currentUser) return;
     if (storageSyncedKeysRef.current.delete(STORAGE_KEY_TRANSACTIONS)) return;
-    safeSetLocalStorage(STORAGE_KEY_TRANSACTIONS, JSON.stringify(transactions));
+    const timerId = window.setTimeout(() => {
+      safeSetLocalStorage(STORAGE_KEY_TRANSACTIONS, JSON.stringify(transactions));
+    }, 250);
+    return () => window.clearTimeout(timerId);
   }, [transactions, currentUser]);
   useEffect(() => {
     if (!currentUser) return;
     if (storageSyncedKeysRef.current.delete(STORAGE_KEY_REVISION_REQUESTS)) return;
-    safeSetLocalStorage(STORAGE_KEY_REVISION_REQUESTS, JSON.stringify(revisionRequests));
+    const timerId = window.setTimeout(() => {
+      safeSetLocalStorage(STORAGE_KEY_REVISION_REQUESTS, JSON.stringify(revisionRequests));
+    }, 250);
+    return () => window.clearTimeout(timerId);
   }, [revisionRequests, currentUser]);
   useEffect(() => {
     if (storageSyncedKeysRef.current.delete(STORAGE_KEY_SYNC)) return;
@@ -1384,13 +1441,19 @@ export default function App() {
   useEffect(() => {
     if (!currentUser) return;
     if (storageSyncedKeysRef.current.delete(STORAGE_KEY_PERIOD_REPORTS)) return;
-    safeSetLocalStorage(STORAGE_KEY_PERIOD_REPORTS, JSON.stringify(periodReports));
+    const timerId = window.setTimeout(() => {
+      safeSetLocalStorage(STORAGE_KEY_PERIOD_REPORTS, JSON.stringify(periodReports));
+    }, 250);
+    return () => window.clearTimeout(timerId);
   }, [periodReports, currentUser]);
   useEffect(() => {
     if (!currentUser) return;
     if (storageSyncedKeysRef.current.delete(STORAGE_KEY_CHECKPOINT)) return;
-    if (checkpoint) safeSetLocalStorage(STORAGE_KEY_CHECKPOINT, JSON.stringify(checkpoint));
-    else { try { localStorage.removeItem(STORAGE_KEY_CHECKPOINT); } catch {} }
+    const timerId = window.setTimeout(() => {
+      if (checkpoint) safeSetLocalStorage(STORAGE_KEY_CHECKPOINT, JSON.stringify(checkpoint));
+      else { try { localStorage.removeItem(STORAGE_KEY_CHECKPOINT); } catch {} }
+    }, 250);
+    return () => window.clearTimeout(timerId);
   }, [checkpoint, currentUser]);
 
   useEffect(() => {
@@ -1570,11 +1633,15 @@ export default function App() {
     setCustomers(nextCustomers);
     setMeterRecords(nextMeters);
 
+    const versionField = serverDataVersionRef.current !== null
+      ? { expectedDataVersion: serverDataVersionRef.current }
+      : {};
     if (replaceAll) {
       sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
         action: 'syncAllData',
         mode: 'replace-master',
         confirmPhrase: cleanConfirmPhrase,
+        ...versionField,
         customers: nextCustomers,
         meterRecords: nextMeters,
         transactions,
@@ -1584,6 +1651,7 @@ export default function App() {
       void sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
         action: 'syncAllData',
         mode: 'append-missing',
+        ...versionField,
         customers: uniqueIncoming,
         meterRecords: newMeters
       });
@@ -1600,15 +1668,49 @@ export default function App() {
       showToast('Alasan perubahan data pelanggan wajib diisi minimal 5 karakter.', 'error', 'Alasan Terlalu Singkat');
       return;
     }
-    const cleanTunggakan = Math.max(0, Number(updated.tunggakan) || 0);
-    const normalizedCustomer: Customer = { ...updated, tunggakan: cleanTunggakan, status: cleanTunggakan <= 0 ? 'LUNAS' : 'BELUM LUNAS' };
-    const existingMeter = meterRecords.find(m => m.id === updated.id);
+    const targetUpper = String(updated.id || '').trim().toUpperCase();
+    const existingCustomer = customers.find(c => String(c.id || '').trim().toUpperCase() === targetUpper);
+    const existingMeter = meterRecords.find(m => String(m.id || '').trim().toUpperCase() === targetUpper);
     const hasRecordedMeter = Boolean(existingMeter?.isRecorded);
-    setCustomers(prev => prev.map(c => c.id === updated.id ? normalizedCustomer : c));
+    const cleanMeterAwal = Math.max(0, Number(updated.meterAwal) || 0);
+    if (hasRecordedMeter) {
+      const currentMeterAwal = Number(existingCustomer?.meterAwal ?? existingMeter?.meterLalu) || 0;
+      if (cleanMeterAwal !== currentMeterAwal) {
+        showToast(
+          'Meter awal tidak dapat diubah melalui Edit Pelanggan karena catatan meter periode aktif sudah terisi. Gunakan menu Revisi Meter (Koreksi Meter Lalu).',
+          'error',
+          'Meter Awal Terkunci'
+        );
+        return;
+      }
+    }
+    const cleanTunggakan = Math.max(0, Number(updated.tunggakan) || 0);
+    const previousSaldo =
+      existingMeter && existingMeter.sisaTagihan !== undefined
+        ? (Number(existingMeter.sisaTagihan) || 0)
+        : (Number(existingCustomer?.tunggakan) || 0);
+    const deltaSaldo = cleanTunggakan - previousSaldo;
+    if (hasRecordedMeter) {
+      const oldTunggakanLalu = Number(existingMeter?.tunggakanLalu) || 0;
+      if (oldTunggakanLalu + deltaSaldo < 0) {
+        showToast(
+          `Pengurangan tunggakan (${formatRupiah(Math.abs(deltaSaldo))}) melebihi tunggakan lalu yang tercatat (${formatRupiah(oldTunggakanLalu)}). Gunakan menu Pembayaran untuk mencatat pelunasan.`,
+          'error',
+          'Penyesuaian Ditolak'
+        );
+        return;
+      }
+    }
+    const normalizedCustomer: Customer = {
+      ...updated,
+      meterAwal: cleanMeterAwal,
+      tunggakan: cleanTunggakan,
+      status: cleanTunggakan <= 0 ? 'LUNAS' : 'BELUM LUNAS'
+    };
+    setCustomers(prev => prev.map(c => String(c.id || '').trim().toUpperCase() === targetUpper ? normalizedCustomer : c));
     setMeterRecords(prev => prev.map(m => {
-      if (m.id === updated.id) {
+      if (String(m.id || '').trim().toUpperCase() === targetUpper) {
         if (hasRecordedMeter) {
-          const deltaSaldo = cleanTunggakan - (Number(existingMeter?.sisaTagihan) || 0);
           const nextTunggakanLalu = Math.max(0, (Number(existingMeter?.tunggakanLalu) || 0) + deltaSaldo);
           const totalTagihan = (Number(existingMeter?.biayaAir) || 0) + nextTunggakanLalu;
           const terbayar = Number(existingMeter?.terbayar) || 0;
@@ -1649,8 +1751,8 @@ export default function App() {
   const handleDeleteCustomer = (id: string, options?: { force?: boolean; alasan?: string }) => {
     if (!requireAdminAction('penghapusan pelanggan')) return;
     if (!requireWritableBackend('menghapus pelanggan')) return;
-    const target = customers.find(c => c.id === id);
     const targetUpper = id.trim().toUpperCase();
+    const target = customers.find(c => String(c.id || '').trim().toUpperCase() === targetUpper);
     const activePeriod = formatPeriode(settings.periodeAktif) || settings.periodeAktif;
     const hasDebt = Boolean(target && (Number(target.tunggakan) || 0) > 0);
     const hasRecordedMeter = meterRecords.some(m => m.id.trim().toUpperCase() === targetUpper && m.isRecorded);
@@ -1663,8 +1765,8 @@ export default function App() {
       showToast('Pelanggan masih memiliki tunggakan, meter tercatat, atau transaksi aktif bulan ini. Gunakan hapus paksa dengan alasan minimal 15 karakter.', 'error', 'Penghapusan Diblokir');
       return;
     }
-    setCustomers(prev => prev.filter(c => c.id !== id));
-    setMeterRecords(prev => prev.filter(m => m.id !== id));
+    setCustomers(prev => prev.filter(c => String(c.id || '').trim().toUpperCase() !== targetUpper));
+    setMeterRecords(prev => prev.filter(m => String(m.id || '').trim().toUpperCase() !== targetUpper));
     const rejectTs = formatTanggal(new Date());
     setRevisionRequests(prev =>
       prev.map(r =>
@@ -1687,14 +1789,23 @@ export default function App() {
     showCenterPopup('Pelanggan Dihapus', target ? `${target.id} - ${target.nama}` : id);
   };
 
-  const executeSaveMeter = (id: string, meterKini: number, fotoMeter?: string, konfirmasiLonjakan = false) => {
-    const cust = customers.find(c => c.id === id);
+  const executeSaveMeter = async (id: string, meterKini: number, fotoMeter?: string, konfirmasiLonjakan = false) => {
+    const targetUpper = String(id || '').trim().toUpperCase();
+    const cust = customers.find(c => String(c.id || '').trim().toUpperCase() === targetUpper);
     if (!cust) return;
     const meterLalu = cust.meterAwal;
     const pemakaian = Math.max(0, meterKini - meterLalu);
     const tarif = settings.tarifDefault;
     const biayaAir = pemakaian * tarif;
-    const existing = meterRecords.find(m => m.id === id);
+    const existing = meterRecords.find(m => String(m.id || '').trim().toUpperCase() === targetUpper);
+    const oldFotoRef = existing?.fotoMeter;
+    let resolvedFotoMeter = fotoMeter;
+    if (fotoMeter && fotoMeter.startsWith('data:image/')) {
+      resolvedFotoMeter = await saveOfflineMeterPhoto(fotoMeter, targetUpper);
+    }
+    if (oldFotoRef && isOfflinePhotoRef(oldFotoRef) && fotoMeter !== undefined && resolvedFotoMeter !== oldFotoRef) {
+      void deleteOfflineMeterPhoto(oldFotoRef);
+    }
     const tunggakanLalu = existing ? existing.tunggakanLalu : cust.tunggakan;
     const totalTagihan = biayaAir + tunggakanLalu;
     const paid = existing?.terbayar || 0;
@@ -1702,15 +1813,15 @@ export default function App() {
     const status = sisa <= 0 ? 'LUNAS' : 'BELUM LUNAS';
 
     setMeterRecords(prev => {
-      const exists = prev.some(m => m.id === id);
+      const exists = prev.some(m => String(m.id || '').trim().toUpperCase() === targetUpper);
       const updatedRecord: MeterRecord = {
         id: cust.id, nama: cust.nama, meterLalu, meterKini, pemakaian, tarif, biayaAir, tunggakanLalu, totalTagihan, status,
-        terbayar: paid, sisaTagihan: sisa, tanggalInput: formatTanggal(new Date()), fotoMeter: fotoMeter !== undefined ? fotoMeter : existing?.fotoMeter, isRecorded: true
+        terbayar: paid, sisaTagihan: sisa, tanggalInput: formatTanggal(new Date()), fotoMeter: resolvedFotoMeter !== undefined ? resolvedFotoMeter : existing?.fotoMeter, isRecorded: true
       };
-      return exists ? prev.map(m => m.id === id ? updatedRecord : m) : [...prev, updatedRecord];
+      return exists ? prev.map(m => String(m.id || '').trim().toUpperCase() === targetUpper ? updatedRecord : m) : [...prev, updatedRecord];
     });
 
-    setCustomers(prev => prev.map(c => c.id === id ? { ...c, tunggakan: sisa, status } : c));
+    setCustomers(prev => prev.map(c => String(c.id || '').trim().toUpperCase() === targetUpper ? { ...c, tunggakan: sisa, status } : c));
 
     sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
       action: 'saveMeter',
@@ -1718,7 +1829,7 @@ export default function App() {
       meterKini,
       periode: settings.periodeAktif,
       petugas: currentUser?.namaLengkap || 'Petugas Web',
-      fotoMeter,
+      fotoMeter: resolvedFotoMeter,
       konfirmasiLonjakan
     });
 
@@ -1730,11 +1841,12 @@ export default function App() {
 
   const handleSaveMeter = (id: string, meterKini: number, fotoMeter?: string) => {
     if (!requireWritableBackend('mencatat angka meter')) return;
-    const cust = customers.find(c => c.id === id);
+    const targetUpper = String(id || '').trim().toUpperCase();
+    const cust = customers.find(c => String(c.id || '').trim().toUpperCase() === targetUpper);
     if (!cust) return;
     const meterLalu = cust.meterAwal;
     const pemakaian = Math.max(0, meterKini - meterLalu);
-    const existing = meterRecords.find(m => m.id === id);
+    const existing = meterRecords.find(m => String(m.id || '').trim().toUpperCase() === targetUpper);
     const tunggakanLalu = existing ? existing.tunggakanLalu : cust.tunggakan;
     const totalTagihan = pemakaian * settings.tarifDefault + tunggakanLalu;
     const batasLonjakan = Number(settings.batasLonjakan) > 0 ? Number(settings.batasLonjakan) : 40;
@@ -1743,14 +1855,15 @@ export default function App() {
     requestConfirm(
       isSpike ? 'Konfirmasi Lonjakan Pemakaian' : 'Konfirmasi Catat Meter',
       `${isSpike ? `PERINGATAN: Pemakaian ${formatNumber(pemakaian)} m³ melebihi batas wajar (${formatNumber(batasLonjakan)} m³). Pastikan angka meter sudah benar.\n\n` : ''}Simpan angka meter untuk ${cust.nama} (${cust.id})?\n\n• Meter Lalu: ${formatNumber(meterLalu)} m³\n• Meter Kini: ${formatNumber(meterKini)} m³\n• Pemakaian: ${formatNumber(pemakaian)} m³\n• Total Tagihan: ${formatRupiah(totalTagihan)}`,
-      () => executeSaveMeter(id, meterKini, fotoMeter, isSpike),
+      () => { void executeSaveMeter(id, meterKini, fotoMeter, isSpike); },
       isSpike ? 'Ya, Konfirmasi Lonjakan' : 'Ya, Simpan Meter',
       isSpike
     );
   };
   const executeProcessPayment = (tx: PaymentTransaction) => {
-    const targetMeter = meterRecords.find(m => m.id === tx.idPelanggan);
-    const targetCustomer = customers.find(c => c.id === tx.idPelanggan);
+    const targetUpper = String(tx.idPelanggan || '').trim().toUpperCase();
+    const targetMeter = meterRecords.find(m => String(m.id || '').trim().toUpperCase() === targetUpper);
+    const targetCustomer = customers.find(c => String(c.id || '').trim().toUpperCase() === targetUpper);
     const bayar = Math.max(0, Number(tx.jumlahBayar) || 0);
     const totalTagihanMeter = targetMeter ? Math.max(Number(targetMeter.totalTagihan) || 0, (Number(targetMeter.biayaAir) || 0) + (Number(targetMeter.tunggakanLalu) || 0)) : Math.max(Number(tx.totalTagihan) || 0, Number(targetCustomer?.tunggakan) || 0);
     const prevTerbayar = Number(targetMeter?.terbayar) || 0;
@@ -1760,9 +1873,9 @@ export default function App() {
     const normalizedTx: PaymentTransaction = { ...tx, tanggal: formatTanggal(tx.tanggal) || tx.tanggal, jumlahBayar: bayar, sisaTunggakan: computedSisa, statusPembayaran: computedSisa <= 0 ? 'LUNAS' : 'CICILAN' };
 
     setTransactions(prev => [normalizedTx, ...prev]);
-    setCustomers(prev => prev.map(c => c.id === tx.idPelanggan ? { ...c, tunggakan: computedSisa, status: computedStatus } : c));
+    setCustomers(prev => prev.map(c => String(c.id || '').trim().toUpperCase() === targetUpper ? { ...c, tunggakan: computedSisa, status: computedStatus } : c));
     setMeterRecords(prev => prev.map(m => {
-      if (m.id === tx.idPelanggan) {
+      if (String(m.id || '').trim().toUpperCase() === targetUpper) {
         const mTotalTagihan = Math.max(Number(m.totalTagihan) || 0, (Number(m.biayaAir) || 0) + (Number(m.tunggakanLalu) || 0));
         const mTerbayar = (Number(m.terbayar) || 0) + bayar;
         const mSisa = Math.max(0, mTotalTagihan - mTerbayar);
@@ -1803,13 +1916,23 @@ export default function App() {
     );
   };
 
-  const executeReviseMeter = (id: string, newMeterKini: number, newMeterLalu: number, reason: string, fotoMeter?: string, petugas?: string, konfirmasiLonjakan = false) => {
-    const cust = customers.find(c => c.id === id);
+  const executeReviseMeter = async (id: string, newMeterKini: number, newMeterLalu: number, reason: string, fotoMeter?: string, petugas?: string, konfirmasiLonjakan = false, options?: { skipRemote?: boolean; silent?: boolean }) => {
+    const targetUpper = String(id || '').trim().toUpperCase();
+    const cust = customers.find(c => String(c.id || '').trim().toUpperCase() === targetUpper);
     if (!cust) return;
+    const existingRec = meterRecords.find(m => String(m.id || '').trim().toUpperCase() === targetUpper);
+    const oldFotoRef = existingRec?.fotoMeter;
+    let resolvedFotoMeter = fotoMeter;
+    if (fotoMeter && fotoMeter.startsWith('data:image/')) {
+      resolvedFotoMeter = await saveOfflineMeterPhoto(fotoMeter, targetUpper);
+    }
+    if (oldFotoRef && isOfflinePhotoRef(oldFotoRef) && (fotoMeter === '' || (fotoMeter !== undefined && resolvedFotoMeter !== oldFotoRef))) {
+      void deleteOfflineMeterPhoto(oldFotoRef);
+    }
     const dateStr = formatTanggal(new Date());
 
     setMeterRecords(prev => prev.map(m => {
-      if (m.id === id) {
+      if (String(m.id || '').trim().toUpperCase() === targetUpper) {
         const oldMeterKini = m.meterKini, oldMeterLalu = m.meterLalu, oldPemakaian = m.pemakaian;
         const newPemakaian = Math.max(0, newMeterKini - newMeterLalu);
         const rowTarif = Number(m.tarif) > 0 ? Number(m.tarif) : settings.tarifDefault;
@@ -1820,16 +1943,17 @@ export default function App() {
         const newSisaTagihan = Math.max(0, newTotalTagihan - terbayar);
         const newStatus = newSisaTagihan <= 0 ? 'LUNAS' : 'BELUM LUNAS';
         const logEntry: MeterRevisionLog = { id: `REV-M-${Date.now()}`, timestamp: dateStr, meterKiniSebelum: oldMeterKini, meterKiniSesudah: newMeterKini, meterLaluSebelum: oldMeterLalu, meterLaluSesudah: newMeterLalu, pemakaianSebelum: oldPemakaian, pemakaianSesudah: newPemakaian, alasan: reason, petugas: petugas || 'Admin Air', tipe: 'REVISI_ANGKA' };
-        const isRemovingPhoto = fotoMeter === '';
+        const isRemovingPhoto = resolvedFotoMeter === '';
+        const isLocalOrIdbPhoto = Boolean(resolvedFotoMeter && (resolvedFotoMeter.startsWith('data:image/') || isOfflinePhotoRef(resolvedFotoMeter)));
         const nextFotoMeter = isRemovingPhoto
           ? undefined
-          : fotoMeter !== undefined
-            ? (fotoMeter.startsWith('data:image/') ? fotoMeter : undefined)
+          : resolvedFotoMeter !== undefined
+            ? (isLocalOrIdbPhoto ? resolvedFotoMeter : undefined)
             : m.fotoMeter;
         const nextFotoUrl = isRemovingPhoto
           ? undefined
-          : fotoMeter !== undefined
-            ? (fotoMeter.startsWith('data:image/') ? undefined : fotoMeter)
+          : resolvedFotoMeter !== undefined
+            ? (isLocalOrIdbPhoto ? undefined : resolvedFotoMeter)
             : m.fotoUrl;
         return { ...m, meterLalu: newMeterLalu, meterKini: newMeterKini, pemakaian: newPemakaian, tarif: rowTarif, biayaAir: newBiayaAir, totalTagihan: newTotalTagihan, sisaTagihan: newSisaTagihan, status: newStatus, fotoMeter: nextFotoMeter, fotoUrl: nextFotoUrl, isRecorded: true, isRevised: true, revisionCount: (m.revisionCount || 0) + 1, lastRevisedAt: dateStr, lastRevisionReason: reason, revisionHistory: [logEntry, ...(m.revisionHistory || [])] };
       }
@@ -1837,8 +1961,8 @@ export default function App() {
     }));
 
     setCustomers(prev => prev.map(c => {
-      if (c.id === id) {
-        const m = meterRecords.find(rec => rec.id === id);
+      if (String(c.id || '').trim().toUpperCase() === targetUpper) {
+        const m = meterRecords.find(rec => String(rec.id || '').trim().toUpperCase() === targetUpper);
         const rowTarif = m && Number(m.tarif) > 0 ? Number(m.tarif) : settings.tarifDefault;
         const newPemakaian = Math.max(0, newMeterKini - newMeterLalu);
         const newBiayaAir = newPemakaian * rowTarif;
@@ -1851,15 +1975,19 @@ export default function App() {
       return c;
     }));
 
-    const requestId = typeof crypto !== 'undefined' && 'randomUUID' in crypto
-      ? crypto.randomUUID()
-      : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, { action: 'reviseMeter', actionId: requestId, id, meterKiniBaru: newMeterKini, meterKini: newMeterKini, meterLalu: newMeterLalu, alasan: reason, reason, petugas: petugas || currentUser?.namaLengkap || 'Admin Web', fotoMeter, konfirmasiLonjakan });
+    if (!options?.skipRemote) {
+      const requestId = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, { action: 'reviseMeter', actionId: requestId, id, meterKiniBaru: newMeterKini, meterKini: newMeterKini, meterLalu: newMeterLalu, alasan: reason, reason, petugas: petugas || currentUser?.namaLengkap || 'Admin', fotoMeter: resolvedFotoMeter, konfirmasiLonjakan });
+    }
 
-    showCenterPopup(
-      'Revisi Meter Berhasil',
-      `${cust.nama} • Meter Kini menjadi ${formatNumber(newMeterKini)} m³`
-    );
+    if (!options?.silent) {
+      showCenterPopup(
+        'Revisi Meter Berhasil',
+        `${cust.nama} • Meter Kini menjadi ${formatNumber(newMeterKini)} m³`
+      );
+    }
   };
 
   const handleReviseMeter = (id: string, newMeterKini: number, newMeterLalu: number, reason: string, fotoMeter?: string, petugas?: string) => {
@@ -1874,9 +2002,10 @@ export default function App() {
       showToast('Meter lalu tidak boleh negatif dan meter kini harus lebih besar atau sama dengan meter lalu.', 'error', 'Angka Meter Tidak Valid');
       return;
     }
-    const cust = customers.find(c => c.id === id);
+    const targetUpper = String(id || '').trim().toUpperCase();
+    const cust = customers.find(c => String(c.id || '').trim().toUpperCase() === targetUpper);
     if (!cust) return;
-    const existing = meterRecords.find(m => m.id === id);
+    const existing = meterRecords.find(m => String(m.id || '').trim().toUpperCase() === targetUpper);
     const oldMeterKini = existing ? existing.meterKini : cust.meterAwal;
     const rowTarif = existing && Number(existing.tarif) > 0 ? Number(existing.tarif) : settings.tarifDefault;
     const newPemakaian = Math.max(0, newMeterKini - newMeterLalu);
@@ -1892,20 +2021,22 @@ export default function App() {
     requestConfirm(
       isSpike ? 'Konfirmasi Lonjakan Revisi Meter' : 'Konfirmasi Revisi Meter',
       `${isSpike ? `PERINGATAN: Pemakaian baru ${formatNumber(newPemakaian)} m³ melebihi batas wajar (${formatNumber(batasLonjakan)} m³).\n\n` : ''}Simpan koreksi meter untuk ${cust.nama} (${cust.id})?\n\n• Meter Kini: ${formatNumber(oldMeterKini)} ➔ ${formatNumber(newMeterKini)} m³\n• Pemakaian Baru: ${formatNumber(newPemakaian)} m³\n• Total Tagihan Baru: ${formatRupiah(newTotalTagihan)}\n• Alasan: ${cleanReason}`,
-      () => executeReviseMeter(id, newMeterKini, newMeterLalu, cleanReason, fotoMeter, petugas, isSpike),
+      () => { void executeReviseMeter(id, newMeterKini, newMeterLalu, cleanReason, fotoMeter, petugas, isSpike); },
       isSpike ? 'Ya, Konfirmasi Lonjakan' : 'Ya, Simpan Revisi',
       isSpike
     );
   };
 
-  const executeResetMeter = (id: string, reason: string) => {
-    const cust = customers.find(c => c.id === id);
+  const executeResetMeter = (id: string, reason: string, options?: { skipRemote?: boolean; silent?: boolean }) => {
+    const targetUpper = String(id || '').trim().toUpperCase();
+    const cust = customers.find(c => String(c.id || '').trim().toUpperCase() === targetUpper);
     if (!cust) return;
     const dateStr = formatTanggal(new Date());
+    const actorName = currentUser?.namaLengkap || 'Admin';
 
     setMeterRecords(prev => prev.map(m => {
-      if (m.id === id) {
-        const logEntry: MeterRevisionLog = { id: `REV-RESET-${Date.now()}`, timestamp: dateStr, meterKiniSebelum: m.meterKini, meterKiniSesudah: m.meterLalu, pemakaianSebelum: m.pemakaian, pemakaianSesudah: 0, alasan: `Reset/Batal: ${reason}`, petugas: 'Admin Air', tipe: 'BATAL_CATAT' };
+      if (String(m.id || '').trim().toUpperCase() === targetUpper) {
+        const logEntry: MeterRevisionLog = { id: `REV-RESET-${Date.now()}`, timestamp: dateStr, meterKiniSebelum: m.meterKini, meterKiniSesudah: m.meterLalu, pemakaianSebelum: m.pemakaian, pemakaianSesudah: 0, alasan: `Reset/Batal: ${reason}`, petugas: actorName, tipe: 'BATAL_CATAT' };
         const totalTagihan = m.tunggakanLalu, terbayar = m.terbayar || 0, sisaTagihan = Math.max(0, totalTagihan - terbayar);
         return { ...m, meterKini: m.meterLalu, pemakaian: 0, tarif: settings.tarifDefault, biayaAir: 0, totalTagihan, sisaTagihan, status: sisaTagihan > 0 ? 'BELUM LUNAS' : 'BELUM INPUT', fotoMeter: undefined, fotoUrl: undefined, isRecorded: false, isRevised: true, revisionCount: (m.revisionCount || 0) + 1, lastRevisedAt: dateStr, lastRevisionReason: `Batal Catat: ${reason}`, revisionHistory: [logEntry, ...(m.revisionHistory || [])] };
       }
@@ -1913,8 +2044,8 @@ export default function App() {
     }));
 
     setCustomers(prev => prev.map(c => {
-      if (c.id === id) {
-        const m = meterRecords.find(rec => rec.id === id);
+      if (String(c.id || '').trim().toUpperCase() === targetUpper) {
+        const m = meterRecords.find(rec => String(rec.id || '').trim().toUpperCase() === targetUpper);
         const tunggakanLalu = m ? m.tunggakanLalu : c.tunggakan;
         const terbayar = m?.terbayar || 0;
         const sisa = Math.max(0, tunggakanLalu - terbayar);
@@ -1923,8 +2054,12 @@ export default function App() {
       return c;
     }));
 
-    sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, { action: 'resetMeter', id, alasan: reason, reason });
-    showCenterPopup('Catatan Meter Direset', `${cust.nama} dikembalikan ke Belum Input`);
+    if (!options?.skipRemote) {
+      sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, { action: 'resetMeter', id, alasan: reason, reason });
+    }
+    if (!options?.silent) {
+      showCenterPopup('Catatan Meter Direset', `${cust.nama} dikembalikan ke Belum Input`);
+    }
   };
 
   const handleResetMeter = (id: string, reason: string) => {
@@ -1935,9 +2070,10 @@ export default function App() {
       showToast('Alasan pembatalan catatan meter wajib diisi minimal 5 karakter.', 'error', 'Alasan Terlalu Singkat');
       return;
     }
-    const cust = customers.find(c => c.id === id);
+    const targetUpper = String(id || '').trim().toUpperCase();
+    const cust = customers.find(c => String(c.id || '').trim().toUpperCase() === targetUpper);
     if (!cust) return;
-    const existing = meterRecords.find(m => m.id === id);
+    const existing = meterRecords.find(m => String(m.id || '').trim().toUpperCase() === targetUpper);
     const terbayar = existing?.terbayar || 0;
     const tunggakanLalu = existing?.tunggakanLalu || 0;
     if (terbayar > tunggakanLalu) {
@@ -1954,7 +2090,7 @@ export default function App() {
     );
   };
 
-  const executeRevisePayment = (noTransaksi: string, newJumlahBayar: number, newMetode: string, newKasir: string, newKeterangan: string, reason: string, allowClosedPeriod = false) => {
+  const executeRevisePayment = (noTransaksi: string, newJumlahBayar: number, newMetode: string, newKasir: string, newKeterangan: string, reason: string, allowClosedPeriod = false, options?: { skipRemote?: boolean; silent?: boolean }) => {
     const tx = transactions.find(t => t.noTransaksi === noTransaksi);
     const cleanNewBayar = Number(newJumlahBayar);
     const cleanReason = String(reason || '').trim();
@@ -1983,7 +2119,8 @@ export default function App() {
 
     const diff = cleanNewBayar - oldBayar;
     const dateStr = formatTanggal(new Date());
-    const logEntry: PaymentRevisionLog = { id: `REV-TX-${Date.now()}`, timestamp: dateStr, jumlahBayarSebelum: oldBayar, jumlahBayarSesudah: cleanNewBayar, metodeSebelum: tx.metode, metodeSesudah: newMetode, alasan: cleanReason, petugas: newKasir, tipe: 'REVISI_NOMINAL' };
+    const actorName = currentUser?.namaLengkap || 'Admin';
+    const logEntry: PaymentRevisionLog = { id: `REV-TX-${Date.now()}`, timestamp: dateStr, jumlahBayarSebelum: oldBayar, jumlahBayarSesudah: cleanNewBayar, metodeSebelum: tx.metode, metodeSesudah: newMetode, alasan: cleanReason, petugas: actorName, tipe: 'REVISI_NOMINAL' };
     const targetId = String(tx.idPelanggan || '').trim().toUpperCase();
     const targetCustomer = customers.find(c => String(c.id || '').trim().toUpperCase() === targetId);
     const nextTunggakan = Math.max(0, Math.max(0, Number(targetCustomer?.tunggakan) || 0) - diff);
@@ -2021,26 +2158,30 @@ export default function App() {
       }
       return m;
     }));
-    const actionId =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID()
-        : `rev-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
-      action: 'revisePayment',
-      actionId,
-      noTransaksi,
-      jumlahBayarBaru: cleanNewBayar,
-      metode: newMetode,
-      kasir: newKasir,
-      keterangan: newKeterangan,
-      alasan: cleanReason,
-      allowClosedPeriod: Boolean(allowClosedPeriod)
-    });
+    if (!options?.skipRemote) {
+      const actionId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `rev-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
+        action: 'revisePayment',
+        actionId,
+        noTransaksi,
+        jumlahBayarBaru: cleanNewBayar,
+        metode: newMetode,
+        kasir: newKasir,
+        keterangan: newKeterangan,
+        alasan: cleanReason,
+        allowClosedPeriod: Boolean(allowClosedPeriod)
+      });
+    }
 
-    showCenterPopup(
-      'Revisi Pembayaran Berhasil',
-      `${tx.namaPelanggan}: ${formatRupiah(oldBayar)} ➔ ${formatRupiah(cleanNewBayar)}`
-    );
+    if (!options?.silent) {
+      showCenterPopup(
+        'Revisi Pembayaran Berhasil',
+        `${tx.namaPelanggan}: ${formatRupiah(oldBayar)} ➔ ${formatRupiah(cleanNewBayar)}`
+      );
+    }
   };
 
   const handleRevisePayment = (noTransaksi: string, newJumlahBayar: number, newMetode: string, newKasir: string, newKeterangan: string, reason: string, allowClosedPeriod = false) => {
@@ -2076,6 +2217,22 @@ export default function App() {
       showToast(`Nominal revisi tidak boleh melebihi total tagihan (${formatRupiah(invoiceTotalAtTx)}).`, 'error', 'Nominal Melebihi Tagihan');
       return;
     }
+    const oldBayar = Number(tx.jumlahBayar) || 0;
+    const diff = cleanNewBayar - oldBayar;
+    const targetUpper = String(tx.idPelanggan || '').trim().toUpperCase();
+    const targetCustomer = customers.find(c => String(c.id || '').trim().toUpperCase() === targetUpper);
+    const targetMeter = meterRecords.find(m => String(m.id || '').trim().toUpperCase() === targetUpper);
+    const currentSisaTagihan = targetCustomer
+      ? Math.max(0, Number(targetCustomer.tunggakan) || 0)
+      : Math.max(0, Number(targetMeter?.sisaTagihan) || 0);
+    if (diff > 0 && (targetCustomer || targetMeter) && diff > currentSisaTagihan) {
+      showToast(
+        `Kenaikan nominal pembayaran (${formatRupiah(diff)}) melebihi sisa tagihan pelanggan saat ini (${formatRupiah(currentSisaTagihan)}).`,
+        'error',
+        'Melebihi Sisa Tagihan'
+      );
+      return;
+    }
 
     requestConfirm(
       'Konfirmasi Revisi Pembayaran',
@@ -2086,7 +2243,7 @@ export default function App() {
     );
   };
 
-  const executeCancelPayment = (noTransaksi: string, reason: string, allowClosedPeriod = false) => {
+  const executeCancelPayment = (noTransaksi: string, reason: string, allowClosedPeriod = false, options?: { skipRemote?: boolean; silent?: boolean }) => {
     const tx = transactions.find(t => t.noTransaksi === noTransaksi);
     if (!tx || tx.isCancelled) return;
     const cleanReason = String(reason || '').trim();
@@ -2102,21 +2259,23 @@ export default function App() {
       return;
     }
     const bayarToRevert = tx.jumlahBayar, dateStr = formatTanggal(new Date());
-    const logEntry: PaymentRevisionLog = { id: `REV-VOID-${Date.now()}`, timestamp: dateStr, jumlahBayarSebelum: bayarToRevert, jumlahBayarSesudah: 0, metodeSebelum: tx.metode, metodeSesudah: tx.metode, alasan: `Dibatalkan: ${cleanReason}`, petugas: tx.kasir, tipe: 'BATAL_TRANSAKSI' };
+    const actorName = currentUser?.namaLengkap || 'Admin';
+    const logEntry: PaymentRevisionLog = { id: `REV-VOID-${Date.now()}`, timestamp: dateStr, jumlahBayarSebelum: bayarToRevert, jumlahBayarSesudah: 0, metodeSebelum: tx.metode, metodeSesudah: tx.metode, alasan: `Dibatalkan: ${cleanReason}`, petugas: actorName, tipe: 'BATAL_TRANSAKSI' };
 
     setTransactions(prev => prev.map(t => {
       if (t.noTransaksi === noTransaksi) return { ...t, statusPembayaran: 'DIBATALKAN', isCancelled: true, cancelledAt: dateStr, cancelReason: cleanReason, revisionHistory: [logEntry, ...(t.revisionHistory || [])] };
       return t;
     }));
+    const targetCustomerUpper = String(tx.idPelanggan || '').trim().toUpperCase();
     setCustomers(prev => prev.map(c => {
-      if (c.id === tx.idPelanggan) {
+      if (String(c.id || '').trim().toUpperCase() === targetCustomerUpper) {
         const restoredTunggakan = c.tunggakan + bayarToRevert;
         return { ...c, tunggakan: restoredTunggakan, status: restoredTunggakan <= 0 ? 'LUNAS' : 'BELUM LUNAS' };
       }
       return c;
     }));
     setMeterRecords(prev => prev.map(m => {
-      if (m.id === tx.idPelanggan) {
+      if (String(m.id || '').trim().toUpperCase() === targetCustomerUpper) {
         const restoredTerbayar = Math.max(0, (m.terbayar || 0) - bayarToRevert);
         const restoredSisa = Math.max(0, m.totalTagihan - restoredTerbayar);
         return { ...m, terbayar: restoredTerbayar, sisaTagihan: restoredSisa, status: restoredSisa > 0 ? 'BELUM LUNAS' : (m.isRecorded ? 'LUNAS' : 'BELUM INPUT') };
@@ -2124,17 +2283,21 @@ export default function App() {
       return m;
     }));
 
-    sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
-      action: 'cancelPayment',
-      noTransaksi,
-      alasan: cleanReason,
-      reason: cleanReason,
-      allowClosedPeriod: Boolean(allowClosedPeriod)
-    });
-    showCenterPopup(
-      'Transaksi Dibatalkan',
-      `${tx.namaPelanggan} • ${formatRupiah(bayarToRevert)} dikembalikan ke tagihan`
-    );
+    if (!options?.skipRemote) {
+      sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
+        action: 'cancelPayment',
+        noTransaksi,
+        alasan: cleanReason,
+        reason: cleanReason,
+        allowClosedPeriod: Boolean(allowClosedPeriod)
+      });
+    }
+    if (!options?.silent) {
+      showCenterPopup(
+        'Transaksi Dibatalkan',
+        `${tx.namaPelanggan} • ${formatRupiah(bayarToRevert)} dikembalikan ke tagihan`
+      );
+    }
   };
 
   const handleCancelPayment = (noTransaksi: string, reason: string, allowClosedPeriod = false) => {
@@ -2240,10 +2403,42 @@ export default function App() {
     showCenterPopup('Pengajuan Terkirim', `Menunggu persetujuan Admin untuk ${newReq.namaPelanggan} (${newReq.targetId}).`);
   };
 
+  const applyApprovedRevisionLocally = (req: RevisionRequest, adminNama: string, cleanNote: string) => {
+    const d = (req.dataBaru || {}) as Record<string, unknown>;
+    const combinedReason = cleanNote ? `${req.alasan} (ACC Admin: ${cleanNote})` : req.alasan;
+    const targetUpper = String(req.targetId || '').trim().toUpperCase();
+
+    if (req.tipe === 'REVISI_METER') {
+      const existing = meterRecords.find(m => String(m.id || '').trim().toUpperCase() === targetUpper);
+      const nextMeterKini = d.meterKini !== undefined && Number.isFinite(Number(d.meterKini))
+        ? Math.max(0, Number(d.meterKini))
+        : (existing?.meterKini ?? 0);
+      const nextMeterLalu = d.meterLalu !== undefined && Number.isFinite(Number(d.meterLalu))
+        ? Math.max(0, Number(d.meterLalu))
+        : (existing?.meterLalu ?? 0);
+      void executeReviseMeter(req.targetId, nextMeterKini, nextMeterLalu, combinedReason, undefined, adminNama, true, { skipRemote: true, silent: true });
+    } else if (req.tipe === 'RESET_METER') {
+      executeResetMeter(req.targetId, combinedReason, { skipRemote: true, silent: true });
+    } else if (req.tipe === 'REVISI_BAYAR') {
+      const tx = transactions.find(t => t.noTransaksi === req.targetId);
+      const nextBayar = d.jumlahBayar !== undefined && Number.isFinite(Number(d.jumlahBayar))
+        ? Number(d.jumlahBayar)
+        : (tx?.jumlahBayar ?? 0);
+      const nextMetode = typeof d.metode === 'string' && d.metode.trim() ? d.metode : (tx?.metode || 'Tunai');
+      const nextKasir = typeof d.kasir === 'string' && d.kasir.trim() ? d.kasir : (tx?.kasir || adminNama);
+      const nextKeterangan = typeof d.keterangan === 'string' ? d.keterangan : (tx?.keterangan || '');
+      executeRevisePayment(req.targetId, nextBayar, nextMetode, nextKasir, nextKeterangan, combinedReason, true, { skipRemote: true, silent: true });
+    } else if (req.tipe === 'BATAL_BAYAR') {
+      executeCancelPayment(req.targetId, combinedReason, true, { skipRemote: true, silent: true });
+    }
+  };
+
   const handleApproveRevisionRequest = async (idAjuan: string, catatanAdmin?: string) => {
     if (!requireAdminAction('persetujuan pengajuan revisi')) return;
     if (!requireWritableBackend('menyetujui pengajuan revisi')) return;
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    const activeUrl = (syncConfig.webAppUrl || '').trim();
+    const hasRemote = Boolean(activeUrl && /^https?:\/\//i.test(activeUrl));
+    if (hasRemote && typeof navigator !== 'undefined' && !navigator.onLine) {
       showToast('Persetujuan pengajuan revisi membutuhkan koneksi internet aktif.', 'error', 'Sedang Offline');
       return;
     }
@@ -2256,12 +2451,27 @@ export default function App() {
     setRevisionRequests(prev =>
       prev.map(r => r.idAjuan === idAjuan ? { ...r, status: 'APPROVED', adminNama, adminTimestamp: ts, catatanAdmin: cleanNote || undefined } : r)
     );
+
+    if (!hasRemote) {
+      applyApprovedRevisionLocally(req, adminNama, cleanNote);
+      showCenterPopup('Pengajuan Disetujui', `Perubahan untuk ${req.namaPelanggan} (${req.targetId}) berhasil diterapkan.`);
+      return;
+    }
+
     const ok = await sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
       action: 'approveRevisionRequest',
       idAjuan,
       catatanAdmin: cleanNote
     });
     if (!ok) {
+      const wasQueued = loadOfflineQueue().some(
+        item => item.payload?.action === 'approveRevisionRequest' && item.payload?.idAjuan === idAjuan
+      );
+      if (wasQueued) {
+        applyApprovedRevisionLocally(req, adminNama, cleanNote);
+        showCenterPopup('Pengajuan Diantrekan', `Perubahan untuk ${req.namaPelanggan} (${req.targetId}) diterapkan lokal & menunggu sinkronisasi.`);
+        return;
+      }
       setRevisionRequests(prev =>
         prev.map(r => r.idAjuan === idAjuan ? { ...r, status: 'PENDING', adminNama: undefined, adminTimestamp: undefined, catatanAdmin: undefined } : r)
       );
@@ -2277,7 +2487,9 @@ export default function App() {
   const handleRejectRevisionRequest = async (idAjuan: string, catatanAdmin?: string) => {
     if (!requireAdminAction('penolakan pengajuan revisi')) return;
     if (!requireWritableBackend('menolak pengajuan revisi')) return;
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    const activeUrl = (syncConfig.webAppUrl || '').trim();
+    const hasRemote = Boolean(activeUrl && /^https?:\/\//i.test(activeUrl));
+    if (hasRemote && typeof navigator !== 'undefined' && !navigator.onLine) {
       showToast('Penolakan pengajuan revisi membutuhkan koneksi internet aktif.', 'error', 'Sedang Offline');
       return;
     }
@@ -2290,12 +2502,25 @@ export default function App() {
     setRevisionRequests(prev =>
       prev.map(r => r.idAjuan === idAjuan ? { ...r, status: 'REJECTED', adminNama, adminTimestamp: ts, catatanAdmin: cleanNote || undefined } : r)
     );
+
+    if (!hasRemote) {
+      showCenterPopup('Pengajuan Ditolak', `Pengajuan untuk ${req.namaPelanggan} (${req.targetId}) telah ditolak.`);
+      return;
+    }
+
     const ok = await sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
       action: 'rejectRevisionRequest',
       idAjuan,
       catatanAdmin: cleanNote
     });
     if (!ok) {
+      const wasQueued = loadOfflineQueue().some(
+        item => item.payload?.action === 'rejectRevisionRequest' && item.payload?.idAjuan === idAjuan
+      );
+      if (wasQueued) {
+        showCenterPopup('Penolakan Diantrekan', `Penolakan untuk ${req.namaPelanggan} (${req.targetId}) diterapkan lokal & menunggu sinkronisasi.`);
+        return;
+      }
       setRevisionRequests(prev =>
         prev.map(r => r.idAjuan === idAjuan ? { ...r, status: 'PENDING', adminNama: undefined, adminTimestamp: undefined, catatanAdmin: undefined } : r)
       );
@@ -2379,6 +2604,11 @@ export default function App() {
       showToast('Tutup periode dibatalkan karena masih ada antrean offline atau proses sinkronisasi yang sedang berjalan.', 'warning', 'Sinkronisasi Belum Selesai');
       return;
     }
+    const pendingRevisionCount = revisionRequests.filter(r => r.status === 'PENDING').length;
+    if (pendingRevisionCount > 0) {
+      showToast(`Tutup periode dibatalkan karena masih ada ${pendingRevisionCount} pengajuan revisi berstatus PENDING. Setujui atau tolak seluruh ajuan terlebih dahulu.`, 'warning', 'Revisi Menunggu Persetujuan');
+      return;
+    }
     const monthNames = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
     const currentPeriod = formatPeriode(settings.periodeAktif) || settings.periodeAktif;
     const currentParts = currentPeriod.split(/\s+/);
@@ -2399,7 +2629,8 @@ export default function App() {
     setPeriodReports(prev => [closingSnapshot, ...prev.filter(r => r.id !== closingSnapshot.id && r.periode !== closingSnapshot.periode)]);
 
     setCustomers(prev => prev.map(c => {
-      const mRec = meterRecords.find(m => m.id === c.id);
+      const cKey = String(c.id || '').trim().toUpperCase();
+      const mRec = meterRecords.find(m => String(m.id || '').trim().toUpperCase() === cKey);
       const newMeterAwal = mRec && mRec.isRecorded ? mRec.meterKini : c.meterAwal;
       const unpaidBalance = mRec ? Math.max(0, mRec.totalTagihan - (mRec.terbayar || 0)) : c.tunggakan;
       return { ...c, meterAwal: newMeterAwal, tunggakan: unpaidBalance, status: unpaidBalance <= 0 ? 'LUNAS' : 'BELUM LUNAS' };
@@ -2560,18 +2791,51 @@ export default function App() {
         }
 
         const reconciledCustomers = dedupedCustomers.map(c => custMap.get(c.id.toUpperCase()) || c);
+        const finalMeters: MeterRecord[] = reconciledMeters ?? reconciledCustomers.map(c => {
+          const meterAwal = Math.max(0, Number(c.meterAwal) || 0);
+          const tunggakan = Math.max(0, Number(c.tunggakan) || 0);
+          return {
+            id: c.id,
+            nama: c.nama,
+            meterLalu: meterAwal,
+            meterKini: meterAwal,
+            pemakaian: 0,
+            tarif: normalizedSettings.tarifDefault,
+            biayaAir: 0,
+            tunggakanLalu: tunggakan,
+            totalTagihan: tunggakan,
+            status: tunggakan > 0 ? 'BELUM LUNAS' : 'BELUM INPUT',
+            terbayar: 0,
+            sisaTagihan: tunggakan,
+            isRecorded: false
+          };
+        });
         setSettings(normalizedSettings);
         setCustomers(reconciledCustomers);
+        setMeterRecords(finalMeters);
         safeSetLocalStorage(STORAGE_KEY_SETTINGS, JSON.stringify(normalizedSettings));
         safeSetLocalStorage(STORAGE_KEY_CUSTOMERS, JSON.stringify(reconciledCustomers));
-        if (reconciledMeters) {
-          setMeterRecords(reconciledMeters);
-          safeSetLocalStorage(STORAGE_KEY_METERS, JSON.stringify(reconciledMeters));
-        }
+        safeSetLocalStorage(STORAGE_KEY_METERS, JSON.stringify(finalMeters));
         if (Array.isArray(data.transactions)) {
-          const cleanTxs = data.transactions.map((t: PaymentTransaction) => ({ ...t, tanggal: formatTanggal(t.tanggal) || t.tanggal }));
+          const seenTxNos = new Set<string>();
+          const cleanTxs: PaymentTransaction[] = [];
+          for (const rawTx of data.transactions as PaymentTransaction[]) {
+            if (!rawTx || typeof rawTx !== 'object') continue;
+            const txNo = String(rawTx.noTransaksi || '').trim();
+            const txKey = txNo.toUpperCase();
+            if (!txNo || seenTxNos.has(txKey)) continue;
+            seenTxNos.add(txKey);
+            cleanTxs.push({ ...rawTx, noTransaksi: txNo, tanggal: formatTanggal(rawTx.tanggal) || rawTx.tanggal });
+          }
           setTransactions(cleanTxs);
           safeSetLocalStorage(STORAGE_KEY_TRANSACTIONS, JSON.stringify(cleanTxs));
+        }
+        if (Array.isArray(data.revisionRequests)) {
+          const cleanRevs: RevisionRequest[] = data.revisionRequests.filter(
+            (r: unknown): r is RevisionRequest => Boolean(r && typeof r === 'object' && 'idAjuan' in r)
+          );
+          setRevisionRequests(cleanRevs);
+          safeSetLocalStorage(STORAGE_KEY_REVISION_REQUESTS, JSON.stringify(cleanRevs));
         }
         if (Array.isArray(data.periodReports)) {
           const cleanReports = data.periodReports.map((r: ArchivedPeriodReport) => ({ ...r, periode: formatPeriode(r.periode) || r.periode, transactions: Array.isArray(r.transactions) ? r.transactions.map((t: PaymentTransaction) => ({ ...t, tanggal: formatTanggal(t.tanggal) || t.tanggal })) : [] }));
@@ -2611,8 +2875,8 @@ export default function App() {
     const activeUrl = (syncConfig.webAppUrl || '').trim();
     const hasRemote = Boolean(activeUrl && /^https?:\/\//i.test(activeUrl));
 
+    let backupFileName = '';
     if (!hasRemote) {
-      const passwordHash = await hashPasswordSha256(adminPassword);
       const localTarget = users.find(
         u => u.id === currentUser.id || u.username.toLowerCase() === currentUser.username.toLowerCase()
       );
@@ -2624,18 +2888,22 @@ export default function App() {
         return { success: false, message: deniedMsg };
       }
 
-      let isLocalMatch = false;
-      if (storedHash.toLowerCase().startsWith('sha256:')) {
-        isLocalMatch = passwordHash.toLowerCase() === storedHash.toLowerCase();
-      } else if (/^[0-9a-f]{64}$/i.test(storedHash)) {
-        isLocalMatch = passwordHash.toLowerCase() === `sha256:${storedHash.toLowerCase()}`;
-      } else if (localTarget) {
-        isLocalMatch = await verifyLocalUserPassword(adminPassword, localTarget);
-      }
+      const candidateUser: AppUser = localTarget
+        ? { ...localTarget, passwordHash: storedHash }
+        : {
+            id: currentUser.id,
+            username: currentUser.username,
+            role: currentUser.role,
+            namaLengkap: currentUser.namaLengkap,
+            passwordHash: storedHash
+          };
+      const isLocalMatch = await verifyLocalUserPassword(adminPassword, candidateUser);
 
       if (!isLocalMatch) {
         return { success: false, message: deniedMsg };
       }
+      // Unduh cadangan JSON sebelum data lokal dihapus
+      backupFileName = triggerJsonBackupDownload(formatResetBackupFilename(), false);
     } else {
       if (!requireWritableBackend('mereset data sistem')) {
         return { success: false, message: 'Backend Apps Script perlu diperbarui ke versi terbaru.' };
@@ -2647,6 +2915,8 @@ export default function App() {
       if (!sessionToken) {
         return { success: false, message: 'Sesi login tidak aktif. Silakan login ulang terlebih dahulu.' };
       }
+      // Unduh cadangan JSON SEBELUM permintaan reset menghapus data di server & perangkat
+      backupFileName = triggerJsonBackupDownload(formatResetBackupFilename(), false);
       try {
         const res = await fetch(activeUrl, {
           method: 'POST',
@@ -2679,9 +2949,6 @@ export default function App() {
       }
     }
 
-    // Auto-download backup JSON lengkap hanya setelah verifikasi password berhasil
-    const backupFileName = triggerJsonBackupDownload(formatResetBackupFilename(), false);
-
     try {
       [
         STORAGE_KEY_CUSTOMERS,
@@ -2701,6 +2968,7 @@ export default function App() {
     clearOfflineDeadLetters();
     setDeadLetterCount(0);
     clearPrivatePhotoCache();
+    void clearAllOfflineMeterPhotos();
 
     setCustomers(INITIAL_CUSTOMERS);
     setMeterRecords(INITIAL_METER_RECORDS);
@@ -2825,24 +3093,26 @@ export default function App() {
       <div className="flex-1 flex w-full max-w-[1600px] mx-auto">
         <Navigation activeTab={activeTab} onSelectTab={setActiveTab} unpaidCount={unpaidCustomersCount} userRole={currentUser.role} onLogout={handleLogout} />
         <main className="flex-1 min-w-0 w-full p-4 md:p-6 lg:p-8 pb-24 md:pb-8">
-          <Suspense fallback={<div className="p-6 text-slate-400 text-sm">Memuat halaman...</div>}>
-            {activeTab === 'dashboard' && <DashboardView settings={settings} customers={customers} meterRecords={meterRecords} transactions={transactions} revisionRequests={revisionRequests} onApproveRevisionRequest={isAdmin ? handleApproveRevisionRequest : undefined} onRejectRevisionRequest={isAdmin ? handleRejectRevisionRequest : undefined} onNavigate={setActiveTab} onSelectCustomerForPayment={handleSelectCustomerForPayment} onOpenMeterModal={handleOpenMeterModal} onOpenReconciliation={() => isAdmin && setIsReconciliationModalOpen(true)} onShowToast={showToast} userRole={currentUser.role} currentUsername={currentUser.username} />}
-            {activeTab === 'pelanggan' && <DataPelangganView customers={customers} meterRecords={meterRecords} transactions={transactions} settings={settings} onAddCustomer={handleAddCustomer} onBulkAddCustomers={handleBulkAddCustomers} onUpdateCustomer={handleUpdateCustomer} onDeleteCustomer={handleDeleteCustomer} onSelectCustomerForPayment={handleSelectCustomerForPayment} onOpenMeterModal={handleOpenMeterModal} onRequestConfirm={requestConfirm} onShowToast={showToast} userRole={currentUser.role} />}
-            {activeTab === 'input_meter' && <InputMeterView customers={customers} meterRecords={meterRecords} settings={settings} onSaveMeter={handleSaveMeter} onReviseMeter={handleReviseMeter} onResetMeter={handleResetMeter} onSelectCustomerForPayment={handleSelectCustomerForPayment} initialSelectedCustomerId={targetCustomerId} transactions={transactions} revisionRequests={revisionRequests} onSubmitRevisionRequest={!isAdmin ? handleSubmitRevisionRequest : undefined} onRequestConfirm={requestConfirm} onShowToast={showToast} userRole={currentUser.role} currentUserName={currentUser.namaLengkap} webAppUrl={syncConfig.webAppUrl} authToken={currentUser.token} />}
-            {activeTab === 'pembayaran' && currentUser.role !== 'pencatat' && <PembayaranView customers={customers} meterRecords={meterRecords} transactions={transactions} revisionRequests={revisionRequests} onSubmitRevisionRequest={!isAdmin ? handleSubmitRevisionRequest : undefined} settings={settings} onProcessPayment={handleProcessPayment} selectedCustomerId={targetCustomerId} onPrintReceipt={handlePrintReceipt} onNavigateToHistory={() => isAdmin && setActiveTab('riwayat')} onShowToast={showToast} userRole={currentUser.role} currentUserName={currentUser.namaLengkap} />}
-            {activeTab === 'laporan' && <LaporanView settings={settings} customers={customers} meterRecords={meterRecords} transactions={transactions} archivedReports={periodReports} onArchiveCurrentPeriod={handleArchiveCurrentPeriod} onShowToast={showToast} userRole={currentUser.role} onLoadAllHistory={isAdmin && Boolean((syncConfig.webAppUrl || '').trim()) ? handleLoadAllHistory : undefined} isLoadingAllHistory={isLoadingAllHistory} isLoadingArchives={isLoadingArchives} hasAllHistoryLoaded={hasAllHistoryLoaded} hasOlderHistory={hasOlderHistory} />}
-            {isAdmin && activeTab === 'riwayat' && <RiwayatPembayaranView transactions={transactions} meterRecords={meterRecords} customers={customers} settings={settings} onPrintReceipt={handlePrintReceipt} onRevisePayment={handleRevisePayment} onCancelPayment={handleCancelPayment} onOpenReconciliation={() => setIsReconciliationModalOpen(true)} onShowToast={showToast} userRole={currentUser.role} onLoadAllHistory={Boolean((syncConfig.webAppUrl || '').trim()) ? handleLoadAllHistory : undefined} isLoadingAllHistory={isLoadingAllHistory} hasAllHistoryLoaded={hasAllHistoryLoaded} hasOlderHistory={hasOlderHistory} />}
-            {activeTab === 'setting' && <SettingView settings={settings} customers={isAdmin ? customers : []} meterRecords={isAdmin ? meterRecords : []} transactions={isAdmin ? transactions : []} periodReports={isAdmin ? periodReports : []} onUpdateSettings={handleUpdateSettings} onExportJson={handleExportJson} onImportJson={handleImportJson} onResetDefault={isAdmin ? handleResetDefault : undefined} syncConfig={syncConfig} onUpdateSyncConfig={setSyncConfig} onOpenSyncModal={() => isAdmin && setIsSyncModalOpen(true)} onOpenRollover={() => isAdmin && setIsRolloverModalOpen(true)} onOpenGuide={() => setIsGuideModalOpen(true)} onDownloadSheet={isAdmin ? handleDownloadSheet : undefined} onOpenAppsScriptHub={isAdmin ? () => setActiveTab('apps_script') : undefined} onOpenHistory={isAdmin ? () => setActiveTab('riwayat') : undefined} currentUser={currentUser} users={isAdmin ? users : []} onAddUser={isAdmin ? handleAddUser : undefined} onUpdateUser={isAdmin ? handleUpdateUser : undefined} onDeleteUser={isAdmin ? handleDeleteUser : undefined} onForceLogoutUser={isAdmin ? handleForceLogoutUser : undefined} onRefreshUsers={isAdmin ? handleRefreshUsers : undefined} onChangeOwnPassword={handleChangeOwnPassword} onLogout={handleLogout} onRequestConfirm={requestConfirm} onShowToast={showToast} />}
-            {isAdmin && activeTab === 'apps_script' && <AppsScriptHubView settings={settings} customers={customers} meterRecords={meterRecords} transactions={transactions} onDownloadTemplate={handleDownloadSheet} />}
-          </Suspense>
+          <ErrorBoundary resetKey={activeTab}>
+            <Suspense fallback={<div className="p-6 text-slate-400 text-sm">Memuat halaman...</div>}>
+              {activeTab === 'dashboard' && <DashboardView settings={settings} customers={customers} meterRecords={meterRecords} transactions={transactions} revisionRequests={revisionRequests} onApproveRevisionRequest={isAdmin ? handleApproveRevisionRequest : undefined} onRejectRevisionRequest={isAdmin ? handleRejectRevisionRequest : undefined} onNavigate={setActiveTab} onSelectCustomerForPayment={handleSelectCustomerForPayment} onOpenMeterModal={handleOpenMeterModal} onOpenReconciliation={() => isAdmin && setIsReconciliationModalOpen(true)} onShowToast={showToast} userRole={currentUser.role} currentUsername={currentUser.username} />}
+              {activeTab === 'pelanggan' && <DataPelangganView customers={customers} meterRecords={meterRecords} transactions={transactions} settings={settings} onAddCustomer={handleAddCustomer} onBulkAddCustomers={handleBulkAddCustomers} onUpdateCustomer={handleUpdateCustomer} onDeleteCustomer={handleDeleteCustomer} onSelectCustomerForPayment={handleSelectCustomerForPayment} onOpenMeterModal={handleOpenMeterModal} onRequestConfirm={requestConfirm} onShowToast={showToast} userRole={currentUser.role} />}
+              {activeTab === 'input_meter' && <InputMeterView customers={customers} meterRecords={meterRecords} settings={settings} onSaveMeter={handleSaveMeter} onReviseMeter={handleReviseMeter} onResetMeter={handleResetMeter} onSelectCustomerForPayment={handleSelectCustomerForPayment} initialSelectedCustomerId={targetCustomerId} transactions={transactions} revisionRequests={revisionRequests} onSubmitRevisionRequest={!isAdmin ? handleSubmitRevisionRequest : undefined} onRequestConfirm={requestConfirm} onShowToast={showToast} userRole={currentUser.role} currentUserName={currentUser.namaLengkap} webAppUrl={syncConfig.webAppUrl} authToken={currentUser.token} />}
+              {activeTab === 'pembayaran' && currentUser.role !== 'pencatat' && <PembayaranView customers={customers} meterRecords={meterRecords} transactions={transactions} revisionRequests={revisionRequests} onSubmitRevisionRequest={!isAdmin ? handleSubmitRevisionRequest : undefined} settings={settings} onProcessPayment={handleProcessPayment} selectedCustomerId={targetCustomerId} onPrintReceipt={handlePrintReceipt} onNavigateToHistory={() => isAdmin && setActiveTab('riwayat')} onShowToast={showToast} userRole={currentUser.role} currentUserName={currentUser.namaLengkap} />}
+              {activeTab === 'laporan' && <LaporanView settings={settings} customers={customers} meterRecords={meterRecords} transactions={transactions} archivedReports={periodReports} onArchiveCurrentPeriod={handleArchiveCurrentPeriod} onShowToast={showToast} userRole={currentUser.role} onLoadAllHistory={isAdmin && Boolean((syncConfig.webAppUrl || '').trim()) ? handleLoadAllHistory : undefined} isLoadingAllHistory={isLoadingAllHistory} isLoadingArchives={isLoadingArchives} hasAllHistoryLoaded={hasAllHistoryLoaded} hasOlderHistory={hasOlderHistory} />}
+              {isAdmin && activeTab === 'riwayat' && <RiwayatPembayaranView transactions={transactions} meterRecords={meterRecords} customers={customers} settings={settings} onPrintReceipt={handlePrintReceipt} onRevisePayment={handleRevisePayment} onCancelPayment={handleCancelPayment} onOpenReconciliation={() => setIsReconciliationModalOpen(true)} onShowToast={showToast} userRole={currentUser.role} onLoadAllHistory={Boolean((syncConfig.webAppUrl || '').trim()) ? handleLoadAllHistory : undefined} isLoadingAllHistory={isLoadingAllHistory} hasAllHistoryLoaded={hasAllHistoryLoaded} hasOlderHistory={hasOlderHistory} />}
+              {activeTab === 'setting' && <SettingView settings={settings} customers={isAdmin ? customers : []} meterRecords={isAdmin ? meterRecords : []} transactions={isAdmin ? transactions : []} periodReports={isAdmin ? periodReports : []} onUpdateSettings={handleUpdateSettings} onExportJson={handleExportJson} onImportJson={handleImportJson} onResetDefault={isAdmin ? handleResetDefault : undefined} syncConfig={syncConfig} onUpdateSyncConfig={handleUpdateSyncConfig} onOpenSyncModal={() => isAdmin && setIsSyncModalOpen(true)} onOpenRollover={() => isAdmin && setIsRolloverModalOpen(true)} onOpenGuide={() => setIsGuideModalOpen(true)} onDownloadSheet={isAdmin ? handleDownloadSheet : undefined} onOpenAppsScriptHub={isAdmin ? () => setActiveTab('apps_script') : undefined} onOpenHistory={isAdmin ? () => setActiveTab('riwayat') : undefined} currentUser={currentUser} users={isAdmin ? users : []} onAddUser={isAdmin ? handleAddUser : undefined} onUpdateUser={isAdmin ? handleUpdateUser : undefined} onDeleteUser={isAdmin ? handleDeleteUser : undefined} onForceLogoutUser={isAdmin ? handleForceLogoutUser : undefined} onRefreshUsers={isAdmin ? handleRefreshUsers : undefined} onChangeOwnPassword={handleChangeOwnPassword} onLogout={handleLogout} onRequestConfirm={requestConfirm} onShowToast={showToast} />}
+              {isAdmin && activeTab === 'apps_script' && <AppsScriptHubView settings={settings} customers={customers} meterRecords={meterRecords} transactions={transactions} onDownloadTemplate={handleDownloadSheet} />}
+            </Suspense>
+          </ErrorBoundary>
         </main>
       </div>
       <Suspense fallback={null}>
-        {isReceiptModalOpen && activeReceiptTx && <ReceiptModal transaction={activeReceiptTx} meterRecord={meterRecords.find(m => m.id === activeReceiptTx.idPelanggan)} settings={settings} onClose={() => setIsReceiptModalOpen(false)} />}
-        {isAdmin && isRolloverModalOpen && <PeriodeRolloverModal settings={settings} customers={customers} meterRecords={meterRecords} pendingSyncCount={pendingSyncCount} isSyncing={isAutoSyncing} onConfirmRollover={handleConfirmRollover} onClose={() => setIsRolloverModalOpen(false)} />}
+        {isReceiptModalOpen && activeReceiptTx && <ReceiptModal transaction={activeReceiptTx} meterRecord={meterRecords.find(m => String(m.id || '').trim().toUpperCase() === String(activeReceiptTx.idPelanggan || '').trim().toUpperCase())} settings={settings} onClose={() => setIsReceiptModalOpen(false)} />}
+        {isAdmin && isRolloverModalOpen && <PeriodeRolloverModal settings={settings} customers={customers} meterRecords={meterRecords} pendingSyncCount={pendingSyncCount} pendingRevisionCount={revisionRequests.filter(r => r.status === 'PENDING').length} isSyncing={isAutoSyncing} onConfirmRollover={handleConfirmRollover} onClose={() => setIsRolloverModalOpen(false)} />}
         <UserGuideModal isOpen={isGuideModalOpen} onClose={() => setIsGuideModalOpen(false)} />
         {isAdmin && <CashReconciliationModal isOpen={isReconciliationModalOpen} onClose={() => setIsReconciliationModalOpen(false)} transactions={transactions} settings={settings} onReconcileCash={handleReconcileCash} />}
-        {isAdmin && <SyncModal isOpen={isSyncModalOpen} onClose={() => setIsSyncModalOpen(false)} syncConfig={syncConfig} onUpdateSyncConfig={setSyncConfig} customers={customers} meterRecords={meterRecords} transactions={transactions} settings={settings} onApplySyncedData={handleApplySyncedData} onDownloadSheet={handleDownloadSheet} authToken={currentUser.token} userRole={currentUser.role} isBackendOutdated={isBackendOutdated} onApiVersionDetected={updateBackendApiVersion} onPushSuccess={() => { hasPendingLocalRestoreRef.current = false; }} />}
+        {isAdmin && <SyncModal isOpen={isSyncModalOpen} onClose={() => setIsSyncModalOpen(false)} syncConfig={syncConfig} onUpdateSyncConfig={handleUpdateSyncConfig} customers={customers} meterRecords={meterRecords} transactions={transactions} settings={settings} onApplySyncedData={handleApplySyncedData} onDownloadSheet={handleDownloadSheet} authToken={currentUser.token} userRole={currentUser.role} isBackendOutdated={isBackendOutdated} onApiVersionDetected={updateBackendApiVersion} expectedDataVersion={serverDataVersionRef.current} onPushSuccess={() => { hasPendingLocalRestoreRef.current = false; }} />}
       </Suspense>
       {centerPopup.isOpen && (
         <div

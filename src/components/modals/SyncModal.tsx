@@ -42,6 +42,7 @@ interface SyncModalProps {
   userRole?: UserRole;
   isBackendOutdated?: boolean;
   onApiVersionDetected?: (apiVersion: unknown) => void;
+  expectedDataVersion?: number | null;
   onPushSuccess?: () => void;
 }
 
@@ -60,6 +61,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   userRole = 'admin',
   isBackendOutdated = false,
   onApiVersionDetected,
+  expectedDataVersion = null,
   onPushSuccess
 }) => {
   const [urlInput, setUrlInput] = useState(syncConfig.webAppUrl || '');
@@ -286,6 +288,14 @@ export const SyncModal: React.FC<SyncModalProps> = ({
       });
       return;
     }
+    if (hasPendingOfflineActions()) {
+      setSyncStatus({
+        type: 'warning',
+        title: 'Antrean Offline Belum Terkirim',
+        message: 'Masih ada perubahan offline yang menunggu sinkronisasi. Selesaikan atau kirim antrean offline terlebih dahulu sebelum mengunggah data ke Google Spreadsheet.'
+      });
+      return;
+    }
     const targetUrl = (urlInput.trim() || syncConfig.webAppUrl || '').trim();
     if (!targetUrl) {
       setSyncStatus({
@@ -374,6 +384,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
       token: authToken,
       mode: pushMode,
       ...(pushMode === 'replace-master' ? { confirmPhrase: confirmPhrase.trim() } : {}),
+      ...(expectedDataVersion !== null && expectedDataVersion !== undefined ? { expectedDataVersion } : {}),
       customers: normalizedCustomers,
       meterRecords: normalizedMeterRecords,
       transactions: normalizedTransactions,

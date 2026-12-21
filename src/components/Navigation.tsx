@@ -166,8 +166,7 @@ export const Navigation: React.FC<NavigationProps> = ({
           const Icon = item.icon;
           const isActive =
             activeTab === item.id ||
-            (item.id === 'setting' && activeTab === 'apps_script') ||
-            (item.id === 'pembayaran' && activeTab === 'riwayat');
+            (item.id === 'setting' && activeTab === 'apps_script');
 
           return (
             <button

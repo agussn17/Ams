@@ -17,6 +17,37 @@ export function validateNewPassword(
   return { ok: true, message: '' };
 }
 
+const LOCAL_PBKDF2_PREFIX = 'pbkdf2_v1';
+const LOCAL_PBKDF2_ITERATIONS = 100000;
+const LOCAL_PBKDF2_SALT_BYTES = 16;
+const LOCAL_PBKDF2_KEY_BITS = 256;
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function hexToBytes(hex: string): Uint8Array<ArrayBuffer> | null {
+  const clean = hex.trim().toLowerCase();
+  if (!clean || clean.length % 2 !== 0 || !/^[0-9a-f]+$/.test(clean)) return null;
+  const buf = new ArrayBuffer(clean.length / 2);
+  const out = new Uint8Array(buf);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function constantTimeEquals(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
 export async function hashPasswordSha256(plainText: string): Promise<string> {
   const normalized = String(plainText);
   if (typeof crypto !== 'undefined' && crypto.subtle && typeof TextEncoder !== 'undefined') {
@@ -30,17 +61,86 @@ export async function hashPasswordSha256(plainText: string): Promise<string> {
   return `sha256:${sha256Fallback(normalized)}`;
 }
 
-export async function verifyLocalUserPassword(plainText: string, user: AppUser): Promise<boolean> {
+export async function hashPasswordLocal(rawPassword: string): Promise<string> {
+  const normalized = String(rawPassword);
+  if (
+    typeof crypto !== 'undefined' &&
+    crypto.subtle &&
+    typeof crypto.getRandomValues === 'function' &&
+    typeof TextEncoder !== 'undefined'
+  ) {
+    const salt = crypto.getRandomValues(new Uint8Array(LOCAL_PBKDF2_SALT_BYTES));
+    const keyMaterial = await crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(normalized),
+      'PBKDF2',
+      false,
+      ['deriveBits']
+    );
+    const derivedBits = await crypto.subtle.deriveBits(
+      {
+        name: 'PBKDF2',
+        salt,
+        iterations: LOCAL_PBKDF2_ITERATIONS,
+        hash: 'SHA-256'
+      },
+      keyMaterial,
+      LOCAL_PBKDF2_KEY_BITS
+    );
+    return `${LOCAL_PBKDF2_PREFIX}$${LOCAL_PBKDF2_ITERATIONS}$${bytesToHex(salt)}$${bytesToHex(new Uint8Array(derivedBits))}`;
+  }
+  return hashPasswordSha256(normalized);
+}
+
+export async function verifyLocalUserPassword(candidatePassword: string, user: AppUser): Promise<boolean> {
   const stored = typeof user.passwordHash === 'string' ? user.passwordHash.trim() : '';
-  if (!stored || !plainText) return false;
-  const computed = (await hashPasswordSha256(plainText)).toLowerCase();
+  if (!stored || !candidatePassword) return false;
+
+  if (stored.startsWith(`${LOCAL_PBKDF2_PREFIX}$`)) {
+    if (typeof crypto === 'undefined' || !crypto.subtle || typeof TextEncoder === 'undefined') {
+      return false;
+    }
+    const parts = stored.split('$');
+    if (parts.length !== 4) return false;
+    const iterations = Number(parts[1]);
+    if (!Number.isInteger(iterations) || iterations < 1 || iterations > 1_000_000) return false;
+    const saltBytes = hexToBytes(parts[2]);
+    const expectedHex = parts[3].trim().toLowerCase();
+    const expectedBytes = hexToBytes(expectedHex);
+    if (!saltBytes || !expectedBytes) return false;
+    try {
+      const keyMaterial = await crypto.subtle.importKey(
+        'raw',
+        new TextEncoder().encode(String(candidatePassword)),
+        'PBKDF2',
+        false,
+        ['deriveBits']
+      );
+      const derivedBits = await crypto.subtle.deriveBits(
+        {
+          name: 'PBKDF2',
+          salt: saltBytes,
+          iterations,
+          hash: 'SHA-256'
+        },
+        keyMaterial,
+        expectedBytes.length * 8
+      );
+      const derivedHex = bytesToHex(new Uint8Array(derivedBits));
+      return constantTimeEquals(derivedHex, expectedHex);
+    } catch {
+      return false;
+    }
+  }
+
+  const computed = (await hashPasswordSha256(candidatePassword)).toLowerCase();
   if (stored.toLowerCase().startsWith('sha256:')) {
-    return computed === stored.toLowerCase();
+    return constantTimeEquals(computed, stored.toLowerCase());
   }
   if (/^[0-9a-f]{64}$/i.test(stored)) {
-    return computed === `sha256:${stored.toLowerCase()}`;
+    return constantTimeEquals(computed, `sha256:${stored.toLowerCase()}`);
   }
-  return plainText === stored;
+  return false;
 }
 
 export function normalizeUserRole(role: unknown): UserRole {

@@ -8,6 +8,7 @@ import {
   isSafeImageSrc
 } from '../utils/formatters';
 import { fetchPrivateMeterPhoto } from '../utils/photoLoader';
+import { getOfflineMeterPhoto, isOfflinePhotoRef } from '../utils/offlinePhotoStore';
 
 type ResolvePhase = 'idle' | 'direct0' | 'direct1' | 'private' | 'done' | 'failed';
 
@@ -35,19 +36,21 @@ export function useResolvedMeterPhoto(
   const cleanRef = enabled && ref ? ref.trim() : '';
   const isDrive = Boolean(cleanRef && isDrivePhotoRef(cleanRef));
   const isLegacy = Boolean(cleanRef && isLegacyDrivePhotoRef(cleanRef));
+  const isOfflineIdb = Boolean(cleanRef && isOfflinePhotoRef(cleanRef));
   const driveViewUrl = isDrive ? getDriveViewUrl(cleanRef) : undefined;
   const directCandidates = isDrive
     ? ([getDriveThumbnailUrl(cleanRef, 1000), getDriveLh3Url(cleanRef)].filter(Boolean) as string[])
     : [];
 
   const [src, setSrc] = useState<string | undefined>(() => {
-    if (!cleanRef) return undefined;
+    if (!cleanRef || isOfflineIdb) return undefined;
     if (!isDrive) return isSafeImageSrc(cleanRef);
     if (!isLegacy) return directCandidates[0];
     return undefined;
   });
-  const [isLoading, setIsLoading] = useState<boolean>(Boolean(cleanRef && isDrive && isLegacy));
+  const [isLoading, setIsLoading] = useState<boolean>(Boolean(cleanRef && ((isDrive && isLegacy) || isOfflineIdb)));
   const [error, setError] = useState<string>('');
+  const [retryToken, setRetryToken] = useState<number>(0);
   const phaseRef = useRef<ResolvePhase>('idle');
   const triedPrivateRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
@@ -105,6 +108,39 @@ export function useResolvedMeterPhoto(
       return;
     }
 
+    if (isOfflineIdb) {
+      let cancelled = false;
+      phaseRef.current = 'idle';
+      setSrc(undefined);
+      setIsLoading(true);
+      setError('');
+      getOfflineMeterPhoto(cleanRef)
+        .then((dataUrl) => {
+          if (cancelled) return;
+          if (dataUrl) {
+            phaseRef.current = 'done';
+            setSrc(isSafeImageSrc(dataUrl));
+            setIsLoading(false);
+            setError('');
+          } else {
+            phaseRef.current = 'failed';
+            setSrc(undefined);
+            setIsLoading(false);
+            setError('Foto offline tidak ditemukan di penyimpanan lokal.');
+          }
+        })
+        .catch(() => {
+          if (cancelled) return;
+          phaseRef.current = 'failed';
+          setSrc(undefined);
+          setIsLoading(false);
+          setError('Gagal memuat foto offline dari penyimpanan lokal.');
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+
     if (!isDrive) {
       phaseRef.current = 'done';
       setSrc(isSafeImageSrc(cleanRef));
@@ -133,7 +169,22 @@ export function useResolvedMeterPhoto(
         abortRef.current = null;
       }
     };
-  }, [cleanRef, isDrive, isLegacy, fetchViaServer]);
+  }, [cleanRef, isDrive, isLegacy, isOfflineIdb, fetchViaServer, retryToken]);
+
+  useEffect(() => {
+    if (!cleanRef || !isDrive) return;
+
+    const handleOnline = () => {
+      if (phaseRef.current === 'failed') {
+        setRetryToken((prev) => prev + 1);
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [cleanRef, isDrive]);
 
   const handleImageError = useCallback(() => {
     if (!cleanRef || !isDrive) return;

@@ -2,6 +2,7 @@ import React from 'react';
 import { X, Printer, Send } from 'lucide-react';
 import { MeterRecord, PaymentTransaction, SystemSettings } from '../../types';
 import { formatPeriode, formatTanggal, formatRupiah, generateWhatsAppMessage, safeOpenWhatsApp } from '../../utils/formatters';
+import { getTxMonthKey, keyToPeriodName } from '../../utils/periodReports';
 import { loadOfflineQueue } from '../../utils/offlineSync';
 import { useModalDialog } from '../../hooks/useModalDialog';
 
@@ -19,8 +20,12 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   onClose
 }) => {
   useModalDialog(true, onClose);
-  const displayPeriode = formatPeriode(settings.periodeAktif) || settings.periodeAktif;
+  const txMonthKey = getTxMonthKey(transaction);
+  const displayPeriode = (txMonthKey ? keyToPeriodName(txMonthKey) : '') || formatPeriode(settings.periodeAktif) || settings.periodeAktif;
   const resolvedTarif = meterRecord?.tarif && meterRecord.tarif > 0 ? meterRecord.tarif : settings.tarifDefault;
+  const tenderedAmount = Number(transaction.uangDiterima) || 0;
+  const hasOverpayment = tenderedAmount > (Number(transaction.jumlahBayar) || 0);
+  const changeAmount = hasOverpayment ? tenderedAmount - (Number(transaction.jumlahBayar) || 0) : 0;
 
   const handlePrint = () => {
     window.print();
@@ -138,6 +143,18 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               <span>Jumlah Diterima ({transaction.metode}):</span>
               <span>{formatRupiah(transaction.jumlahBayar)}</span>
             </div>
+            {hasOverpayment && (
+              <>
+                <div className="flex justify-between text-slate-700 text-[11px]">
+                  <span>Uang Tunai Diterima:</span>
+                  <span className="font-mono">{formatRupiah(tenderedAmount)}</span>
+                </div>
+                <div className="flex justify-between text-slate-700 text-[11px]">
+                  <span>Kembalian:</span>
+                  <span className="font-mono font-bold">{formatRupiah(changeAmount)}</span>
+                </div>
+              </>
+            )}
             <div className="flex justify-between text-slate-700">
               <span>Sisa Tunggakan:</span>
               <span className="font-bold">{formatRupiah(transaction.sisaTunggakan)}</span>

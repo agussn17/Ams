@@ -228,24 +228,28 @@ export function reconstructReportForMonthKey(
     t.idPelanggan !== 'SYS' && !['PENYESUAIAN', 'REVISI METER', 'REVISI PEMBAYARAN'].includes(String(t.metode || '').toUpperCase())
   );
 
-  // Collect all unique customer IDs in consistent order
+  // Collect all unique customer IDs in consistent order (case-insensitive)
+  const normalizeId = (raw?: string) => String(raw || '').trim().toUpperCase();
   const orderedIds: string[] = [];
   const seen = new Set<string>();
   customers.forEach(c => {
-    if (!seen.has(c.id)) {
-      seen.add(c.id);
+    const key = normalizeId(c.id);
+    if (key && !seen.has(key)) {
+      seen.add(key);
       orderedIds.push(c.id);
     }
   });
   meterRecords.forEach(m => {
-    if (!seen.has(m.id)) {
-      seen.add(m.id);
+    const key = normalizeId(m.id);
+    if (key && !seen.has(key)) {
+      seen.add(key);
       orderedIds.push(m.id);
     }
   });
-  monthTxs.filter(t => t.idPelanggan !== 'SYS' && String(t.metode || '').toUpperCase() !== 'PENYESUAIAN').forEach(t => {
-    if (!seen.has(t.idPelanggan)) {
-      seen.add(t.idPelanggan);
+  monthTxs.filter(t => normalizeId(t.idPelanggan) !== 'SYS' && String(t.metode || '').toUpperCase() !== 'PENYESUAIAN').forEach(t => {
+    const key = normalizeId(t.idPelanggan);
+    if (key && !seen.has(key)) {
+      seen.add(key);
       orderedIds.push(t.idPelanggan);
     }
   });
@@ -254,10 +258,11 @@ export function reconstructReportForMonthKey(
   const reconstructedCustomers: Customer[] = [];
 
   orderedIds.forEach(id => {
-    const cust = customers.find(c => c.id === id);
-    const curMeter = meterRecords.find(m => m.id === id);
-    const custActiveTxs = customerPaymentTxs.filter(t => t.idPelanggan === id);
-    const custAnyTx = monthTxs.find(t => t.idPelanggan === id);
+    const idKey = normalizeId(id);
+    const cust = customers.find(c => normalizeId(c.id) === idKey);
+    const curMeter = meterRecords.find(m => normalizeId(m.id) === idKey);
+    const custActiveTxs = customerPaymentTxs.filter(t => normalizeId(t.idPelanggan) === idKey);
+    const custAnyTx = monthTxs.find(t => normalizeId(t.idPelanggan) === idKey);
 
     const nama = cust?.nama || curMeter?.nama || custAnyTx?.namaPelanggan || id;
     const paidInMonth = custActiveTxs.reduce((sum, t) => sum + (t.jumlahBayar || 0), 0);

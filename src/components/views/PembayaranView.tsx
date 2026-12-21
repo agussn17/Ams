@@ -67,6 +67,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
   const [selectedId, setSelectedId] = useState<string>(
     initialId || (customers.length > 0 ? customers[0].id : '')
   );
+  const [customerSearch, setCustomerSearch] = useState('');
   const [historySearch, setHistorySearch] = useState('');
   const [showAllPeriods, setShowAllPeriods] = useState(false);
   const [revisionTx, setRevisionTx] = useState<PaymentTransaction | null>(null);
@@ -87,6 +88,38 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
       setSelectedId(initialId);
     }
   }, [initialId]);
+
+  useEffect(() => {
+    if (customers.length === 0) {
+      if (selectedId !== '') setSelectedId('');
+      return;
+    }
+    if (!customers.some(c => c.id === selectedId)) {
+      setSelectedId(customers[0]?.id || '');
+    }
+  }, [customers, selectedId]);
+
+  const meterMap = useMemo(() => {
+    const map = new Map<string, MeterRecord>();
+    meterRecords.forEach(m => {
+      map.set(String(m.id || '').trim().toUpperCase(), m);
+    });
+    return map;
+  }, [meterRecords]);
+
+  const filteredCustomers = useMemo(() => {
+    const q = customerSearch.trim().toLowerCase();
+    if (!q) return customers;
+    return customers.filter(
+      c => c.id.toLowerCase().includes(q) || c.nama.toLowerCase().includes(q)
+    );
+  }, [customers, customerSearch]);
+
+  useEffect(() => {
+    if (customerSearch.trim() && filteredCustomers.length > 0 && !filteredCustomers.some(c => c.id === selectedId)) {
+      setSelectedId(filteredCustomers[0].id);
+    }
+  }, [customerSearch, filteredCustomers, selectedId]);
 
   const activeCustomer = customers.find(c => c.id === selectedId);
   const activeMeter = meterRecords.find(m => m.id === selectedId);
@@ -145,9 +178,6 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
     const trxId = `TRX-${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}-${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}-${requestId}`;
 
     const diterapkan = Math.min(numBayar, sisaBelumDibayar);
-    const catatanKembalian = kembalian > 0
-      ? ` [Diterima ${formatRupiah(numBayar)}, Kembalian ${formatRupiah(kembalian)}]`
-      : '';
 
     const newTx: PaymentTransaction = {
       noTransaksi: trxId,
@@ -158,12 +188,12 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
       jumlahBayar: diterapkan,
       sisaTunggakan: sisaTunggakan,
       statusPembayaran: statusPembayaran,
-      keterangan: `${keterangan || `Pembayaran ${statusPembayaran}`}${catatanKembalian}`,
+      keterangan: (keterangan || `Pembayaran ${statusPembayaran}`).trim(),
       metode: metode,
       kasir: kasir || 'Admin Air',
       isOfflineCreated: typeof navigator !== 'undefined' && !navigator.onLine,
       ...(numBayar > diterapkan ? { uangDiterima: numBayar } : {})
-    } as PaymentTransaction;
+    };
 
         onProcessPayment(newTx);
     setLastTransaction(newTx);
@@ -257,16 +287,44 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                 <User className="w-3.5 h-3.5 text-cyan-400" />
                 <span>Pilih Pelanggan</span>
               </label>
+              <div className="relative mb-2">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  placeholder="Cari cepat ID atau nama pelanggan..."
+                  value={customerSearch}
+                  onChange={(e) => setCustomerSearch(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-700 focus:border-cyan-500 rounded-xl pl-8 pr-8 py-2 text-xs text-white placeholder-slate-500 outline-none"
+                />
+                {customerSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setCustomerSearch('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                    aria-label="Hapus pencarian pelanggan"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
               <select
                 value={selectedId}
                 onChange={(e) => setSelectedId(e.target.value)}
                 className="w-full bg-slate-950 border border-slate-700 focus:border-cyan-500 rounded-xl px-3.5 py-2.5 text-sm text-white font-medium outline-none"
               >
-                {customers.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.id} - {c.nama} ({c.tunggakan > 0 ? `Tagihan ${formatRupiah(c.tunggakan)}` : 'LUNAS'})
-                  </option>
-                ))}
+                {filteredCustomers.length === 0 ? (
+                  <option value="">Pelanggan tidak ditemukan</option>
+                ) : (
+                  filteredCustomers.map((c) => {
+                    const mRec = meterMap.get(String(c.id || '').trim().toUpperCase());
+                    const sisa = mRec !== undefined ? Math.max(0, Number(mRec.sisaTagihan) || 0) : Math.max(0, Number(c.tunggakan) || 0);
+                    return (
+                      <option key={c.id} value={c.id}>
+                        {c.id} - {c.nama} ({sisa > 0 ? `Tagihan ${formatRupiah(sisa)}` : 'LUNAS'})
+                      </option>
+                    );
+                  })
+                )}
               </select>
             </div>
 
@@ -333,6 +391,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                   inputMode="numeric"
                   min="0"
                   step="1"
+                  disabled={sisaBelumDibayar <= 0}
                   value={inputBayar}
                   onChange={(e) => {
                     const cleaned = e.target.value.replace(/^0+(?=\d)/, '');
@@ -340,7 +399,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                     setInputBayar(cleaned);
                   }}
                   placeholder="0"
-                  className="w-full bg-slate-950 border-2 border-emerald-500/50 focus:border-emerald-400 rounded-xl pl-12 pr-4 py-2.5 text-xl font-bold text-emerald-400 font-mono tabular-nums outline-none text-right"
+                  className="w-full bg-slate-950 border-2 border-emerald-500/50 focus:border-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed rounded-xl pl-12 pr-4 py-2.5 text-xl font-bold text-emerald-400 font-mono tabular-nums outline-none text-right"
                   required
                 />
               </div>
@@ -351,16 +410,18 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
               <div className="grid grid-cols-3 sm:grid-cols-6 lg:grid-cols-3 gap-2">
                 <button
                   type="button"
+                  disabled={sisaBelumDibayar <= 0}
                   onClick={() => setInputBayar(String(sisaBelumDibayar))}
-                  className="bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold py-1.5 px-2 rounded-lg truncate border border-slate-700 cursor-pointer"
+                  className="bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-semibold py-1.5 px-2 rounded-lg truncate border border-slate-700 cursor-pointer"
                 >
                   Uang Pas
                 </button>
                 {biayaAir > 0 && biayaAir !== sisaBelumDibayar && sisaBelumDibayar > 0 && (
                   <button
                     type="button"
+                    disabled={sisaBelumDibayar <= 0}
                     onClick={() => setInputBayar(String(biayaAir))}
-                    className="bg-slate-800 hover:bg-slate-700 text-cyan-300 text-xs font-semibold py-1.5 px-2 rounded-lg truncate border border-slate-700 cursor-pointer"
+                    className="bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-cyan-300 text-xs font-semibold py-1.5 px-2 rounded-lg truncate border border-slate-700 cursor-pointer"
                   >
                     Bln Ini Saja
                   </button>
@@ -369,8 +430,9 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                   <button
                     key={amt}
                     type="button"
+                    disabled={sisaBelumDibayar <= 0}
                     onClick={() => setInputBayar(String(amt))}
-                    className="bg-slate-950 hover:bg-slate-800 text-slate-300 text-xs font-mono py-1.5 px-2 rounded-lg border border-slate-800 truncate cursor-pointer"
+                    className="bg-slate-950 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed text-slate-300 text-xs font-mono py-1.5 px-2 rounded-lg border border-slate-800 truncate cursor-pointer"
                   >
                     {formatNumber(amt / 1000)}k
                   </button>
@@ -435,7 +497,8 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
 
             <button
               type="submit"
-              className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-semibold py-3 px-4 rounded-xl flex items-center justify-center gap-2 transition-colors text-sm cursor-pointer"
+              disabled={sisaBelumDibayar <= 0 || numBayar <= 0}
+              className="w-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold py-3 px-4 rounded-xl flex items-center justify-center gap-2 transition-colors text-sm cursor-pointer"
             >
               <CheckCircle2 className="w-4 h-4" />
               <span>Simpan Pembayaran</span>

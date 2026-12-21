@@ -18,9 +18,11 @@ interface ToastNotificationProps {
 export const ToastNotification: React.FC<ToastNotificationProps> = ({ toasts, onDismiss }) => {
   if (toasts.length === 0) return null;
 
+  const visibleToasts = toasts.slice(-4);
+
   return (
     <div className="fixed bottom-20 md:bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0">
-      {toasts.map(toast => {
+      {visibleToasts.map(toast => {
         return (
           <div
             key={toast.id}

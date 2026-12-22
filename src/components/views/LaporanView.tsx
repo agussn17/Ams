@@ -324,7 +324,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
                 ? 'Rekapitulasi tagihan, pemakaian air, dan kas masuk periode '
                 : userRole === 'pencatat'
                 ? 'Ringkasan tagihan warga periode '
-                : 'Ringkasan tagihan warga dan pembayaran Anda periode '}
+                : 'Ringkasan tagihan warga dan pembayaran periode '}
               <strong className="text-white">{displayPeriode}</strong>.
             </span>
           </p>
@@ -586,7 +586,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
           <div className="bg-slate-800/80 border border-amber-500/30 p-3 rounded-xl">
             <span className="text-[10px] text-amber-400 uppercase tracking-wider block">Akses Petugas</span>
             <span className="text-xs text-slate-300 block mt-1.5">
-              Ringkasan total kas &amp; piutang usaha hanya ditampilkan untuk Admin. Daftar transaksi di bawah hanya menampilkan pembayaran yang Anda proses pada periode aktif.
+              Ringkasan total kas &amp; piutang usaha hanya ditampilkan untuk Admin. Daftar transaksi di bawah menampilkan seluruh pembayaran pada periode aktif.
             </span>
           </div>
         </div>
@@ -753,7 +753,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
           <div className="flex items-center gap-2 min-w-0">
             <History className="w-4 h-4 text-emerald-400 shrink-0" />
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-200 truncate">
-              {isAdmin ? 'Rincian Transaksi Pembayaran Masuk' : 'Rincian Transaksi Pembayaran Anda'} — {displayPeriode}
+              Rincian Transaksi Pembayaran Masuk — {displayPeriode}
             </h3>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -784,9 +784,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
               {paymentTxs.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="py-6 text-center text-slate-400 text-xs">
-                    {isAdmin
-                      ? `Belum ada transaksi pembayaran masuk tercatat pada periode ${displayPeriode}.`
-                      : `Belum ada transaksi pembayaran atas akun Anda pada periode ${displayPeriode}.`}
+                    {`Belum ada transaksi pembayaran masuk tercatat pada periode ${displayPeriode}.`}
                   </td>
                 </tr>
               ) : (

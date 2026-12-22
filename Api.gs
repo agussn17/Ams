@@ -3678,9 +3678,6 @@ function submitRevisionRequestApi_(data, session) {
     if (activeKey && txKey && txKey !== activeKey) {
       return { success: false, status: "error", forbidden: true, message: "Petugas hanya dapat mengajukan revisi transaksi pada periode aktif." };
     }
-    if (!isTxOwnedBySession_(foundTx, session)) {
-      return { success: false, status: "error", forbidden: true, message: "Anda hanya dapat mengajukan revisi untuk transaksi yang Anda catat sendiri." };
-    }
   }
 
   var dataLama = stripDataImages_(safeParseJsonObj_(data && data.dataLama));
@@ -4084,7 +4081,6 @@ function ambilTransaksiPerBulan(periodeFilter, session) {
   }
 
   if (isNonAdmin) {
-    filtered = filtered.filter(function(t) { return isTxOwnedBySession_(t, session); });
     return {
       status: "success",
       periode: targetPeriode,
@@ -4388,8 +4384,7 @@ function finalizeAllDataForSession_(payloadResult, session) {
     var activeKey = (payloadResult.activePeriodSummary && payloadResult.activePeriodSummary.monthKey) ||
       periodToMonthKeySheet((payloadResult.settings && payloadResult.settings.periodeAktif) || "");
     var scopedTx = isPencatat ? [] : rawTx.filter(function(t) {
-      var inActivePeriod = !activeKey || getTxMonthKeySheet(t.tanggal, t.noTransaksi) === activeKey;
-      return inActivePeriod && isTxOwnedBySession_(t, session);
+      return !activeKey || getTxMonthKeySheet(t.tanggal, t.noTransaksi) === activeKey;
     });
     var scopedActiveCount = isPencatat ? 0 : scopedTx.filter(function(t) {
       var method = String(t.metode || "").toUpperCase();

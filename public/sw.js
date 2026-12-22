@@ -1,5 +1,5 @@
-const PAGE_CACHE = 'air-pages-v3';
-const ASSET_CACHE = 'air-assets-v3';
+const PAGE_CACHE = 'air-pages-v4';
+const ASSET_CACHE = 'air-assets-v4';
 const CACHE_PREFIX = 'air-';
 const MAX_FONT_CACHE_ENTRIES = 30;
 const PRECACHE_ASSETS = [
@@ -33,7 +33,7 @@ self.addEventListener('install', (event) => {
       caches
         .open(ASSET_CACHE)
         .then((cache) =>
-          Promise.allSettled(PRECACHE_ASSETS.map((asset) => cache.add(asset)))
+          Promise.all(PRECACHE_ASSETS.map((asset) => cache.add(asset).catch(() => {})))
         ),
       caches
         .open(PAGE_CACHE)
@@ -56,7 +56,12 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const request = event.request;
-  const url = new URL(request.url);
+  let url;
+  try {
+    url = new URL(request.url);
+  } catch (e) {
+    return;
+  }
 
   if (
     url.hostname === 'script.google.com' ||
@@ -94,7 +99,8 @@ self.addEventListener('fetch', (event) => {
       const cache = await caches.open(PAGE_CACHE);
       try {
         const response = await fetch(request);
-        if (response.ok && response.headers.get('content-type')?.includes('text/html')) {
+        const contentType = response.headers.get('content-type') || '';
+        if (response.ok && contentType.indexOf('text/html') !== -1) {
           event.waitUntil(
             Promise.all([
               cache.put(request, response.clone()),

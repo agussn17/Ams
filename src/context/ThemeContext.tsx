@@ -33,8 +33,12 @@ const getInitialTheme = (): Theme => {
   return 'system';
 };
 
-const getSystemTheme = (): ResolvedTheme =>
-  window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+const getSystemTheme = (): ResolvedTheme => {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return 'dark';
+  }
+  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+};
 
 export const ThemeProvider: React.FC<React.PropsWithChildren> = ({ children }) => {
   const [theme, setStoredTheme] = useState<Theme>(getInitialTheme);
@@ -43,6 +47,7 @@ export const ThemeProvider: React.FC<React.PropsWithChildren> = ({ children }) =
 
   useEffect(() => {
     if (theme !== 'system') return;
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
 
     const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
     const updateSystemTheme = () => {
@@ -50,8 +55,18 @@ export const ThemeProvider: React.FC<React.PropsWithChildren> = ({ children }) =
     };
 
     updateSystemTheme();
-    mediaQuery.addEventListener('change', updateSystemTheme);
-    return () => mediaQuery.removeEventListener('change', updateSystemTheme);
+    if (typeof mediaQuery.addEventListener === 'function') {
+      mediaQuery.addEventListener('change', updateSystemTheme);
+      return () => mediaQuery.removeEventListener('change', updateSystemTheme);
+    }
+    if (typeof mediaQuery.addListener === 'function') {
+      mediaQuery.addListener(updateSystemTheme);
+      return () => {
+        if (typeof mediaQuery.removeListener === 'function') {
+          mediaQuery.removeListener(updateSystemTheme);
+        }
+      };
+    }
   }, [theme]);
 
   useEffect(() => {

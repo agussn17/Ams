@@ -73,6 +73,8 @@ export function usePwaInstall() {
         : null;
     if (mediaQuery && typeof mediaQuery.addEventListener === 'function') {
       mediaQuery.addEventListener('change', syncStandalone);
+    } else if (mediaQuery && typeof mediaQuery.addListener === 'function') {
+      mediaQuery.addListener(syncStandalone);
     }
 
     return () => {
@@ -80,6 +82,8 @@ export function usePwaInstall() {
       window.removeEventListener('appinstalled', handleAppInstalled);
       if (mediaQuery && typeof mediaQuery.removeEventListener === 'function') {
         mediaQuery.removeEventListener('change', syncStandalone);
+      } else if (mediaQuery && typeof mediaQuery.removeListener === 'function') {
+        mediaQuery.removeListener(syncStandalone);
       }
     };
   }, []);

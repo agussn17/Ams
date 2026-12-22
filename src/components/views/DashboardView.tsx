@@ -26,7 +26,8 @@ import {
   formatNumber,
   generateWhatsAppMessage,
   generateGroupSummaryWhatsApp,
-  safeOpenWhatsApp
+  safeOpenWhatsApp,
+  copyTextToClipboard
 } from '../../utils/formatters';
 import { filterTransactionsByPeriod } from '../../utils/periodReports';
 import { TabKey } from '../Navigation';
@@ -216,16 +217,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const [isCopiedGroup, setIsCopiedGroup] = useState(false);
 
-  const handleCopyGroupWhatsApp = () => {
+  const handleCopyGroupWhatsApp = async () => {
     const text = generateGroupSummaryWhatsApp(
       customersWithSyncedDebt.map(c => ({ nama: c.nama, totalTagihan: c.tunggakan, sisaTagihan: c.tunggakan })),
       displayPeriode
     );
-    navigator.clipboard.writeText(text);
-    setIsCopiedGroup(true);
-    setTimeout(() => setIsCopiedGroup(false), 2500);
-    if (onShowToast) {
-      onShowToast('Rekapitulasi tagihan grup telah disalin ke clipboard!', 'success');
+    const copied = await copyTextToClipboard(text);
+    if (copied) {
+      setIsCopiedGroup(true);
+      setTimeout(() => setIsCopiedGroup(false), 2500);
+      if (onShowToast) {
+        onShowToast('Rekapitulasi tagihan grup telah disalin ke clipboard!', 'success');
+      }
+    } else if (onShowToast) {
+      onShowToast('Gagal menyalin rekapitulasi ke clipboard di perangkat ini.', 'error');
     }
   };
 

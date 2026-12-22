@@ -28,6 +28,7 @@ function onOpen() {
     .addSeparator()
     .addItem("🔄 Tutup Periode Bulanan (Ganti Bulan)", "konfirmasiTutupPeriode")
     .addItem("⚡ Sinkronkan Ulang Semua Data", "sinkronkanSemuaData")
+    .addItem("🧹 Bersihkan Foto Arsip (>12 Bulan)", "dialogBersihkanFotoArsipLama")
     .addSeparator()
     .addItem("👥 Cek / Setup Sheet Pengguna (USERS)", "bukaAtauSetupSheetUsers")
     .addItem("🛠️ Setup / Format Ulang Sheet (Aman)", "setupSemuaSheet")
@@ -1720,7 +1721,7 @@ function batalkanPembayaran(noTransaksi, alasan, sessionOrName, allowClosedPerio
   };
 }
 
-function rekonsiliasiKas(targetKas, keterangan, petugas, requestedNoTransaksi, kategori, kasirUsername) {
+function rekonsiliasiKas(targetKas, keterangan, petugas, requestedNoTransaksi, kategori, kasirUsername, konfirmasiSelisihBesar) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sheetRiwayat = ss.getSheetByName("RIWAYAT PEMBAYARAN");
   if (!sheetRiwayat) throw new Error("Sheet RIWAYAT PEMBAYARAN tidak ditemukan!");
@@ -1792,6 +1793,22 @@ function rekonsiliasiKas(targetKas, keterangan, petugas, requestedNoTransaksi, k
   if (selisih === 0) {
     return { success: true, alreadyProcessed: true, message: "Kas sudah seimbang sempurna pada Rp " + targetKas };
   }
+
+  var rawBatasSelisih = sheetSetting ? sheetSetting.getRange("B9").getValue() : "";
+  var parsedBatasSelisih = (rawBatasSelisih === "" || rawBatasSelisih === null || rawBatasSelisih === undefined)
+    ? NaN
+    : Number(rawBatasSelisih);
+  var batasSelisih = (isFinite(parsedBatasSelisih) && parsedBatasSelisih >= 0)
+    ? Math.round(parsedBatasSelisih)
+    : 50000;
+  if (Math.abs(selisih) > batasSelisih && (konfirmasiSelisihBesar !== true || cleanAlasan.length < 15)) {
+    return {
+      success: false,
+      status: "error",
+      code: "RECON_LIMIT",
+      message: "Selisih rekonsiliasi melebihi batas toleransi (Rp " + batasSelisih + "). Diperlukan konfirmasi khusus dan alasan minimal 15 karakter."
+    };
+  }
   
   var rekStamp = Utilities.formatDate(nowDate, "Asia/Jakarta", "yyyyMMdd-HHmmss");
   noTransaksi = noTransaksi || "REKONSILIASI-" + rekStamp + "-" + Utilities.getUuid().slice(0, 8);
@@ -1832,7 +1849,14 @@ function rekonsiliasiKas(targetKas, keterangan, petugas, requestedNoTransaksi, k
       sebelum: { totalKasTercatat: totalKasTercatat },
       sesudah: { targetKas: targetKas, selisih: selisih, kategori: cleanKategori },
       alasan: cleanAlasan,
-      meta: { kategori: cleanKategori, catatan: catatanGabung, serverTs: rekTanggal, period: sumMonthKey }
+      meta: {
+        kategori: cleanKategori,
+        catatan: catatanGabung,
+        serverTs: rekTanggal,
+        period: sumMonthKey,
+        batasSelisih: batasSelisih,
+        konfirmasiSelisihBesar: konfirmasiSelisihBesar === true
+      }
     }
   };
 }
@@ -2156,6 +2180,19 @@ function dialogInputMeter() {
       ui.alert("❌ Gagal", r.message || "Gagal menyimpan catatan meter.", ui.ButtonSet.OK);
       return;
     }
+    if (!r.alreadyProcessed) {
+      tulisAudit_({
+        username: "sheet-owner",
+        role: "admin",
+        aksi: "saveMeter",
+        entityType: r._audit ? r._audit.entityType : "METER",
+        entityId: id,
+        sebelum: r._audit ? r._audit.sebelum : "",
+        sesudah: r._audit ? r._audit.sesudah : "",
+        alasan: "",
+        meta: { source: "sheet-menu" }
+      });
+    }
     if (typeof clearAllDataCache_ === "function") {
       try { clearAllDataCache_(); } catch (errCache) {}
     }
@@ -2291,6 +2328,19 @@ function dialogPembayaran() {
     if (r && r.success === false) {
       ui.alert("❌ Gagal", r.message, ui.ButtonSet.OK);
       return;
+    }
+    if (!r.alreadyProcessed) {
+      tulisAudit_({
+        username: "sheet-owner",
+        role: "admin",
+        aksi: "processPayment",
+        entityType: r._audit ? r._audit.entityType : "PAYMENT",
+        entityId: r.noTransaksi || id,
+        sebelum: r._audit ? r._audit.sebelum : "",
+        sesudah: r._audit ? r._audit.sesudah : "",
+        alasan: "",
+        meta: { source: "sheet-menu" }
+      });
     }
     if (typeof clearAllDataCache_ === "function") {
       try { clearAllDataCache_(); } catch (errCache) {}
@@ -2575,3 +2625,136 @@ function resetSemuaDataOperasional_(ss) {
     beforeCounts: beforeCounts
   };
 }
+
+function bersihkanFotoArsipLama_(retentionMonths) {
+  var months = Math.max(1, Math.floor(Number(retentionMonths) || 12));
+  var lock = LockService.getScriptLock();
+  var hasLock = false;
+  try {
+    hasLock = lock.tryLock(10000);
+    if (!hasLock) {
+      return { success: false, message: "Server sedang sibuk. Coba lagi sesaat." };
+    }
+
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var allSheets = ss.getSheets();
+    var nowYm = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM").split("-");
+    var nowTotalMonths = parseInt(nowYm[0], 10) * 12 + parseInt(nowYm[1], 10);
+
+    var monthAliases = {
+      januari: 1, jan: 1, january: 1,
+      februari: 2, feb: 2, february: 2,
+      maret: 3, mar: 3, march: 3,
+      april: 4, apr: 4,
+      mei: 5, may: 5,
+      juni: 6, jun: 6, june: 6,
+      juli: 7, jul: 7, july: 7,
+      agustus: 8, agu: 8, ags: 8, aug: 8, august: 8,
+      september: 9, sep: 9, sept: 9,
+      oktober: 10, okt: 10, oct: 10, october: 10,
+      november: 11, nov: 11, nopember: 11,
+      desember: 12, des: 12, dec: 12, december: 12
+    };
+
+    var scannedSheets = 0;
+    var cleanedSheets = [];
+    var deletedPhotos = 0;
+
+    for (var i = 0; i < allSheets.length; i++) {
+      var sh = allSheets[i];
+      var name = sh.getName();
+      if (name.indexOf("ARSIP METER ") !== 0) continue;
+
+      var periodText = name.slice("ARSIP METER ".length).trim();
+      var matchYm = periodText.match(/^(\d{4})[-/\s](\d{1,2})$/);
+      var matchName = periodText.match(/^([A-Za-z]+)\s+(\d{4})$/);
+      var sheetYear = 0;
+      var sheetMonth = 0;
+      if (matchYm) {
+        sheetYear = parseInt(matchYm[1], 10);
+        sheetMonth = parseInt(matchYm[2], 10);
+      } else if (matchName) {
+        sheetYear = parseInt(matchName[2], 10);
+        sheetMonth = monthAliases[matchName[1].toLowerCase()] || 0;
+      }
+      if (!sheetYear || !sheetMonth || sheetMonth < 1 || sheetMonth > 12) continue;
+
+      var ageMonths = nowTotalMonths - (sheetYear * 12 + sheetMonth);
+      if (ageMonths <= months) continue;
+
+      scannedSheets++;
+      var lastRow = sh.getLastRow();
+      if (lastRow < 2 || sh.getMaxColumns() < 11) continue;
+
+      var photoRange = sh.getRange(2, 11, lastRow - 1, 1);
+      var photoVals = photoRange.getValues();
+      var sheetDeleted = 0;
+      for (var r = 0; r < photoVals.length; r++) {
+        var ref = photoVals[r][0];
+        if (!ref) continue;
+        hapusFotoMeterDrive_(ref);
+        photoVals[r][0] = "";
+        deletedPhotos++;
+        sheetDeleted++;
+      }
+      if (sheetDeleted > 0) {
+        photoRange.setValues(photoVals);
+        cleanedSheets.push(name);
+      }
+    }
+
+    if (deletedPhotos > 0) {
+      SpreadsheetApp.flush();
+    }
+
+    tulisAudit_({
+      username: "sheet-owner",
+      role: "admin",
+      aksi: "updateSettings",
+      entityType: "SYSTEM",
+      entityId: "ARSIP_FOTO",
+      sebelum: "",
+      sesudah: {
+        retentionMonths: months,
+        scannedSheets: scannedSheets,
+        cleanedSheets: cleanedSheets,
+        deletedPhotos: deletedPhotos
+      },
+      alasan: "Pembersihan foto arsip meter lebih dari " + months + " bulan",
+      meta: { source: "sheet-menu" }
+    });
+
+    return {
+      success: true,
+      retentionMonths: months,
+      scannedSheets: scannedSheets,
+      cleanedSheets: cleanedSheets,
+      deletedPhotos: deletedPhotos,
+      message: deletedPhotos > 0
+        ? ("Berhasil membersihkan " + deletedPhotos + " foto arsip dari " + cleanedSheets.length + " sheet arsip (>" + months + " bulan). Angka meter tetap utuh.")
+        : ("Tidak ada foto arsip (> " + months + " bulan) yang perlu dibersihkan. Sheet arsip lama diperiksa: " + scannedSheets + ".")
+    };
+  } finally {
+    if (hasLock) {
+      try { lock.releaseLock(); } catch (eRel) {}
+    }
+  }
+}
+
+function dialogBersihkanFotoArsipLama() {
+  var ui = SpreadsheetApp.getUi();
+  var confirm = ui.alert(
+    "🧹 Bersihkan Foto Arsip (>12 Bulan)",
+    "Tindakan ini akan memindahkan file foto Google Drive yang tertaut pada kolom K di sheet ARSIP METER berusia lebih dari 12 bulan ke Trash dan mengosongkan tautan fotonya.\n\nSheet arsip dan angka meter (kolom A:J) TIDAK akan dihapus. Lanjutkan?",
+    ui.ButtonSet.YES_NO
+  );
+  if (confirm !== ui.Button.YES) return;
+
+  var result = bersihkanFotoArsipLama_(12);
+  if (result && result.success) {
+    ui.alert("✅ Selesai", result.message, ui.ButtonSet.OK);
+  } else {
+    ui.alert("❌ Gagal", (result && result.message) || "Gagal membersihkan foto arsip.", ui.ButtonSet.OK);
+  }
+}
+

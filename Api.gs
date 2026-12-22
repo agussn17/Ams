@@ -347,7 +347,8 @@ function doPost(e) {
             authRekon.session.namaLengkap || data.petugas || "Admin",
             data.noTransaksi,
             data.kategori || "",
-            authRekon.session.username || ""
+            authRekon.session.username || "",
+            data.konfirmasiSelisihBesar === true
           )
         : authRekon.response;
     } else if (action === "updateSettings") {
@@ -749,6 +750,55 @@ function clearUserActivityCache_(username) {
   } catch (e) {}
 }
 
+var USER_ROLE_CACHE_TTL_SECONDS = 45;
+
+function clearUserRoleCache_(username) {
+  var cleanUsername = String(username || "").trim().toLowerCase();
+  if (!cleanUsername) return;
+  try {
+    CacheService.getScriptCache().remove("AIR_ROLE_" + cacheKeyHash_(cleanUsername));
+  } catch (e) {}
+}
+
+function getCurrentUserAuthState_(username) {
+  var cleanUsername = String(username || "").trim().toLowerCase();
+  if (!cleanUsername) return { exists: false };
+  var cacheKey = "AIR_ROLE_" + cacheKeyHash_(cleanUsername);
+  try {
+    var cached = CacheService.getScriptCache().get(cacheKey);
+    if (cached) {
+      var parsed = JSON.parse(cached);
+      if (parsed && typeof parsed.exists === "boolean") {
+        return parsed;
+      }
+    }
+  } catch (eCacheRead) {}
+
+  var state = { exists: false };
+  try {
+    var sheetUsers = ensureUsersSheet(SpreadsheetApp.getActiveSpreadsheet());
+    var lastRow = sheetUsers.getLastRow();
+    if (lastRow >= 2) {
+      var rows = sheetUsers.getRange(2, 1, lastRow - 1, 4).getValues();
+      for (var i = 0; i < rows.length; i++) {
+        var rowUser = String(rows[i][1] || "").trim().toLowerCase();
+        if (rowUser && rowUser === cleanUsername) {
+          state = { exists: true, role: normalizeRoleGas_(rows[i][3]) };
+          break;
+        }
+      }
+    }
+  } catch (eRead) {
+    console.error("Gagal membaca status role akun: " + eRead);
+    return { exists: true, transient: true };
+  }
+
+  try {
+    CacheService.getScriptCache().put(cacheKey, JSON.stringify(state), USER_ROLE_CACHE_TTL_SECONDS);
+  } catch (eCachePut) {}
+  return state;
+}
+
 function touchUserActivity(username, forceWrite) {
   var cleanUsername = String(username || "").trim().toLowerCase();
   if (!cleanUsername) return "";
@@ -881,7 +931,7 @@ function verifyPasswordGas(inputPassword, storedCellValue) {
   if (stored.indexOf("sha256:") === 0) {
     return constantTimeEquals_(sha256PrefixedGas_(candidate), stored.toLowerCase());
   }
-  return constantTimeEquals_(candidate, stored);
+  return false;
 }
 
 function validasiPasswordBaru_(password, username) {
@@ -1161,6 +1211,10 @@ function isValidSessionTokenFormat_(token) {
   return SESSION_TOKEN_UUID_REGEX.test(String(token || "").trim());
 }
 
+function getSessionStorageKey_(token) {
+  return SESSION_KEY_PREFIX + cacheKeyHash_(String(token || "").trim());
+}
+
 function getUserSessionIndexKey_(username) {
   return USER_SESSIONS_PREFIX + cacheKeyHash_(String(username || "").trim().toLowerCase());
 }
@@ -1196,12 +1250,28 @@ function cleanupExpiredSessions_() {
             var changed = false;
             for (var j = 0; j < arr.length; j++) {
               var entry = arr[j];
-              if (entry && entry.token && Number(entry.expiresAt) > now) {
-                activeArr.push(entry);
+              var hasRawToken = Boolean(entry && entry.token);
+              var entryTokenHash = entry && entry.tokenHash
+                ? String(entry.tokenHash)
+                : (hasRawToken ? cacheKeyHash_(String(entry.token)) : "");
+              if (hasRawToken) {
+                var legacyRawKey = SESSION_KEY_PREFIX + String(entry.token);
+                props.deleteProperty(legacyRawKey);
+                if (cache) {
+                  try { cache.remove(legacyRawKey); } catch (eRmLeg) {}
+                }
+                changed = true;
+              }
+              if (entry && !hasRawToken && entryTokenHash && Number(entry.expiresAt) > now) {
+                activeArr.push({
+                  tokenHash: entryTokenHash,
+                  createdAt: Number(entry.createdAt) || 0,
+                  expiresAt: Number(entry.expiresAt)
+                });
               } else {
                 changed = true;
-                if (entry && entry.token) {
-                  var expiredKey = SESSION_KEY_PREFIX + entry.token;
+                if (entryTokenHash) {
+                  var expiredKey = SESSION_KEY_PREFIX + entryTokenHash;
                   props.deleteProperty(expiredKey);
                   if (cache) {
                     try { cache.remove(expiredKey); } catch (eRmIdx) {}
@@ -1223,14 +1293,17 @@ function cleanupExpiredSessions_() {
         continue;
       }
       if (k.indexOf(SESSION_KEY_PREFIX) !== 0) continue;
-      var shouldDelete = false;
-      try {
-        var ses = allProps[k] ? JSON.parse(allProps[k]) : null;
-        if (!ses || !ses.expiresAt || ses.expiresAt <= now) {
+      var suffix = k.slice(SESSION_KEY_PREFIX.length);
+      var shouldDelete = SESSION_TOKEN_UUID_REGEX.test(suffix);
+      if (!shouldDelete) {
+        try {
+          var ses = allProps[k] ? JSON.parse(allProps[k]) : null;
+          if (!ses || !ses.expiresAt || ses.expiresAt <= now) {
+            shouldDelete = true;
+          }
+        } catch (eParse) {
           shouldDelete = true;
         }
-      } catch (eParse) {
-        shouldDelete = true;
       }
       if (shouldDelete) {
         props.deleteProperty(k);
@@ -1246,7 +1319,8 @@ function cleanupExpiredSessions_() {
 
 function createSessionToken(userObj) {
   var token = Utilities.getUuid();
-  var key = SESSION_KEY_PREFIX + token;
+  var tokenHash = cacheKeyHash_(token);
+  var key = SESSION_KEY_PREFIX + tokenHash;
   var now = Date.now();
   var expiresAt = now + SESSION_TTL_SECONDS * 1000;
   var targetUsername = String((userObj && userObj.username) || "").trim().toLowerCase();
@@ -1272,14 +1346,25 @@ function createSessionToken(userObj) {
     var activeForUser = [];
     for (var i = 0; i < existingEntries.length; i++) {
       var entry = existingEntries[i];
-      if (entry && entry.token && Number(entry.expiresAt) > now) {
+      if (entry && entry.token) {
+        var legacyKey = SESSION_KEY_PREFIX + String(entry.token);
+        var legacyHashedKey = SESSION_KEY_PREFIX + cacheKeyHash_(String(entry.token));
+        try { props.deleteProperty(legacyKey); } catch (eLegProp) {}
+        try { props.deleteProperty(legacyHashedKey); } catch (eLegHashProp) {}
+        if (cache) {
+          try { cache.remove(legacyKey); } catch (eLegCache) {}
+          try { cache.remove(legacyHashedKey); } catch (eLegHashCache) {}
+        }
+        continue;
+      }
+      if (entry && entry.tokenHash && Number(entry.expiresAt) > now) {
         activeForUser.push({
-          token: String(entry.token),
+          tokenHash: String(entry.tokenHash),
           createdAt: Number(entry.createdAt) || 0,
           expiresAt: Number(entry.expiresAt)
         });
-      } else if (entry && entry.token) {
-        var staleKey = SESSION_KEY_PREFIX + String(entry.token);
+      } else if (entry && entry.tokenHash) {
+        var staleKey = SESSION_KEY_PREFIX + String(entry.tokenHash);
         try { props.deleteProperty(staleKey); } catch (eStaleProp) {}
         if (cache) {
           try { cache.remove(staleKey); } catch (eStaleCache) {}
@@ -1292,14 +1377,14 @@ function createSessionToken(userObj) {
       });
       while (activeForUser.length >= MAX_SESSIONS_PER_USER) {
         var oldest = activeForUser.shift();
-        var oldKey = SESSION_KEY_PREFIX + oldest.token;
+        var oldKey = SESSION_KEY_PREFIX + oldest.tokenHash;
         try { props.deleteProperty(oldKey); } catch (eDelProp) {}
         if (cache) {
           try { cache.remove(oldKey); } catch (eDelCache) {}
         }
       }
     }
-    activeForUser.push({ token: token, createdAt: now, expiresAt: expiresAt });
+    activeForUser.push({ tokenHash: tokenHash, createdAt: now, expiresAt: expiresAt });
 
     if (cache) {
       try {
@@ -1336,7 +1421,8 @@ function lookupSessionByToken_(token) {
   if (!isValidSessionTokenFormat_(cleanToken)) {
     return { session: null, transient: false };
   }
-  var key = SESSION_KEY_PREFIX + cleanToken;
+  var key = getSessionStorageKey_(cleanToken);
+  var legacyKey = SESSION_KEY_PREFIX + cleanToken;
 
   try {
     var cached = CacheService.getScriptCache().get(key);
@@ -1364,6 +1450,12 @@ function lookupSessionByToken_(token) {
         CacheService.getScriptCache().remove(key);
       } catch (errRm) {}
     }
+    if (props.getProperty(legacyKey)) {
+      props.deleteProperty(legacyKey);
+      try {
+        CacheService.getScriptCache().remove(legacyKey);
+      } catch (errRmLeg) {}
+    }
     return { session: null, transient: false };
   } catch (ePropRead) {
     console.error("Gangguan sementara saat membaca sesi: " + ePropRead);
@@ -1378,7 +1470,9 @@ function getSessionByToken(token) {
 function revokeSessionToken(token) {
   var cleanToken = String(token || "").trim();
   if (!isValidSessionTokenFormat_(cleanToken)) return;
-  var key = SESSION_KEY_PREFIX + cleanToken;
+  var tokenHash = cacheKeyHash_(cleanToken);
+  var key = SESSION_KEY_PREFIX + tokenHash;
+  var legacyKey = SESSION_KEY_PREFIX + cleanToken;
   var usernameToPrune = "";
   try {
     var cached = CacheService.getScriptCache().get(key);
@@ -1388,26 +1482,31 @@ function revokeSessionToken(token) {
     }
   } catch (eReadCache) {}
   try {
-    CacheService.getScriptCache().remove(key);
+    var cache = CacheService.getScriptCache();
+    cache.remove(key);
+    cache.remove(legacyKey);
   } catch (e) {}
   try {
     var props = PropertiesService.getScriptProperties();
     if (!usernameToPrune) {
-      var raw = props.getProperty(key);
+      var raw = props.getProperty(key) || props.getProperty(legacyKey);
       if (raw) {
         var parsedRaw = JSON.parse(raw);
         if (parsedRaw && parsedRaw.username) usernameToPrune = parsedRaw.username;
       }
     }
     props.deleteProperty(key);
+    props.deleteProperty(legacyKey);
     if (usernameToPrune) {
       var indexKey = getUserSessionIndexKey_(usernameToPrune);
       var entries = readUserSessionIndex_(props, indexKey);
       var remaining = [];
       for (var i = 0; i < entries.length; i++) {
-        if (entries[i] && String(entries[i].token) !== cleanToken) {
-          remaining.push(entries[i]);
-        }
+        var eItem = entries[i];
+        if (!eItem) continue;
+        if (String(eItem.tokenHash || "") === tokenHash) continue;
+        if (eItem.token && String(eItem.token) === cleanToken) continue;
+        remaining.push(eItem);
       }
       if (remaining.length === 0) {
         props.deleteProperty(indexKey);
@@ -1440,6 +1539,32 @@ function requireAuth(token, requiredRole, skipActivityWrite) {
         success: false,
         authRequired: true,
         message: "Sesi login tidak valid atau telah berakhir. Silakan login kembali."
+      }
+    };
+  }
+  var authState = getCurrentUserAuthState_(session.username);
+  if (authState.transient) {
+    return {
+      ok: false,
+      response: {
+        status: "error",
+        success: false,
+        retryable: true,
+        message: "Layanan verifikasi akun sedang sibuk. Coba lagi sesaat."
+      }
+    };
+  }
+  if (!authState.exists || normalizeRoleGas_(authState.role) !== normalizeRoleGas_(session.role)) {
+    if (skipActivityWrite !== true) {
+      revokeSessionToken(token);
+    }
+    return {
+      ok: false,
+      response: {
+        status: "error",
+        success: false,
+        authRequired: true,
+        message: "Hak akses atau status akun Anda telah berubah. Silakan login kembali."
       }
     };
   }
@@ -1576,11 +1701,23 @@ function revokeSessionsForUsername(username) {
     } catch (eCache) {}
     for (var i = 0; i < entries.length; i++) {
       var entry = entries[i];
-      if (!entry || !entry.token) continue;
-      var k = SESSION_KEY_PREFIX + String(entry.token);
-      try { props.deleteProperty(k); } catch (eDelProp) {}
-      if (cache) {
-        try { cache.remove(k); } catch (errCache) {}
+      if (!entry) continue;
+      if (entry.tokenHash) {
+        var hashedKey = SESSION_KEY_PREFIX + String(entry.tokenHash);
+        try { props.deleteProperty(hashedKey); } catch (eDelHashProp) {}
+        if (cache) {
+          try { cache.remove(hashedKey); } catch (errHashCache) {}
+        }
+      }
+      if (entry.token) {
+        var legacyKey = SESSION_KEY_PREFIX + String(entry.token);
+        var legacyHashedKey = SESSION_KEY_PREFIX + cacheKeyHash_(String(entry.token));
+        try { props.deleteProperty(legacyKey); } catch (eDelProp) {}
+        try { props.deleteProperty(legacyHashedKey); } catch (eDelLegHashProp) {}
+        if (cache) {
+          try { cache.remove(legacyKey); } catch (errCache) {}
+          try { cache.remove(legacyHashedKey); } catch (errLegHashCache) {}
+        }
       }
     }
     props.deleteProperty(indexKey);
@@ -1677,6 +1814,7 @@ function updateUserApi(data, session) {
   }
   sheetUsers.getRange(foundRow, 4).setNumberFormat("@").setValue(nextRole);
   SpreadsheetApp.flush();
+  clearUserRoleCache_(existingUsername);
 
   if (Boolean(newPassword) || nextRole !== existingRole) {
     revokeSessionsForUsername(existingUsername);
@@ -1768,6 +1906,7 @@ function deleteUserApi(data, session) {
 
   sheetUsers.deleteRow(foundRow);
   SpreadsheetApp.flush();
+  clearUserRoleCache_(targetUsername);
 
   revokeSessionsForUsername(targetUsername);
 
@@ -1817,6 +1956,7 @@ function forceLogoutUserApi_(data, actor) {
   revokeSessionsForUsername(foundUsername);
   sheet.getRange(rowIndex, 6).setNumberFormat("@").setValue("Offline");
   clearUserActivityCache_(foundUsername);
+  clearUserRoleCache_(foundUsername);
   SpreadsheetApp.flush();
 
   return {
@@ -4559,3 +4699,99 @@ function onEdit(e) {
     lock.releaseLock();
   }
 }
+
+/**
+ * Reset password akun Admin secara darurat langsung dari editor Apps Script.
+ * JANGAN ekspos fungsi ini ke doGet atau doPost.
+ */
+function resetPasswordAdminDarurat(usernameInput, passwordBaruInput) {
+  var username = String(usernameInput || "").trim();
+  var passwordBaru = String(passwordBaruInput || "");
+  if (!username || !passwordBaru) {
+    return { success: false, message: "Username dan password baru wajib diisi." };
+  }
+  var pwCheck = validasiPasswordBaru_(passwordBaru, username);
+  if (!pwCheck.ok) {
+    return { success: false, message: pwCheck.message };
+  }
+
+  var lock = LockService.getScriptLock();
+  var hasLock = false;
+  try {
+    hasLock = lock.tryLock(10000);
+    if (!hasLock) {
+      return { success: false, message: "Server sedang sibuk. Coba lagi sesaat." };
+    }
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheetUsers = ensureUsersSheet(ss);
+    var rows = sheetUsers.getDataRange().getValues();
+    var foundRow = -1;
+    var foundId = "";
+    var foundUser = "";
+    var foundRole = "";
+
+    for (var i = 1; i < rows.length; i++) {
+      var rowUser = String(rows[i][1] || "").trim();
+      if (rowUser && rowUser.toLowerCase() === username.toLowerCase()) {
+        foundRow = i + 1;
+        foundId = String(rows[i][0] || "").trim();
+        foundUser = rowUser;
+        foundRole = normalizeRoleGas_(rows[i][3]);
+        break;
+      }
+    }
+
+    if (foundRow === -1) {
+      return { success: false, message: "Akun '" + username + "' tidak ditemukan di sheet USERS." };
+    }
+    if (foundRole !== "admin") {
+      return { success: false, message: "Reset darurat hanya diizinkan untuk akun dengan role admin." };
+    }
+
+    var hashedPass = hashPasswordGas(passwordBaru);
+    sheetUsers.getRange(foundRow, 3).setNumberFormat("@").setValue(hashedPass);
+    SpreadsheetApp.flush();
+
+    revokeSessionsForUsername(foundUser);
+    clearUserActivityCache_(foundUser);
+    clearUserRoleCache_(foundUser);
+
+    var userKeyHash = cacheKeyHash_(foundUser);
+    try {
+      var cache = CacheService.getScriptCache();
+      cache.remove("AIR_ROLE_" + userKeyHash);
+      cache.remove("AIR_LOGIN_FAIL_" + userKeyHash);
+      cache.remove("AIR_RESET_FAIL_" + userKeyHash);
+    } catch (eCache) {}
+
+    tulisAudit_({
+      username: "sheet-owner",
+      role: "admin",
+      aksi: "updateUser",
+      entityType: "USER",
+      entityId: foundId || foundUser,
+      sebelum: { username: foundUser, role: "admin" },
+      sesudah: { username: foundUser, role: "admin", passwordChanged: true, emergencyReset: true },
+      alasan: "Reset password Admin darurat dari editor Apps Script",
+      meta: { source: "apps-script-editor" }
+    });
+
+    return {
+      success: true,
+      message: "Password Admin '" + foundUser + "' berhasil direset. Seluruh sesi lama telah dicabut."
+    };
+  } finally {
+    if (hasLock) {
+      try { lock.releaseLock(); } catch (eRel) {}
+    }
+  }
+}
+
+/**
+ * Pemicu sementara untuk reset password Admin darurat dari editor Apps Script.
+ * PENTING: Hapus/kosongkan password di bawah ini SEGERA setelah fungsi selesai dijalankan!
+ */
+function jalankanResetAdminDarurat() {
+  return resetPasswordAdminDarurat("", "");
+}
+

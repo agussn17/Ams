@@ -77,9 +77,10 @@ export const CashReconciliationModal: React.FC<CashReconciliationModalProps> = (
     ? rawBatasSelisih
     : 50000;
   const isOverSelisihLimit = Math.abs(selisih) > batasSelisih;
+  const minAlasanLength = isOverSelisihLimit ? 15 : 10;
   const trimmedKategori = kategori.trim();
   const trimmedAlasan = alasan.trim();
-  const isFormValid = isTargetValid && selisih !== 0 && trimmedKategori.length >= 2 && trimmedAlasan.length >= 10;
+  const isFormValid = isTargetValid && selisih !== 0 && trimmedKategori.length >= 2 && trimmedAlasan.length >= minAlasanLength;
 
   const handleApplyFix = () => {
     setErrorMsg('');
@@ -95,8 +96,12 @@ export const CashReconciliationModal: React.FC<CashReconciliationModalProps> = (
       setErrorMsg('Kategori selisih kas wajib dipilih.');
       return;
     }
-    if (trimmedAlasan.length < 10) {
-      setErrorMsg('Alasan penyesuaian kas wajib diisi minimal 10 karakter.');
+    if (trimmedAlasan.length < minAlasanLength) {
+      setErrorMsg(
+        isOverSelisihLimit
+          ? `Selisih melebihi batas toleransi (${formatRupiah(batasSelisih)}). Alasan penyesuaian kas wajib diisi minimal 15 karakter.`
+          : 'Alasan penyesuaian kas wajib diisi minimal 10 karakter.'
+      );
       return;
     }
 
@@ -243,7 +248,7 @@ export const CashReconciliationModal: React.FC<CashReconciliationModalProps> = (
                   <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" />
                   <span>
                     <strong className="font-bold text-rose-100">Peringatan Selisih Besar:</strong>{' '}
-                    Selisih kas sebesar <strong className="font-mono">{formatRupiah(Math.abs(selisih))}</strong> melebihi batas wajar rekonsiliasi (<strong className="font-mono">{formatRupiah(batasSelisih)}</strong>). Periksa kembali uang fisik dan catatan transaksi sebelum menyimpan penyesuaian.
+                    Selisih kas sebesar <strong className="font-mono">{formatRupiah(Math.abs(selisih))}</strong> melebihi batas wajar rekonsiliasi (<strong className="font-mono">{formatRupiah(batasSelisih)}</strong>). Diperlukan konfirmasi khusus dan alasan minimal <strong>15 karakter</strong> sebelum menyimpan penyesuaian.
                   </span>
                 </div>
               )}
@@ -276,8 +281,8 @@ export const CashReconciliationModal: React.FC<CashReconciliationModalProps> = (
                     <label className="text-[11px] font-semibold text-slate-200">
                       Alasan / Penjelasan Penyesuaian *
                     </label>
-                    <span className={`text-[10px] font-mono ${trimmedAlasan.length >= 10 ? 'text-emerald-400' : 'text-amber-300'}`}>
-                      {trimmedAlasan.length}/10 min
+                    <span className={`text-[10px] font-mono ${trimmedAlasan.length >= minAlasanLength ? 'text-emerald-400' : 'text-amber-300'}`}>
+                      {trimmedAlasan.length}/{minAlasanLength} min
                     </span>
                   </div>
                   <textarea
@@ -287,7 +292,7 @@ export const CashReconciliationModal: React.FC<CashReconciliationModalProps> = (
                       setAlasan(e.target.value);
                       if (errorMsg) setErrorMsg('');
                     }}
-                    placeholder="Jelaskan penyebab selisih kas secara singkat dan jelas (min. 10 karakter)..."
+                    placeholder={`Jelaskan penyebab selisih kas secara singkat dan jelas (min. ${minAlasanLength} karakter)...`}
                     className="w-full bg-slate-950 border border-slate-700 focus:border-cyan-400 rounded-lg px-3 py-2 text-xs text-white outline-none resize-none"
                     required
                   />

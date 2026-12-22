@@ -391,7 +391,7 @@ export function isSafeImageSrc(src?: string | null): string | undefined {
   }
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+    if (parsed.protocol === 'https:') {
       return parsed.toString();
     }
   } catch {

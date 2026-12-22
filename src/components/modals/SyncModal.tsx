@@ -78,32 +78,10 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     message: ''
   });
   const [copiedScript, setCopiedScript] = useState<'setup' | 'code' | 'api' | 'migrasi' | null>(null);
-  const [scriptCodes, setScriptCodes] = useState<{
-    SETUP_GS_CODE: string;
-    CODE_GS_CODE: string;
-    API_GS_CODE: string;
-    MIGRASI_GS_CODE: string;
-  } | null>(null);
+  const [loadingScript, setLoadingScript] = useState<'setup' | 'code' | 'api' | 'migrasi' | null>(null);
+  const [scriptCodes, setScriptCodes] = useState<Partial<Record<'setup' | 'code' | 'api' | 'migrasi', string>>>({});
   const [pushMode, setPushMode] = useState<'append-missing' | 'replace-master'>('append-missing');
   const [confirmPhrase, setConfirmPhrase] = useState('');
-
-  useEffect(() => {
-    if (activeMode !== 'guide' || scriptCodes) return;
-    let cancelled = false;
-    void import('../../utils/appsScriptCode').then((mod) => {
-      if (!cancelled) {
-        setScriptCodes({
-          SETUP_GS_CODE: mod.SETUP_GS_CODE,
-          CODE_GS_CODE: mod.CODE_GS_CODE,
-          API_GS_CODE: mod.API_GS_CODE,
-          MIGRASI_GS_CODE: mod.MIGRASI_GS_CODE
-        });
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeMode, scriptCodes]);
 
   useEffect(() => {
     if (isOpen) {
@@ -127,11 +105,29 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     );
   const totalKas = activePeriodTransactions.reduce((sum, t) => sum + (t.jumlahBayar || 0), 0);
 
-  const handleCopyScript = async (code: string, target: 'setup' | 'code' | 'api' | 'migrasi') => {
-    const ok = await copyTextToClipboard(code);
-    if (ok) {
-      setCopiedScript(target);
-      setTimeout(() => setCopiedScript(null), 2500);
+  const handleCopyScript = async (target: 'setup' | 'code' | 'api' | 'migrasi') => {
+    try {
+      let code = scriptCodes[target];
+      if (code === undefined) {
+        setLoadingScript(target);
+        const mod = await import('../../utils/appsScriptCode');
+        code =
+          target === 'setup'
+            ? await mod.loadSetupGsCode()
+            : target === 'code'
+            ? await mod.loadCodeGsCode()
+            : target === 'api'
+            ? await mod.loadApiGsCode()
+            : await mod.loadMigrasiGsCode();
+        setScriptCodes(prev => ({ ...prev, [target]: code }));
+      }
+      const ok = await copyTextToClipboard(code);
+      if (ok) {
+        setCopiedScript(target);
+        setTimeout(() => setCopiedScript(null), 2500);
+      }
+    } finally {
+      setLoadingScript(null);
     }
   };
 
@@ -761,36 +757,36 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
-                      disabled={!scriptCodes}
-                      onClick={() => scriptCodes && handleCopyScript(scriptCodes.SETUP_GS_CODE, 'setup')}
-                      className="bg-slate-700 hover:bg-slate-600 text-cyan-300 border border-slate-600 text-[11px] font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                      disabled={loadingScript !== null}
+                      onClick={() => void handleCopyScript('setup')}
+                      className="bg-slate-700 hover:bg-slate-600 text-cyan-300 border border-slate-600 text-[11px] font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                     >
-                      {copiedScript === 'setup' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{copiedScript === 'setup' ? 'Setup.gs Tersalin!' : 'Salin Setup.gs'}</span>
+                      {copiedScript === 'setup' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : loadingScript === 'setup' ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedScript === 'setup' ? 'Setup.gs Tersalin!' : loadingScript === 'setup' ? 'Memuat...' : 'Salin Setup.gs'}</span>
                     </button>
                     <button
-                      disabled={!scriptCodes}
-                      onClick={() => scriptCodes && handleCopyScript(scriptCodes.CODE_GS_CODE, 'code')}
-                      className="bg-slate-700 hover:bg-slate-600 text-cyan-300 border border-slate-600 text-[11px] font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                      disabled={loadingScript !== null}
+                      onClick={() => void handleCopyScript('code')}
+                      className="bg-slate-700 hover:bg-slate-600 text-cyan-300 border border-slate-600 text-[11px] font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                     >
-                      {copiedScript === 'code' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{copiedScript === 'code' ? 'Code.gs Tersalin!' : 'Salin Code.gs'}</span>
+                      {copiedScript === 'code' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : loadingScript === 'code' ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedScript === 'code' ? 'Code.gs Tersalin!' : loadingScript === 'code' ? 'Memuat...' : 'Salin Code.gs'}</span>
                     </button>
                     <button
-                      disabled={!scriptCodes}
-                      onClick={() => scriptCodes && handleCopyScript(scriptCodes.API_GS_CODE, 'api')}
-                      className="bg-cyan-600 hover:bg-cyan-500 text-white text-[11px] font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                      disabled={loadingScript !== null}
+                      onClick={() => void handleCopyScript('api')}
+                      className="bg-cyan-600 hover:bg-cyan-500 text-white text-[11px] font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                     >
-                      {copiedScript === 'api' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{copiedScript === 'api' ? 'Api.gs Tersalin!' : 'Salin Api.gs'}</span>
+                      {copiedScript === 'api' ? <Check className="w-3.5 h-3.5" /> : loadingScript === 'api' ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedScript === 'api' ? 'Api.gs Tersalin!' : loadingScript === 'api' ? 'Memuat...' : 'Salin Api.gs'}</span>
                     </button>
                     <button
-                      disabled={!scriptCodes}
-                      onClick={() => scriptCodes && handleCopyScript(scriptCodes.MIGRASI_GS_CODE, 'migrasi')}
-                      className="bg-slate-700 hover:bg-slate-600 text-amber-300 border border-slate-600 text-[11px] font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                      disabled={loadingScript !== null}
+                      onClick={() => void handleCopyScript('migrasi')}
+                      className="bg-slate-700 hover:bg-slate-600 text-amber-300 border border-slate-600 text-[11px] font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                     >
-                      {copiedScript === 'migrasi' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{copiedScript === 'migrasi' ? 'Migrasi.gs Tersalin!' : 'Salin Migrasi.gs'}</span>
+                      {copiedScript === 'migrasi' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : loadingScript === 'migrasi' ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedScript === 'migrasi' ? 'Migrasi.gs Tersalin!' : loadingScript === 'migrasi' ? 'Memuat...' : 'Salin Migrasi.gs'}</span>
                     </button>
                   </div>
                 </div>

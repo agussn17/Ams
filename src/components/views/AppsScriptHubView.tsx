@@ -1,14 +1,22 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Code2,
   Copy,
   Check,
   Download,
   BookOpen,
-  Terminal
+  Terminal,
+  RefreshCw,
+  AlertCircle
 } from 'lucide-react';
 import { Customer, MeterRecord, PaymentTransaction, SystemSettings } from '../../types';
-import { API_GS_CODE, CODE_GS_CODE, MIGRASI_GS_CODE, generateSetupGsCode } from '../../utils/appsScriptCode';
+import {
+  generateSetupGsCode,
+  loadApiGsCode,
+  loadCodeGsCode,
+  loadMigrasiGsCode,
+  loadSetupGsCode
+} from '../../utils/appsScriptCode';
 import { copyTextToClipboard, formatPeriode, formatRupiah } from '../../utils/formatters';
 import { filterTransactionsByPeriod } from '../../utils/periodReports';
 
@@ -29,12 +37,56 @@ export const AppsScriptHubView: React.FC<AppsScriptHubViewProps> = ({
 }) => {
   const [activeFile, setActiveFile] = useState<'setup' | 'code' | 'api' | 'migrasi'>('setup');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [rawCodes, setRawCodes] = useState<Partial<Record<'setup' | 'code' | 'api' | 'migrasi', string>>>({});
+  const [loadingFile, setLoadingFile] = useState<'setup' | 'code' | 'api' | 'migrasi' | null>(null);
+  const [loadError, setLoadError] = useState<string>('');
 
   const displayPeriode = formatPeriode(settings.periodeAktif) || settings.periodeAktif;
 
+  useEffect(() => {
+    if (rawCodes[activeFile] !== undefined) {
+      setLoadError('');
+      return;
+    }
+    let cancelled = false;
+    setLoadingFile(activeFile);
+    setLoadError('');
+
+    const loader =
+      activeFile === 'setup'
+        ? loadSetupGsCode
+        : activeFile === 'code'
+        ? loadCodeGsCode
+        : activeFile === 'api'
+        ? loadApiGsCode
+        : loadMigrasiGsCode;
+
+    void loader()
+      .then((content) => {
+        if (!cancelled) {
+          setRawCodes((prev) => ({ ...prev, [activeFile]: content }));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLoadError('Gagal memuat file skrip. Periksa koneksi internet lalu coba lagi.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingFile(null);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeFile, rawCodes]);
+
   const dynamicSetupCode = useMemo(() => {
-    return generateSetupGsCode(settings, customers, meterRecords, transactions);
-  }, [settings, customers, meterRecords, transactions]);
+    if (!rawCodes.setup) return '';
+    return generateSetupGsCode(rawCodes.setup, settings, customers, meterRecords, transactions);
+  }, [rawCodes.setup, settings, customers, meterRecords, transactions]);
 
   const totalKasTerkini = useMemo(() => {
     return filterTransactionsByPeriod(transactions, displayPeriode)
@@ -58,26 +110,27 @@ export const AppsScriptHubView: React.FC<AppsScriptHubViewProps> = ({
       id: 'code' as const,
       fileName: 'Code.gs',
       desc: 'Backend logika: Menu kustom "💧 AIR System", Cek Sheet USERS, Catat Meter, Revisi Meter, Pembayaran, Pembatalan Kas (Void), dan Tutup Periode.',
-      code: CODE_GS_CODE,
+      code: rawCodes.code || '',
       tag: 'MENU & LOGIKA GOOGLE SHEET'
     },
     {
       id: 'api' as const,
       fileName: 'Api.gs',
       desc: 'Endpoint Web App (doGet / doPost) dengan autentikasi Login (USERS), Token Sesi, Hak Akses (admin/petugas), dan sinkronisasi data.',
-      code: API_GS_CODE,
+      code: rawCodes.api || '',
       tag: 'REST API & KONEKSI HP'
     },
     {
       id: 'migrasi' as const,
       fileName: 'Migrasi.gs',
       desc: 'Skrip migrasi skema V2 yang aman dan idempoten (backup otomatis, header RIWAYAT PEMBAYARAN I:L, sheet AUDIT_LOG, bekukan tarif tercatat, SETTING!B8–B9).',
-      code: MIGRASI_GS_CODE,
+      code: rawCodes.migrasi || '',
       tag: 'MIGRASI SKEMA V2'
     }
   ];
 
   const currentFile = files.find(f => f.id === activeFile)!;
+  const isCurrentFileLoading = loadingFile === activeFile && !currentFile.code;
 
   const handleCopy = async (code: string, id: string) => {
     const ok = await copyTextToClipboard(code);
@@ -232,8 +285,9 @@ export const AppsScriptHubView: React.FC<AppsScriptHubViewProps> = ({
 
             <div className="flex items-center gap-2 shrink-0">
               <button
+                disabled={!currentFile.code || isCurrentFileLoading}
                 onClick={() => handleDownloadFile(currentFile.fileName, currentFile.code)}
-                className="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold text-xs px-3 py-2 rounded-xl flex items-center justify-center gap-1.5 transition-all"
+                className="bg-slate-800 hover:bg-slate-700 disabled:opacity-50 disabled:cursor-not-allowed text-slate-200 border border-slate-700 font-semibold text-xs px-3 py-2 rounded-xl flex items-center justify-center gap-1.5 transition-all"
                 title="Unduh file script"
               >
                 <Download className="w-3.5 h-3.5 text-cyan-400" />
@@ -241,8 +295,9 @@ export const AppsScriptHubView: React.FC<AppsScriptHubViewProps> = ({
               </button>
               
               <button
+                disabled={!currentFile.code || isCurrentFileLoading}
                 onClick={() => handleCopy(currentFile.code, currentFile.id)}
-                className="bg-cyan-600 hover:bg-cyan-500 text-white font-semibold text-xs px-4 py-2 rounded-xl flex items-center justify-center gap-1.5 shadow-md shadow-cyan-600/30 transition-all active:scale-95"
+                className="bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-xs px-4 py-2 rounded-xl flex items-center justify-center gap-1.5 shadow-md shadow-cyan-600/30 transition-all active:scale-95"
               >
                 {copiedKey === currentFile.id ? (
                   <>
@@ -261,9 +316,21 @@ export const AppsScriptHubView: React.FC<AppsScriptHubViewProps> = ({
 
           {/* Pre Code Box */}
           <div className="relative max-h-[520px] overflow-auto p-4 bg-slate-950 text-slate-300 font-mono text-xs leading-relaxed select-all">
-            <pre>
-              <code>{currentFile.code}</code>
-            </pre>
+            {isCurrentFileLoading ? (
+              <div className="py-12 flex items-center justify-center gap-2 text-slate-400 font-sans">
+                <RefreshCw className="w-4 h-4 animate-spin text-cyan-400" />
+                <span>Memuat {currentFile.fileName}...</span>
+              </div>
+            ) : loadError ? (
+              <div className="py-10 flex flex-col items-center justify-center gap-2 text-rose-300 font-sans text-center">
+                <AlertCircle className="w-5 h-5 text-rose-400" />
+                <span>{loadError}</span>
+              </div>
+            ) : (
+              <pre>
+                <code>{currentFile.code}</code>
+              </pre>
+            )}
           </div>
         </div>
       </div>

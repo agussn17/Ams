@@ -1,16 +1,26 @@
 import { Customer, MeterRecord, PaymentTransaction, SystemSettings } from '../types';
 import { formatPeriode, formatTanggal, isRevisionLogMethod } from './formatters';
 
-// Impor langsung dari root project AI Studio agar 100% sinkron
-import SETUP_GS_RAW from '../../Setup.gs?raw';
-import CODE_GS_RAW from '../../Code.gs?raw';
-import API_GS_RAW from '../../Api.gs?raw';
-import MIGRASI_GS_RAW from '../../Migrasi.gs?raw';
+// Dynamic loaders per file agar setiap skrip GAS terpisah menjadi chunk sendiri
+export async function loadSetupGsCode(): Promise<string> {
+  const mod = await import('../../Setup.gs?raw');
+  return mod.default;
+}
 
-export const SETUP_GS_CODE = SETUP_GS_RAW;
-export const CODE_GS_CODE = CODE_GS_RAW;
-export const API_GS_CODE = API_GS_RAW;
-export const MIGRASI_GS_CODE = MIGRASI_GS_RAW;
+export async function loadCodeGsCode(): Promise<string> {
+  const mod = await import('../../Code.gs?raw');
+  return mod.default;
+}
+
+export async function loadApiGsCode(): Promise<string> {
+  const mod = await import('../../Api.gs?raw');
+  return mod.default;
+}
+
+export async function loadMigrasiGsCode(): Promise<string> {
+  const mod = await import('../../Migrasi.gs?raw');
+  return mod.default;
+}
 
 function escapeGsString(value: string): string {
   return String(value ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r?\n/g, ' ');
@@ -105,6 +115,7 @@ function replaceVarArrayAssignment(source: string, varName: string, replacementA
 }
 
 export function generateSetupGsCode(
+  setupRaw: string,
   settings: SystemSettings,
   customers: Customer[],
   meterRecords: MeterRecord[],
@@ -167,7 +178,7 @@ export function generateSetupGsCode(
       ? Math.round(settings.batasSelisihRekonsiliasi)
       : 50000;
 
-  let code = SETUP_GS_RAW
+  let code = setupRaw
     .replace(/\["Tarif Default",\s*\d+\]/, () => `["Tarif Default", ${Number(settings.tarifDefault) || 0}]`)
     .replace(/\["Nama Usaha",\s*"[^"]*"\]/, () => `["Nama Usaha", "${escapeGsString(settings.namaUsaha)}"]`)
     .replace(/\["Periode Aktif",\s*[^\]]+\]/, () => `["Periode Aktif", "${escapeGsString(cleanPeriode)}"]`)

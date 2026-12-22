@@ -12,7 +12,7 @@ interface PeriodeRolloverModalProps {
   pendingSyncCount?: number;
   pendingRevisionCount?: number;
   isSyncing?: boolean;
-  onConfirmRollover: (newPeriodName: string) => void;
+  onConfirmRollover: (newPeriodName: string) => void | Promise<void>;
   onClose: () => void;
 }
 
@@ -44,6 +44,7 @@ export const PeriodeRolloverModal: React.FC<PeriodeRolloverModalProps> = ({
   });
 
   const [confirmedCheck, setConfirmedCheck] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const hasUnsyncedActions =
     (pendingSyncCount || 0) > 0 ||
     Boolean(isSyncing) ||
@@ -52,10 +53,15 @@ export const PeriodeRolloverModal: React.FC<PeriodeRolloverModalProps> = ({
 
   const hasPendingRevisions = (pendingRevisionCount || 0) > 0;
 
-  const handleExecute = (e: React.FormEvent) => {
+  const handleExecute = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newPeriod.trim() || hasUnsyncedActions || hasPendingRevisions) return;
-    onConfirmRollover(newPeriod.trim());
+    if (!newPeriod.trim() || hasUnsyncedActions || hasPendingRevisions || isSubmitting) return;
+    setIsSubmitting(true);
+    try {
+      await onConfirmRollover(newPeriod.trim());
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -176,11 +182,11 @@ export const PeriodeRolloverModal: React.FC<PeriodeRolloverModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={!confirmedCheck || hasUnsyncedActions || hasPendingRevisions}
+              disabled={!confirmedCheck || hasUnsyncedActions || hasPendingRevisions || isSubmitting}
               className="px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-40 disabled:pointer-events-none text-white text-xs font-semibold shadow-md shadow-amber-600/30 transition-all flex items-center gap-1.5"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>Eksekusi Tutup Periode</span>
+              <RefreshCw className={`w-3.5 h-3.5 ${isSubmitting ? 'animate-spin' : ''}`} />
+              <span>{isSubmitting ? 'Memproses...' : 'Eksekusi Tutup Periode'}</span>
             </button>
           </div>
         </form>

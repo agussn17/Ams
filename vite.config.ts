@@ -12,14 +12,14 @@ export default defineConfig(() => {
       },
     },
     build: {
-      target: ['es2018', 'chrome70'],
+      target: ['es2022', 'chrome94'],
       modulePreload: false,
       rollupOptions: {
         output: {
           manualChunks(id) {
             if (id.includes('node_modules')) {
               if (id.includes('exceljs')) return 'vendor-excel';
-              if (id.includes('jspdf') || id.includes('html2canvas')) return 'vendor-pdf';
+              if (id.includes('jspdf')) return 'vendor-pdf';
               if (id.includes('lucide-react')) return 'vendor-icons';
               if (id.includes('react') || id.includes('react-dom')) return 'vendor-react';
             }

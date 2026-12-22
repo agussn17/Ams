@@ -1890,7 +1890,7 @@ export default function App() {
       action: 'processPayment',
       noTransaksi: normalizedTx.noTransaksi,
       idPelanggan: normalizedTx.idPelanggan,
-      jumlahBayar: (tx as any).uangDiterima || normalizedTx.jumlahBayar,
+      jumlahBayar: normalizedTx.jumlahBayar,
       metode: normalizedTx.metode,
       kasir: normalizedTx.kasir || currentUser?.namaLengkap || 'Kasir Web',
       keterangan: normalizedTx.keterangan
@@ -2556,6 +2556,20 @@ export default function App() {
     const adjustment = cleanTarget - activeTotal;
     if (!Number.isFinite(adjustment) || adjustment === 0) return;
 
+    const rawBatasSelisih = settings.batasSelisihRekonsiliasi;
+    const batasSelisih = typeof rawBatasSelisih === 'number' && Number.isFinite(rawBatasSelisih) && rawBatasSelisih >= 0
+      ? Math.round(rawBatasSelisih)
+      : 50000;
+    const isOverSelisihLimit = Math.abs(adjustment) > batasSelisih;
+    if (isOverSelisihLimit && cleanAlasan.length < 15) {
+      showToast(
+        `Selisih melebihi batas toleransi (${formatRupiah(batasSelisih)}). Alasan wajib diisi minimal 15 karakter.`,
+        'error',
+        'Selisih Melebihi Batas'
+      );
+      return;
+    }
+
     const now = new Date();
     const requestId = (typeof crypto !== 'undefined' && 'randomUUID' in crypto
       ? crypto.randomUUID().replace(/-/g, '').slice(0, 8)
@@ -2588,7 +2602,8 @@ export default function App() {
       kategori: cleanKategori,
       alasan: cleanAlasan,
       keterangan,
-      petugas
+      petugas,
+      konfirmasiSelisihBesar: isOverSelisihLimit && cleanAlasan.length >= 15
     });
     showCenterPopup('Rekonsiliasi Kas Tersimpan', `Kas disesuaikan menuju ${formatRupiah(cleanTarget)}`);
   };
@@ -2599,7 +2614,7 @@ export default function App() {
     showToast(`Snapshot laporan periode "${snapshot.periode}" diarsipkan.`, 'success', 'Arsip Tersimpan');
   };
 
-  const handleConfirmRollover = (newPeriodName: string) => {
+  const handleConfirmRollover = async (newPeriodName: string) => {
     if (!requireAdminAction('pergantian periode bulanan')) return;
     if (!requireWritableBackend('menutup periode bulanan')) return;
     if (pendingSyncCount > 0 || isAutoSyncing || hasPendingOfflineActions() || hasInflightActions()) {
@@ -2627,6 +2642,28 @@ export default function App() {
       showToast(`Periode baru harus "${expectedPeriod}".`, 'error', 'Periode Tidak Valid');
       return;
     }
+
+    const hasRemote = Boolean((syncConfig.webAppUrl || '').trim());
+    if (hasRemote) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        showToast('Tutup periode membutuhkan koneksi online agar server Google Sheets dapat mengarsipkan data terlebih dahulu.', 'warning', 'Koneksi Offline');
+        return;
+      }
+      if (!currentUser?.token) {
+        showToast('Sesi login server tidak tersedia. Silakan login ulang secara online sebagai Admin.', 'warning', 'Sesi Diperlukan');
+        return;
+      }
+      const ok = await sendOrQueueAction(syncConfig.webAppUrl, currentUser.token, {
+        action: 'rolloverPeriod',
+        periodeSebelum: settings.periodeAktif,
+        periodeBaru: cleanNewPeriod
+      });
+      if (!ok) {
+        showToast('Tutup periode di server belum selesai atau ditolak. Periode lokal belum dimajukan.', 'warning', 'Tutup Periode Tertunda');
+        return;
+      }
+    }
+
     const closingSnapshot = createSnapshotFromState(settings, customers, meterRecords, transactions, 'rollover');
     setPeriodReports(prev => [closingSnapshot, ...prev.filter(r => r.id !== closingSnapshot.id && r.periode !== closingSnapshot.periode)]);
 
@@ -2640,16 +2677,11 @@ export default function App() {
 
     setMeterRecords(prev => prev.map(m => {
       const newAwal = m.isRecorded ? m.meterKini : m.meterLalu;
-            const unpaidBalance = Math.max(0, m.totalTagihan - (m.terbayar || 0));
+      const unpaidBalance = Math.max(0, m.totalTagihan - (m.terbayar || 0));
       return { ...m, meterLalu: newAwal, meterKini: newAwal, pemakaian: 0, tarif: settings.tarifDefault, biayaAir: 0, tunggakanLalu: unpaidBalance, totalTagihan: unpaidBalance, status: unpaidBalance > 0 ? 'BELUM LUNAS' : 'BELUM INPUT', terbayar: 0, sisaTagihan: unpaidBalance, isRecorded: false, fotoMeter: undefined, fotoUrl: undefined, isRevised: false, revisionCount: 0 };
     }));
 
     setSettings(prev => ({ ...prev, periodeAktif: cleanNewPeriod }));
-    sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
-      action: 'rolloverPeriod',
-      periodeSebelum: settings.periodeAktif,
-      periodeBaru: cleanNewPeriod
-    });
     setIsRolloverModalOpen(false);
     showToast(`Periode beralih ke "${cleanNewPeriod}".`, 'success', 'Pergantian Berhasil');
   };

@@ -398,7 +398,7 @@ export default function App() {
     setIsAutoSyncing(true);
     try {
       let detectedVersion = backendApiVersionRef.current;
-      if (detectedVersion === null || detectedVersion < REQUIRED_API_VERSION || options?.force) {
+      if (detectedVersion === null || detectedVersion < REQUIRED_API_VERSION) {
         detectedVersion = await checkBackendVersion(activeUrl);
       }
 
@@ -814,7 +814,7 @@ export default function App() {
     const activeToken = currentUser?.token || '';
     if (!activeToken || !activeUrl || !/^https?:\/\//i.test(activeUrl)) return;
 
-    const BASE_POLL_MS = 30_000;
+    const BASE_POLL_MS = 8_000;
     const MAX_BACKOFF_MS = 300_000;
     let cancelled = false;
     let timerId: number | null = null;

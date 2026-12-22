@@ -172,9 +172,19 @@ function doPost(e) {
       .setMimeType(ContentService.MimeType.JSON);
   }
 
+  // Layani getAllData terautentikasi SEBELUM LockService agar pembacaan data tidak menahan aksi tulis
+  if (action === "getAllData") {
+    var authAllFast = requireAuth(token, null, true);
+    var allDataRes = authAllFast.ok
+      ? ambilSemuaData(data.periode || "", authAllFast.session, data.includeAllHistory === true)
+      : authAllFast.response;
+    return ContentService.createTextOutput(JSON.stringify(allDataRes))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+
   var lock = LockService.getScriptLock();
   try {
-    lock.waitLock(10000);
+    lock.waitLock(25000);
   } catch (lockErr) {
     return ContentService.createTextOutput(JSON.stringify({
       success: false,
@@ -237,10 +247,6 @@ function doPost(e) {
       var authUpdateCustomer = requireAuth(token, "admin");
       activeSession = authUpdateCustomer.ok ? authUpdateCustomer.session : null;
       res = authUpdateCustomer.ok ? updateCustomerApi(data) : authUpdateCustomer.response;
-    } else if (action === "getAllData") {
-      var authAll = requireAuth(token);
-      activeSession = authAll.ok ? authAll.session : null;
-      res = authAll.ok ? ambilSemuaData(data.periode || "", authAll.session, data.includeAllHistory === true) : authAll.response;
     } else if (action === "getArchivedReports") {
       var authArch = requireAuth(token, "admin");
       activeSession = authArch.ok ? authArch.session : null;
@@ -2677,27 +2683,30 @@ function sinkronkanSemuaDataDariApp(payload) {
     }
   }
 
-  // WAJIB: Buat salinan backup di Drive (password USERS disamarkan) sebelum mengubah sheet; batalkan jika gagal!
-  var stampBackup = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyyMMdd-HHmmss");
-  var backupName = "BACKUP_AIR_" + stampBackup;
-  var backupCopy = null;
-  try {
-    backupCopy = DriveApp.getFileById(ss.getId()).makeCopy(backupName);
-    bersihkanSheetUsersPadaBackup_(backupCopy);
-  } catch (errBackup) {
-    if (backupCopy && backupCopy.setTrashed) {
-      try { backupCopy.setTrashed(true); } catch (eTrashCopy) {}
+  // WAJIB untuk replace-master: Buat salinan backup di Drive (password USERS disamarkan) sebelum mengubah sheet; batalkan jika gagal!
+  var backupName = "";
+  if (mode === "replace-master") {
+    var stampBackup = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyyMMdd-HHmmss");
+    backupName = "BACKUP_AIR_" + stampBackup;
+    var backupCopy = null;
+    try {
+      backupCopy = DriveApp.getFileById(ss.getId()).makeCopy(backupName);
+      bersihkanSheetUsersPadaBackup_(backupCopy);
+    } catch (errBackup) {
+      if (backupCopy && backupCopy.setTrashed) {
+        try { backupCopy.setTrashed(true); } catch (eTrashCopy) {}
+      }
+      return {
+        success: false,
+        status: "error",
+        message: "Sinkronisasi dibatalkan karena gagal membuat backup Google Drive yang aman (" + errBackup + "). Tidak ada data yang diubah."
+      };
     }
-    return {
-      success: false,
-      status: "error",
-      message: "Sinkronisasi dibatalkan karena gagal membuat backup Google Drive yang aman (" + errBackup + "). Tidak ada data yang diubah."
-    };
-  }
-  try {
-    bersihkanBackupDriveLama_(MAX_DRIVE_BACKUPS, MAX_DAILY_BACKUP_DAYS);
-  } catch (errCleanup) {
-    console.error("Gagal membersihkan backup lama: " + errCleanup);
+    try {
+      bersihkanBackupDriveLama_(MAX_DRIVE_BACKUPS, MAX_DAILY_BACKUP_DAYS);
+    } catch (errCleanup) {
+      console.error("Gagal membersihkan backup lama: " + errCleanup);
+    }
   }
 
   // Peta pelanggan untuk validasi silang status pelunasan (single source of truth: tunggakan > 0)
@@ -3050,7 +3059,7 @@ function sinkronkanSemuaDataDariApp(payload) {
 
   SpreadsheetApp.flush();
   var msg = mode === "append-missing"
-    ? "Sinkronisasi tambah data baru selesai (backup: " + backupName + "): +" +
+    ? "Sinkronisasi tambah data baru selesai: +" +
       counts.customersAdded + " pelanggan, +" + counts.metersAdded + " meter, +" + counts.transactionsAdded + " transaksi. Data server yang sudah ada tetap aman."
     : "Sinkronisasi ganti data master selesai (backup: " + backupName + "): " +
       counts.customersReplaced + " pelanggan dan " + counts.metersReplaced + " meter diperbarui. Riwayat pembayaran tidak diubah.";
@@ -3063,11 +3072,11 @@ function sinkronkanSemuaDataDariApp(payload) {
     message: msg,
     _audit: {
       entityType: "SYNC",
-      entityId: backupName,
+      entityId: backupName || mode,
       sebelum: "",
       sesudah: { mode: mode, counts: counts, periodeAktif: cleanPeriode },
       alasan: String(req.alasan || req.reason || (mode === "replace-master" ? "Ganti data master dengan konfirmasi" : "Tambah data baru dari aplikasi")),
-      meta: { backupName: backupName }
+      meta: backupName ? { backupName: backupName } : { mode: mode, backupSkipped: true }
     }
   };
 }
@@ -3352,31 +3361,34 @@ function updateSettingsApi(settings, alasanParam) {
     batasSelisihRekonsiliasi: (isFinite(beforeSelisih) && beforeSelisih >= 0) ? beforeSelisih : 50000
   };
   var frozenRows = 0;
+  var nextVals = beforeVals.map(function(row) { return [row[0]]; });
   if (cfg.tarifDefault !== undefined && Number(cfg.tarifDefault) > 0) {
     var nextTarif = Number(cfg.tarifDefault);
     if (nextTarif !== before.tarifDefault) {
       // Bekukan tarif seluruh baris INPUT METER yang sudah dicatat SEBELUM mengubah SETTING!B1
       frozenRows = bekukanTarifBarisTercatat_(ss, before.tarifDefault || 19000);
     }
-    sheetSetting.getRange("B1").setValue(nextTarif);
+    nextVals[0][0] = nextTarif;
   }
-  if (cfg.namaUsaha !== undefined) sheetSetting.getRange("B2").setValue(safeCell_(String(cfg.namaUsaha)));
-  if (cfg.alamatUsaha !== undefined) sheetSetting.getRange("B4").setValue(safeCell_(String(cfg.alamatUsaha)));
-  if (cfg.kontakHp !== undefined) sheetSetting.getRange("B5").setValue(safeCell_(String(cfg.kontakHp)));
-  if (cfg.catatanStruk !== undefined) sheetSetting.getRange("B6").setValue(safeCell_(String(cfg.catatanStruk)));
-  if (cfg.namaBankRek !== undefined) sheetSetting.getRange("B7").setValue(safeCell_(String(cfg.namaBankRek)));
+  if (cfg.namaUsaha !== undefined) nextVals[1][0] = safeCell_(String(cfg.namaUsaha));
+  // Pertahankan nextVals[2][0] (B3 / periodeAktif) tanpa diubah
+  if (cfg.alamatUsaha !== undefined) nextVals[3][0] = safeCell_(String(cfg.alamatUsaha));
+  if (cfg.kontakHp !== undefined) nextVals[4][0] = safeCell_(String(cfg.kontakHp));
+  if (cfg.catatanStruk !== undefined) nextVals[5][0] = safeCell_(String(cfg.catatanStruk));
+  if (cfg.namaBankRek !== undefined) nextVals[6][0] = safeCell_(String(cfg.namaBankRek));
   if (cfg.batasLonjakan !== undefined && isFinite(Number(cfg.batasLonjakan)) && Number(cfg.batasLonjakan) > 0) {
     if (String(sheetSetting.getRange("A8").getValue() || "").trim() === "") {
       sheetSetting.getRange("A8").setValue("Batas Lonjakan Pemakaian (m³)");
     }
-    sheetSetting.getRange("B8").setValue(Math.round(Number(cfg.batasLonjakan)));
+    nextVals[7][0] = Math.round(Number(cfg.batasLonjakan));
   }
   if (cfg.batasSelisihRekonsiliasi !== undefined && isFinite(Number(cfg.batasSelisihRekonsiliasi)) && Number(cfg.batasSelisihRekonsiliasi) >= 0) {
     if (String(sheetSetting.getRange("A9").getValue() || "").trim() === "") {
       sheetSetting.getRange("A9").setValue("Batas Selisih Rekonsiliasi");
     }
-    sheetSetting.getRange("B9").setValue(Math.round(Number(cfg.batasSelisihRekonsiliasi)));
+    nextVals[8][0] = Math.round(Number(cfg.batasSelisihRekonsiliasi));
   }
+  sheetSetting.getRange("B1:B9").setValues(nextVals);
   SpreadsheetApp.flush();
   var afterVals = sheetSetting.getRange("B1:B9").getValues();
   var afterBatas = Number(afterVals[7][0]);

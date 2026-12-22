@@ -303,6 +303,7 @@ export function flushOfflineActions(
   webAppUrl: string | undefined,
   token: string | undefined
 ): Promise<number> {
+  if (!hasPendingOfflineActions()) return Promise.resolve(0);
   if (activeFlush) return activeFlush;
   const run = () => flushQueue(webAppUrl, token);
   // Web Locks: cegah dua tab mengirim antrean yang sama bersamaan (duplikasi).

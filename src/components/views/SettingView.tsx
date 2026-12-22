@@ -777,7 +777,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
             </div>
             <div className="min-w-0">
               <p className="text-xs font-semibold text-white">Sinkronisasi</p>
-              <p className="text-[11px] text-slate-400 truncate">
+              <p className="text-[11px] text-slate-400 line-clamp-2">
                 {syncConfig.webAppUrl ? 'Terhubung ke Google Sheets' : 'Tarik / Kirim data'}
               </p>
             </div>
@@ -793,7 +793,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
             </div>
             <div className="min-w-0">
               <p className="text-xs font-semibold text-white">Ganti Bulan</p>
-              <p className="text-[11px] text-slate-400 truncate">
+              <p className="text-[11px] text-slate-400 line-clamp-2">
                 Tutup periode {formattedActivePeriode}
               </p>
             </div>
@@ -809,7 +809,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
             </div>
             <div className="min-w-0">
               <p className="text-xs font-semibold text-white">Panduan</p>
-              <p className="text-[11px] text-slate-400 truncate">Alur kerja &amp; revisi</p>
+              <p className="text-[11px] text-slate-400 line-clamp-2">Alur kerja &amp; revisi</p>
             </div>
           </button>
 
@@ -824,7 +824,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
               </div>
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-white">Riwayat Transaksi</p>
-                <p className="text-[11px] text-slate-400 truncate">Log lengkap &amp; pembatalan</p>
+                <p className="text-[11px] text-slate-400 line-clamp-2">Log lengkap &amp; pembatalan</p>
               </div>
             </button>
           )}
@@ -840,7 +840,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
               </div>
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-white">Log Audit Server</p>
-                <p className="text-[11px] text-slate-400 truncate">Jejak perubahan AUDIT_LOG</p>
+                <p className="text-[11px] text-slate-400 line-clamp-2">Jejak perubahan AUDIT_LOG</p>
               </div>
             </button>
           )}
@@ -858,7 +858,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
               </div>
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-white">Install Aplikasi</p>
-                <p className="text-[11px] text-slate-400 truncate">Pasang ke layar utama</p>
+                <p className="text-[11px] text-slate-400 line-clamp-2">Pasang ke layar utama</p>
               </div>
             </button>
           )}
@@ -883,7 +883,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
                 <h3 className="font-semibold text-sm text-white">
                   Profil Usaha &amp; Tarif Air
                 </h3>
-                <p className="text-xs text-slate-400 truncate mt-0.5">
+                <p className="text-xs text-slate-400 line-clamp-2 mt-0.5">
                   Tarif {formatRupiah(settings.tarifDefault)}/m³ · Klik untuk ubah profil &amp; tarif
                 </p>
               </div>
@@ -1119,7 +1119,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
                     <h3 className="font-semibold text-sm text-white">
                       Manajemen Pengguna
                     </h3>
-                    <p className="text-xs text-slate-400 truncate mt-0.5">
+                    <p className="text-xs text-slate-400 line-clamp-2 mt-0.5">
                       {users.length} akun terdaftar · Klik untuk tambah atau kelola user
                     </p>
                   </div>
@@ -1274,7 +1274,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
                   <table className="w-full text-left text-xs text-slate-200">
                     <thead className="bg-slate-900/90 text-[11px] font-semibold text-slate-400 uppercase border-b border-slate-800">
                       <tr>
-                        <th className="py-2.5 px-3">ID</th>
+                        <th className="py-2.5 px-3 sticky left-0 z-20 bg-slate-900">ID</th>
                         <th className="py-2.5 px-3">Username</th>
                         <th className="py-2.5 px-3">Nama Lengkap</th>
                         <th className="py-2.5 px-3 text-center">Role</th>
@@ -1312,7 +1312,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
 
                           return (
                             <tr key={u.id} className="hover:bg-slate-900/60">
-                              <td className="py-2 px-3 font-mono font-semibold text-cyan-400 whitespace-nowrap">
+                              <td className="py-2 px-3 font-mono font-semibold text-cyan-400 whitespace-nowrap sticky left-0 z-10 bg-slate-950">
                                 {u.id}
                               </td>
                               <td className="py-2 px-3 font-mono text-white whitespace-nowrap">
@@ -1364,7 +1364,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
                                     </span>
                                   )
                                 ) : (
-                                  <div className="inline-flex items-center justify-end gap-1.5">
+                                  <div className="inline-flex items-center justify-end gap-2 sm:gap-1.5">
                                     {onUpdateUser && (
                                       <button
                                         type="button"
@@ -1372,7 +1372,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
                                         disabled={isDeletingThis}
                                         title={`Edit ${u.namaLengkap}`}
                                         aria-label={`Edit ${u.username}`}
-                                        className="p-1.5 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-400 border border-cyan-500/30 transition-colors cursor-pointer disabled:opacity-50"
+                                        className="p-2 sm:p-1.5 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-400 border border-cyan-500/30 transition-colors cursor-pointer disabled:opacity-50"
                                       >
                                         <Pencil className="w-3.5 h-3.5" />
                                       </button>
@@ -1400,7 +1400,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
                                             void runForceLogout();
                                           }
                                         }}
-                                        className="p-1.5 rounded-lg bg-slate-800 hover:bg-amber-600/30 text-amber-400 border border-slate-700 hover:border-amber-500/40 disabled:opacity-50 transition-colors cursor-pointer"
+                                        className="p-2 sm:p-1.5 rounded-lg bg-slate-800 hover:bg-amber-600/30 text-amber-400 border border-slate-700 hover:border-amber-500/40 disabled:opacity-50 transition-colors cursor-pointer"
                                         title="Logout Paksa Perangkat Petugas"
                                         aria-label={`Logout paksa ${u.username}`}
                                       >
@@ -1414,7 +1414,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
                                         disabled={isDeletingThis}
                                         title={`Hapus ${u.namaLengkap}`}
                                         aria-label={`Hapus ${u.username}`}
-                                        className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 transition-colors cursor-pointer disabled:opacity-50"
+                                        className="p-2 sm:p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 transition-colors cursor-pointer disabled:opacity-50"
                                       >
                                         {isDeletingThis ? (
                                           <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1455,7 +1455,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
                   <h3 className="font-semibold text-sm text-white">
                     Cadangan Data (Backup JSON)
                   </h3>
-                  <p className="text-xs text-slate-400 truncate mt-0.5">
+                  <p className="text-xs text-slate-400 line-clamp-2 mt-0.5">
                     {customers.length} pelanggan · Ekspor, impor JSON, atau reset data
                   </p>
                 </div>
@@ -1558,7 +1558,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
                   <h3 className="font-semibold text-sm text-white">
                     Pengaturan Google Apps Script URL
                   </h3>
-                  <p className="text-xs text-slate-400 truncate mt-0.5">
+                  <p className="text-xs text-slate-400 line-clamp-2 mt-0.5">
                     {syncConfig.webAppUrl
                       ? 'URL Web App terpasang · Klik untuk ubah atau lihat alat spreadsheet'
                       : 'Opsional · Klik untuk menghubungkan URL Web App Google Sheets'}

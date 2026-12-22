@@ -584,9 +584,13 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
             </span>
           </div>
           <div className="bg-slate-800/80 border border-amber-500/30 p-3 rounded-xl">
-            <span className="text-[10px] text-amber-400 uppercase tracking-wider block">Akses Petugas</span>
+            <span className="text-[10px] text-amber-400 uppercase tracking-wider block">
+              {isPencatat ? 'Akses Pencatat' : 'Akses Petugas'}
+            </span>
             <span className="text-xs text-slate-300 block mt-1.5">
-              Ringkasan total kas &amp; piutang usaha hanya ditampilkan untuk Admin. Daftar transaksi di bawah menampilkan seluruh pembayaran pada periode aktif.
+              {isPencatat
+                ? 'Ringkasan kas, tunggakan, dan riwayat pembayaran tidak ditampilkan untuk akun Pencatat.'
+                : 'Ringkasan total kas & piutang usaha hanya ditampilkan untuk Admin. Daftar transaksi di bawah menampilkan seluruh pembayaran pada periode aktif.'}
             </span>
           </div>
         </div>
@@ -647,15 +651,15 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
           <table className="w-full text-left text-xs text-slate-200">
             <thead className="bg-slate-950/70 font-bold text-slate-400 uppercase tracking-wider border-b border-slate-800">
               <tr>
-                <th className="py-3 px-3 whitespace-nowrap">ID</th>
+                <th className="py-3 px-3 whitespace-nowrap sticky left-0 z-20 bg-slate-950">ID</th>
                 <th className="py-3 px-3 whitespace-nowrap min-w-[130px]">Nama Pelanggan</th>
                 <th className="py-3 px-2.5 text-right whitespace-nowrap">Meter Lalu</th>
                 <th className="py-3 px-2.5 text-right whitespace-nowrap">Meter Kini</th>
                 <th className="py-3 px-2.5 text-right whitespace-nowrap">Pemakaian</th>
-                {!isPencatat && <th className="py-3 px-3 text-right whitespace-nowrap">Biaya Air</th>}
-                <th className="py-3 px-3 text-right whitespace-nowrap">Tunggakan Lalu</th>
+                <th className="py-3 px-3 text-right whitespace-nowrap">Biaya Air</th>
+                {!isPencatat && <th className="py-3 px-3 text-right whitespace-nowrap">Tunggakan Lalu</th>}
                 {!isPencatat && <th className="py-3 px-3 text-right whitespace-nowrap">Total Tagihan</th>}
-                <th className="py-3 px-3 text-right whitespace-nowrap">Terbayar</th>
+                {!isPencatat && <th className="py-3 px-3 text-right whitespace-nowrap">Terbayar</th>}
                 {!isPencatat && <th className="py-3 px-3 text-right whitespace-nowrap">Sisa Piutang</th>}
                 <th className="py-3 px-3 text-center whitespace-nowrap">Status</th>
               </tr>
@@ -663,7 +667,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
             <tbody className="divide-y divide-slate-700/60 font-medium">
               {filteredRecords.length === 0 ? (
                 <tr>
-                  <td colSpan={isPencatat ? 8 : 11} className="py-10 text-center text-slate-400 text-xs">
+                  <td colSpan={isPencatat ? 7 : 11} className="py-10 text-center text-slate-400 text-xs">
                     Tidak ada data laporan yang cocok.
                   </td>
                 </tr>
@@ -676,17 +680,17 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
 
                   return (
                     <tr key={m.id} className="hover:bg-slate-700/30 transition-colors">
-                      <td className="py-3 px-3 font-mono font-bold text-cyan-300">{m.id}</td>
+                      <td className="py-3 px-3 font-mono font-bold text-cyan-300 sticky left-0 z-10 bg-slate-900">{m.id}</td>
                       <td className="py-3 px-3 font-semibold text-white">{m.nama}</td>
                       <td className="py-3 px-2 text-right font-mono text-slate-400">{formatNumber(m.meterLalu)}</td>
                       <td className="py-3 px-2 text-right font-mono text-slate-300">{m.isRecorded ? formatNumber(m.meterKini) : '-'}</td>
                       <td className="py-3 px-2 text-right font-mono font-bold text-cyan-300">
                         {m.pemakaian > 0 ? `${formatNumber(m.pemakaian)} m³` : '-'}
                       </td>
-                      {!isPencatat && <td className="py-3 px-3 text-right font-mono text-slate-200">{formatRupiah(m.biayaAir)}</td>}
-                      <td className="py-3 px-3 text-right font-mono text-amber-400">{formatRupiah(m.tunggakanLalu)}</td>
+                      <td className="py-3 px-3 text-right font-mono text-slate-200">{formatRupiah(m.biayaAir)}</td>
+                      {!isPencatat && <td className="py-3 px-3 text-right font-mono text-amber-400">{formatRupiah(m.tunggakanLalu)}</td>}
                       {!isPencatat && <td className="py-3 px-3 text-right font-mono font-bold text-white">{formatRupiah(m.totalTagihan)}</td>}
-                      <td className="py-3 px-3 text-right font-mono font-semibold text-emerald-400">{formatRupiah(m.terbayar || 0)}</td>
+                      {!isPencatat && <td className="py-3 px-3 text-right font-mono font-semibold text-emerald-400">{formatRupiah(m.terbayar || 0)}</td>}
                       {!isPencatat && <td className="py-3 px-3 text-right font-mono font-bold text-rose-400">{formatRupiah(sisa)}</td>}
                       <td className="py-3 px-3 text-center">
                         <span

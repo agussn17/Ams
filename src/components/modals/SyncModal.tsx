@@ -463,7 +463,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
             <div>
               <div className="flex items-center gap-2">
                 <h3 className="font-bold text-base text-white">Sinkronisasi Google Sheets</h3>
-                <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full flex items-center gap-1 border ${
+                <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full flex items-center gap-1 border whitespace-nowrap shrink-0 ${
                   syncConfig.webAppUrl 
                     ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' 
                     : 'bg-amber-500/15 text-amber-400 border-amber-500/30'

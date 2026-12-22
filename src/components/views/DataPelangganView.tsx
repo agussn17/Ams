@@ -54,6 +54,7 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
   userRole = 'admin'
 }) => {
   const isAdmin = userRole === 'admin';
+  const isPencatat = userRole === 'pencatat';
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'LUNAS' | 'BELUM LUNAS'>('ALL');
   
@@ -298,7 +299,8 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
       tunggakanLalu: meter ? meter.tunggakanLalu : c.tunggakan,
       totalTagihan: meter ? meter.totalTagihan : c.tunggakan,
       namaBankRek: settings.namaBankRek,
-      catatan: settings.catatanStruk
+      catatan: settings.catatanStruk,
+      usageOnly: isPencatat
     });
     safeOpenWhatsApp(msg);
     if (onShowToast) {
@@ -351,7 +353,7 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
           </div>
         ) : (
           <div className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs font-medium text-amber-400 shrink-0">
-            Mode Lihat Data (Petugas)
+            {isPencatat ? 'Mode Lihat Data (Pencatat)' : 'Mode Lihat Data (Petugas)'}
           </div>
         )}
       </div>
@@ -412,10 +414,10 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
           <table className="w-full text-left text-xs sm:text-sm text-slate-200">
             <thead className="bg-slate-950/70 text-[11px] font-bold text-slate-400 uppercase tracking-wider border-b border-slate-800">
               <tr>
-                <th className="py-3.5 px-3 sm:px-4 w-20 whitespace-nowrap">ID</th>
+                <th className="py-3.5 px-3 sm:px-4 w-20 whitespace-nowrap sticky left-0 z-20 bg-slate-950">ID</th>
                 <th className="py-3.5 px-3 sm:px-4 min-w-[140px] whitespace-nowrap">Nama Pelanggan</th>
                 <th className="py-3.5 px-3 sm:px-4 text-right whitespace-nowrap">Meter Awal</th>
-                <th className="py-3.5 px-3 sm:px-4 text-right whitespace-nowrap">Tunggakan</th>
+                {!isPencatat && <th className="py-3.5 px-3 sm:px-4 text-right whitespace-nowrap">Tunggakan</th>}
                 <th className="py-3.5 px-3 sm:px-4 text-center whitespace-nowrap">Status</th>
                 <th className="py-3.5 px-3 sm:px-4 text-center whitespace-nowrap">Aksi Cepat</th>
               </tr>
@@ -423,7 +425,7 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
             <tbody className="divide-y divide-slate-800/80 font-medium">
               {filteredCustomers.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-12 text-center text-slate-400 text-xs">
+                  <td colSpan={isPencatat ? 5 : 6} className="py-12 text-center text-slate-400 text-xs">
                     Tidak ada data pelanggan yang cocok dengan pencarian.
                   </td>
                 </tr>
@@ -434,7 +436,7 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
                     className="hover:bg-slate-800/50 transition-colors group"
                   >
                     {/* ID */}
-                    <td className="py-3 sm:py-3.5 px-3 sm:px-4 font-mono font-bold text-cyan-300 text-xs whitespace-nowrap">
+                    <td className="py-3 sm:py-3.5 px-3 sm:px-4 font-mono font-bold text-cyan-300 text-xs whitespace-nowrap sticky left-0 z-10 bg-slate-900">
                       {c.id}
                     </td>
 
@@ -449,11 +451,13 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
                     </td>
 
                     {/* Tunggakan */}
-                    <td className="py-3 sm:py-3.5 px-3 sm:px-4 text-right font-mono tabular-nums font-bold whitespace-nowrap">
-                      <span className={c.tunggakan > 0 ? 'text-rose-400' : 'text-slate-400'}>
-                        {formatRupiah(c.tunggakan)}
-                      </span>
-                    </td>
+                    {!isPencatat && (
+                      <td className="py-3 sm:py-3.5 px-3 sm:px-4 text-right font-mono tabular-nums font-bold whitespace-nowrap">
+                        <span className={c.tunggakan > 0 ? 'text-rose-400' : 'text-slate-400'}>
+                          {formatRupiah(c.tunggakan)}
+                        </span>
+                      </td>
+                    )}
 
                     {/* Status */}
                     <td className="py-3 sm:py-3.5 px-3 sm:px-4 text-center whitespace-nowrap">
@@ -470,22 +474,22 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
 
                     {/* Actions */}
                     <td className="py-3 sm:py-3.5 px-3 sm:px-4 whitespace-nowrap">
-                      <div className="flex items-center justify-center gap-1.5">
+                      <div className="flex items-center justify-center gap-2 sm:gap-1.5">
                         {/* Input Meter Button */}
                         <button
                           onClick={() => onOpenMeterModal(c.id)}
                           title="Input Meter"
-                          className="p-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-400 transition-colors"
+                          className="p-2 sm:p-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-400 transition-colors"
                         >
                           <Gauge className="w-3.5 h-3.5" />
                         </button>
 
                         {/* Bayar / Cicilan Button */}
-                        {userRole !== 'pencatat' && (
+                        {!isPencatat && (
                           <button
                             onClick={() => onSelectCustomerForPayment(c.id)}
                             title="Catat Pembayaran"
-                            className="p-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 transition-colors"
+                            className="p-2 sm:p-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 transition-colors"
                           >
                             <CreditCard className="w-3.5 h-3.5" />
                           </button>
@@ -495,7 +499,7 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
                         <button
                           onClick={() => handleSendWA(c)}
                           title="Kirim Tagihan via WhatsApp"
-                          className="p-1.5 rounded-lg bg-green-500/15 hover:bg-green-500/25 text-green-400 transition-colors"
+                          className="p-2 sm:p-1.5 rounded-lg bg-green-500/15 hover:bg-green-500/25 text-green-400 transition-colors"
                         >
                           <Send className="w-3.5 h-3.5" />
                         </button>
@@ -506,7 +510,7 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
                             <button
                               onClick={() => handleOpenEdit(c)}
                               title="Edit Pelanggan"
-                              className="p-1.5 rounded-lg bg-slate-700/60 hover:bg-slate-700 text-slate-300 transition-colors"
+                              className="p-2 sm:p-1.5 rounded-lg bg-slate-700/60 hover:bg-slate-700 text-slate-300 transition-colors"
                             >
                               <Edit2 className="w-3.5 h-3.5" />
                             </button>
@@ -515,7 +519,7 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
                             <button
                               onClick={() => handleDelete(c.id, c.nama)}
                               title="Hapus Pelanggan"
-                              className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 transition-colors"
+                              className="p-2 sm:p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 transition-colors"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>

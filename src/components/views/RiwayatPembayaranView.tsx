@@ -514,12 +514,12 @@ export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
                         )}
                       </td>
                       <td className="py-3 px-3 text-center">
-                        <div className="flex items-center justify-center gap-1">
+                        <div className="flex items-center justify-center gap-2 sm:gap-1">
                           {/* Revisi button (Admin only) */}
                           {isAdmin && !isCancelled && (
                             <button
                               onClick={() => handleOpenRevision(t)}
-                              className="p-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 transition-colors"
+                              className="p-2 sm:p-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 transition-colors"
                               title="Revisi Nominal / Kasir / Keterangan"
                             >
                               <Edit3 className="w-3.5 h-3.5" />
@@ -530,7 +530,7 @@ export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
                           {isAdmin && !isCancelled && (
                             <button
                               onClick={() => handleOpenCancelPrompt(t)}
-                              className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 border border-rose-500/30 transition-colors"
+                              className="p-2 sm:p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 border border-rose-500/30 transition-colors"
                               title="Batalkan Transaksi (Void)"
                             >
                               <Ban className="w-3.5 h-3.5" />
@@ -541,7 +541,7 @@ export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
                           <button
                             onClick={() => onPrintReceipt(t)}
                             disabled={isCancelled}
-                            className="p-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-400 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                            className="p-2 sm:p-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-400 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                             title="Cetak Ulang Kwitansi"
                           >
                             <Printer className="w-3.5 h-3.5" />
@@ -551,7 +551,7 @@ export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
                           <button
                             onClick={() => handleSendWA(t)}
                             disabled={isCancelled}
-                            className="p-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                            className="p-2 sm:p-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                             title="Kirim Bukti WA"
                           >
                             <Send className="w-3.5 h-3.5" />

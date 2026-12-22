@@ -336,9 +336,9 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                     {activeCustomer.id} · {activeCustomer.nama}
                   </span>
                 </div>
-                <div className="flex justify-between items-center">
+                <div className="flex flex-wrap justify-between items-baseline gap-x-3 gap-y-0.5">
                   <span className="text-slate-400">Pemakaian ({displayPeriode})</span>
-                  <span className="font-mono tabular-nums text-slate-300">
+                  <span className="font-mono tabular-nums text-slate-300 text-right">
                     {formatNumber(pemakaian)} m³ × {formatRupiah(activeTarif)} = <strong className="text-white">{formatRupiah(biayaAir)}</strong>
                   </span>
                 </div>
@@ -717,7 +717,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                             </span>
                           </td>
                           <td className="py-2.5 px-3 text-center whitespace-nowrap">
-                            <div className="flex items-center justify-center gap-1.5">
+                            <div className="flex items-center justify-center gap-2 sm:gap-1.5">
                               {canRequestRevision && (
                                 hasPendingRev ? (
                                   <span
@@ -744,7 +744,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => onPrintReceipt(tx)}
-                                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-400 transition-colors cursor-pointer"
+                                className="p-2 sm:p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-400 transition-colors cursor-pointer"
                                 title="Cetak Struk"
                               >
                                 <Printer className="w-3.5 h-3.5" />
@@ -752,7 +752,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleSendWA(tx)}
-                                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-400 transition-colors cursor-pointer"
+                                className="p-2 sm:p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-400 transition-colors cursor-pointer"
                                 title="Kirim Kwitansi WA"
                               >
                                 <Send className="w-3.5 h-3.5" />

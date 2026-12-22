@@ -262,6 +262,7 @@ export function generateWhatsAppMessage(params: {
   noTransaksi?: string;
   namaBankRek?: string;
   catatan?: string;
+  usageOnly?: boolean;
 }): string {
   const isBayar = params.jumlahBayar !== undefined && params.jumlahBayar > 0;
   const displayPeriode = formatPeriode(params.periode) || params.periode;
@@ -283,6 +284,22 @@ Total Tagihan  : ${formatRupiah(params.totalTagihan)}
 *Jumlah Bayar  : ${formatRupiah(params.jumlahBayar || 0)}*
 Sisa Tunggakan : *${formatRupiah(params.sisaTunggakan || 0)}*
 Status : *${(params.sisaTunggakan || 0) <= 0 ? 'LUNAS ✅' : 'CICILAN ⏳'}*
+----------------------------------------
+Terima kasih.`;
+  }
+
+  if (params.usageOnly === true) {
+    return `${headerPrefix}*RINCIAN PEMAKAIAN AIR*
+----------------------------------------
+Nama : *${params.namaPelanggan}*
+Periode : *${displayPeriode}*
+----------------------------------------
+Rincian Meter:
+• Meter Lalu : ${formatNumber(params.meterLalu)} m³
+• Meter Kini : ${formatNumber(params.meterKini)} m³
+• Pemakaian : *${formatNumber(params.pemakaian)} m³*
+• Tarif : ${formatRupiah(params.tarif)} / m³
+• Biaya Air : *${formatRupiah(params.biayaAir)}*
 ----------------------------------------
 Terima kasih.`;
   }

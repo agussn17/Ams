@@ -184,6 +184,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     .filter(c => c.tunggakan > 0)
     .sort((a, b) => b.tunggakan - a.tunggakan);
 
+  const unrecordedCustomers = useMemo(
+    () => customersWithSyncedDebt.filter(c => !meterMap.get(String(c.id || '').trim().toUpperCase())?.isRecorded),
+    [customersWithSyncedDebt, meterMap]
+  );
+
   const handleSendReminderWA = (c: Customer) => {
     const meter = meterMap.get(String(c.id || '').trim().toUpperCase());
     const msg = generateWhatsAppMessage({
@@ -199,7 +204,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       tunggakanLalu: meter ? meter.tunggakanLalu : c.tunggakan,
       totalTagihan: meter ? meter.totalTagihan : c.tunggakan,
       namaBankRek: settings.namaBankRek,
-      catatan: settings.catatanStruk
+      catatan: settings.catatanStruk,
+      usageOnly: isPencatat
     });
 
     safeOpenWhatsApp(msg);
@@ -600,10 +606,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     : 'Tugas Hari Ini: Catat Meteran & Pembayaran'}
                 </h3>
                 <p className="text-xs text-slate-400 mt-1">
-                  {unrecordedMetersCount > 0
+                  {totalPelanggan === 0
+                    ? 'Memuat data pelanggan periode ini...'
+                    : unrecordedMetersCount > 0
                     ? `${unrecordedMetersCount} pelanggan belum dicatat meternya`
                     : 'Semua meter pelanggan periode ini sudah tercatat'}
-                  {!isPencatat && (
+                  {!isPencatat && totalPelanggan > 0 && (
                     <>
                       <span className="mx-1.5 text-slate-600">·</span>
                       {belumLunasCount} warga memiliki tagihan berjalan
@@ -657,7 +665,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <Receipt className="w-4 h-4" />
                 </div>
                 <h3 className="font-semibold text-base text-white truncate">
-                  Status Pelunasan
+                  Pelunasan
                 </h3>
               </div>
               <div className="flex items-center gap-2 shrink-0">
@@ -743,7 +751,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </div>
                 <div className="min-w-0">
                   <h3 className="font-semibold text-sm text-white">
-                    Panduan Tugas Petugas
+                    {isPencatat ? 'Panduan Tugas Pencatat' : 'Panduan Tugas Petugas'}
                   </h3>
                   <p className="text-xs text-slate-400 truncate mt-0.5">
                     Klik untuk lihat langkah &amp; tips lapangan
@@ -789,7 +797,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <div>
                     <p className="font-semibold text-white">{isPencatat ? '2. Cek Status Warga' : '3. Cek Tagihan Per Warga'}</p>
                     <p className="text-slate-400 mt-0.5">
-                      Gunakan menu Pelanggan atau daftar di samping untuk melihat rincian per warga.
+                      Gunakan menu Pelanggan atau daftar di bawah untuk melihat rincian per warga.
                     </p>
                   </div>
                 </div>
@@ -826,16 +834,28 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             )}
           </div>
         )}
-        {/* Daftar Pelanggan Menunggak (Tagihan Individu Per Warga — Admin & Petugas) */}
+        {/* Daftar Pelanggan Menunggak (Admin & Petugas) / Meter Belum Dicatat (Pencatat) */}
         <div className="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="font-semibold text-base text-white flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 text-amber-400" />
-                <span>{isAdmin ? 'Daftar Pelanggan Menunggak' : 'Tagihan Individu Warga (Belum Lunas)'}</span>
+                {isPencatat ? (
+                  <Gauge className="w-4 h-4 text-cyan-400" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 text-amber-400" />
+                )}
+                <span>
+                  {isPencatat
+                    ? 'Daftar Meter Belum Dicatat'
+                    : isAdmin
+                    ? 'Daftar Pelanggan Menunggak'
+                    : 'Tagihan Individu Warga (Belum Lunas)'}
+                </span>
               </h3>
               <p className="text-xs text-slate-400 mt-0.5">
-                {isAdmin
+                {isPencatat
+                  ? `Warga yang belum diinput angka meternya periode ${displayPeriode}`
+                  : isAdmin
                   ? 'Diurutkan berdasarkan nilai tunggakan tertinggi'
                   : 'Daftar tagihan per warga untuk penagihan di lapangan'}
               </p>
@@ -877,18 +897,72 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </>
               )}
 
-              <button
-                type="button"
-                onClick={() => onNavigate('pelanggan')}
-                className="text-xs text-cyan-400 hover:text-cyan-300 font-medium flex items-center gap-1 ml-1 cursor-pointer whitespace-nowrap"
-              >
-                <span>Semua Pelanggan</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
+              {isPencatat ? (
+                <button
+                  type="button"
+                  onClick={() => onOpenMeterModal()}
+                  className="text-xs text-cyan-400 hover:text-cyan-300 font-medium flex items-center gap-1 ml-1 cursor-pointer whitespace-nowrap"
+                >
+                  <span>Semua Meter</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('pelanggan')}
+                  className="text-xs text-cyan-400 hover:text-cyan-300 font-medium flex items-center gap-1 ml-1 cursor-pointer whitespace-nowrap"
+                >
+                  <span>Semua Pelanggan</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
           </div>
 
-          {overdueCustomers.length === 0 ? (
+          {isPencatat ? (
+            unrecordedCustomers.length === 0 ? (
+              <div className="py-10 text-center text-slate-400 text-xs border border-dashed border-slate-800 rounded-xl">
+                <CheckCircle2 className="w-8 h-8 text-emerald-400 mx-auto mb-2" />
+                Seluruh pelanggan sudah dicatat meternya pada periode ini.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-800 border border-slate-800 rounded-xl overflow-hidden">
+                {unrecordedCustomers.slice(0, 6).map((c) => (
+                  <div
+                    key={c.id}
+                    className="p-3 sm:px-4 bg-slate-900/50 hover:bg-slate-800/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors"
+                  >
+                    <div className="flex items-start sm:items-center gap-3 min-w-0">
+                      <span className="font-mono text-xs font-bold text-cyan-400 w-11 shrink-0">
+                        {c.id}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="font-medium text-sm text-white break-words">
+                          {c.nama}
+                        </p>
+                        <p className="text-[11px] text-slate-400 font-mono tabular-nums">
+                          Meter Awal: {formatNumber(c.meterAwal)} m³
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0">
+                      <span className="text-[10px] font-semibold uppercase text-amber-400/90">
+                        BELUM INPUT
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onOpenMeterModal(c.id)}
+                        className="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold transition-colors cursor-pointer"
+                      >
+                        Catat
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )
+          ) : overdueCustomers.length === 0 ? (
             <div className="py-10 text-center text-slate-400 text-xs border border-dashed border-slate-800 rounded-xl">
               <CheckCircle2 className="w-8 h-8 text-emerald-400 mx-auto mb-2" />
               Seluruh pelanggan telah melunasi tagihan periode ini.
@@ -936,15 +1010,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         <Send className="w-3.5 h-3.5" />
                       </button>
 
-                      {!isPencatat && (
-                        <button
-                          type="button"
-                          onClick={() => onSelectCustomerForPayment(c.id)}
-                          className="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold transition-colors cursor-pointer"
-                        >
-                          Bayar
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => onSelectCustomerForPayment(c.id)}
+                        className="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold transition-colors cursor-pointer"
+                      >
+                        Bayar
+                      </button>
                     </div>
                   </div>
                 );

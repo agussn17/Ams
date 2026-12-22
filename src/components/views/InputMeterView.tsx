@@ -329,7 +329,8 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
       tunggakanLalu: rec.tunggakanLalu,
       totalTagihan: rec.totalTagihan,
       namaBankRek: settings.namaBankRek,
-      catatan: settings.catatanStruk
+      catatan: settings.catatanStruk,
+      usageOnly: isPencatat
     });
     safeOpenWhatsApp(msg);
     if (onShowToast) {
@@ -794,14 +795,18 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
                 <span>Biaya Pemakaian</span>
                 <span className="font-mono tabular-nums font-semibold text-white">{formatRupiah(biayaAir)}</span>
               </div>
-              <div className="flex justify-between text-slate-300">
-                <span>Tunggakan Sebelumnya</span>
-                <span className="font-mono tabular-nums font-semibold text-rose-400">{formatRupiah(tunggakanLalu)}</span>
-              </div>
-              <div className="border-t border-slate-800 pt-2 flex justify-between items-center text-sm font-bold">
-                <span className="text-white">Total Tagihan</span>
-                <span className="font-mono tabular-nums text-cyan-400 text-base">{formatRupiah(totalTagihan)}</span>
-              </div>
+              {!isPencatat && (
+                <>
+                  <div className="flex justify-between text-slate-300">
+                    <span>Tunggakan Sebelumnya</span>
+                    <span className="font-mono tabular-nums font-semibold text-rose-400">{formatRupiah(tunggakanLalu)}</span>
+                  </div>
+                  <div className="border-t border-slate-800 pt-2 flex justify-between items-center text-sm font-bold">
+                    <span className="text-white">Total Tagihan</span>
+                    <span className="font-mono tabular-nums text-cyan-400 text-base">{formatRupiah(totalTagihan)}</span>
+                  </div>
+                </>
+              )}
             </div>
 
             <button
@@ -924,15 +929,15 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
               <table className="w-full text-left text-xs text-slate-200">
                 <thead className="bg-slate-950 font-semibold text-slate-400 uppercase tracking-wider border-b border-slate-800">
                   <tr>
+                    <th className="py-3 px-3 sticky left-0 z-20 bg-slate-950 whitespace-nowrap">ID</th>
                     <th className="py-3 px-3">Status</th>
-                    <th className="py-3 px-2">ID</th>
                     <th className="py-3 px-3">Nama</th>
                     <th className="py-3 px-2 text-right">Lalu</th>
                     <th className="py-3 px-2 text-right">Kini</th>
                     <th className="py-3 px-2 text-right">Pakai</th>
                     <th className="py-3 px-2 text-right">Biaya</th>
-                    <th className="py-3 px-2 text-right">Tunggakan</th>
-                    <th className="py-3 px-3 text-right">Total</th>
+                    {!isPencatat && <th className="py-3 px-2 text-right">Tunggakan</th>}
+                    {!isPencatat && <th className="py-3 px-3 text-right">Total</th>}
                     <th className="py-3 px-2 text-center">Foto</th>
                     <th className="py-3 px-2 text-center">Aksi</th>
                   </tr>
@@ -940,7 +945,7 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
                 <tbody className="divide-y divide-slate-800/80">
                   {filteredRecords.length === 0 ? (
                     <tr>
-                      <td colSpan={11} className="py-12 text-center text-slate-400 text-xs">
+                      <td colSpan={isPencatat ? 9 : 11} className="py-12 text-center text-slate-400 text-xs">
                         Tidak ada data meter yang sesuai dengan filter.
                       </td>
                     </tr>
@@ -957,6 +962,9 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
                             m.id === selectedCustomerId ? 'bg-cyan-500/10' : ''
                           }`}
                         >
+                          <td className="py-2.5 px-3 font-mono font-bold text-cyan-400 whitespace-nowrap sticky left-0 z-10 bg-slate-900">
+                            {m.id}
+                          </td>
                           <td className="py-2.5 px-3 whitespace-nowrap">
                             <div className="flex flex-col gap-0.5">
                               {isRecorded ? (
@@ -984,9 +992,6 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
                               )}
                             </div>
                           </td>
-                          <td className="py-2.5 px-2 font-mono font-bold text-cyan-400 whitespace-nowrap">
-                            {m.id}
-                          </td>
                           <td className="py-2.5 px-3 font-medium text-white whitespace-nowrap">
                             {m.nama}
                           </td>
@@ -1002,18 +1007,22 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
                           <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-200 whitespace-nowrap">
                             {formatRupiah(m.biayaAir)}
                           </td>
-                          <td className="py-2.5 px-2 text-right font-mono tabular-nums text-rose-400 whitespace-nowrap">
-                            {formatRupiah(m.tunggakanLalu)}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-white whitespace-nowrap">
-                            {formatRupiah(m.totalTagihan)}
-                          </td>
+                          {!isPencatat && (
+                            <td className="py-2.5 px-2 text-right font-mono tabular-nums text-rose-400 whitespace-nowrap">
+                              {formatRupiah(m.tunggakanLalu)}
+                            </td>
+                          )}
+                          {!isPencatat && (
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-white whitespace-nowrap">
+                              {formatRupiah(m.totalTagihan)}
+                            </td>
+                          )}
                           <td className="py-2.5 px-2 text-center" onClick={(e) => e.stopPropagation()}>
                             {photoSrc ? (
                               <button
                                 type="button"
                                 onClick={() => setActivePhotoModal(photoSrc)}
-                                className="p-1.5 rounded-lg bg-slate-800 text-cyan-300 hover:bg-slate-700 transition-colors inline-flex items-center justify-center cursor-pointer"
+                                className="p-2 sm:p-1.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 dark:hover:bg-emerald-500/25 transition-colors inline-flex items-center justify-center cursor-pointer"
                                 title="Lihat Foto Meteran"
                               >
                                 <ImageIcon className="w-3.5 h-3.5" />
@@ -1023,7 +1032,7 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
                             )}
                           </td>
                           <td className="py-2.5 px-2 text-center" onClick={(e) => e.stopPropagation()}>
-                            <div className="flex items-center justify-center gap-1">
+                            <div className="flex items-center justify-center gap-2 sm:gap-1">
                               {isRecorded ? (
                                 isAdmin ? (
                                   <button
@@ -1070,7 +1079,7 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleSendWA(m)}
-                                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-400 transition-colors cursor-pointer"
+                                className="p-2 sm:p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-400 transition-colors cursor-pointer"
                                 title="Kirim WA Tagihan"
                               >
                                 <Send className="w-3 h-3" />
@@ -1079,7 +1088,7 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => onSelectCustomerForPayment(m.id)}
-                                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-400 transition-colors cursor-pointer"
+                                  className="p-2 sm:p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-400 transition-colors cursor-pointer"
                                   title="Bayar"
                                 >
                                   <CreditCard className="w-3 h-3" />

@@ -245,17 +245,33 @@
   .no-print {
     display: none !important;
   }
-  @supports not selector(:has(*)) {
-    #printable-report {
-      position: absolute !important;
-      left: 0 !important;
-      top: 0 !important;
-      width: 100% !important;
-      max-width: 100% !important;
-      margin: 0 !important;
-      padding: 10px !important;
-      background: white !important;
-      color: black !important;
-    }
+  body.printing-report {
+    height: auto !important;
+    overflow: visible !important;
+    background: white !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+  body.printing-report > :not(.print-report-backdrop) {
+    display: none !important;
+  }
+  body.printing-report .print-report-backdrop,
+  body.printing-report .print-report-shell,
+  body.printing-report .print-report-scroll {
+    position: static !important;
+    display: block !important;
+    width: 100% !important;
+    max-width: none !important;
+    height: auto !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    background: white !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    transform: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
   }
 }

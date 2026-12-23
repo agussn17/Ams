@@ -38,6 +38,26 @@ import {
 import { buildAllPeriodReports, filterTransactionsByPeriod } from '../../utils/periodReports';
 import { ReportPrintModal } from '../modals/ReportPrintModal';
 
+export function resolveReportRecordRemainingBalance(
+  m: MeterRecord,
+  cust: Customer | undefined,
+  isActivePeriod: boolean
+): number {
+  if (isActivePeriod) {
+    if (cust && cust.tunggakan !== undefined && cust.tunggakan !== null && Number.isFinite(Number(cust.tunggakan))) {
+      return Math.max(0, Number(cust.tunggakan) || 0);
+    }
+    if (m.sisaTagihan !== undefined && m.sisaTagihan !== null && Number.isFinite(Number(m.sisaTagihan))) {
+      return Math.max(0, Number(m.sisaTagihan) || 0);
+    }
+    return Math.max(0, Number(m.totalTagihan) || 0);
+  }
+  // Arsip periode lampau: pertahankan prioritas data arsip periode tersebut
+  return cust
+    ? Math.max(0, Number(cust.tunggakan) || 0)
+    : Math.max(0, Number(m.sisaTagihan ?? m.totalTagihan ?? 0) || 0);
+}
+
 interface LaporanViewProps {
   settings: SystemSettings;
   customers: Customer[];
@@ -169,16 +189,26 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
   const totalPembayaranMasuk = paymentTxs.reduce((acc, t) => acc + (t.jumlahBayar || 0), 0);
   const totalPenyesuaianKas = reconciliationTxs.reduce((acc, t) => acc + (t.jumlahBayar || 0), 0);
   const totalKasMasuk = totalPembayaranMasuk + totalPenyesuaianKas;
+  const isActivePeriod = selectedReport.source === 'active';
+  const activeMeterMap = useMemo(() => {
+    const map = new Map<string, MeterRecord>();
+    activeMeters.forEach(m => {
+      const key = String(m.id || '').trim().toUpperCase();
+      if (key && !map.has(key)) map.set(key, m);
+    });
+    return map;
+  }, [activeMeters]);
+
   const totalSisaPiutang = activeMeters.reduce((acc, m) => {
     const cust = activeCustomerMap.get(String(m.id || '').trim().toUpperCase());
-    const sisa = cust ? Math.max(0, cust.tunggakan || 0) : Math.max(0, m.sisaTagihan ?? m.totalTagihan ?? 0);
+    const sisa = resolveReportRecordRemainingBalance(m, cust, isActivePeriod);
     return acc + sisa;
   }, 0);
 
   const getRecordStatus = (m: MeterRecord): 'LUNAS' | 'BELUM LUNAS' | 'BELUM INPUT' => {
     const targetUpper = String(m.id || '').trim().toUpperCase();
     const cust = activeCustomerMap.get(targetUpper);
-    const sisa = cust ? cust.tunggakan : (m.sisaTagihan ?? m.totalTagihan);
+    const sisa = resolveReportRecordRemainingBalance(m, cust, isActivePeriod);
     if (sisa > 0) return 'BELUM LUNAS';
     return m.isRecorded ? 'LUNAS' : 'BELUM INPUT';
   };
@@ -263,10 +293,21 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
     );
   };
 
+  const summaryCustomersForWA = useMemo(() => {
+    if (!isActivePeriod) return activeCustomers;
+    return activeCustomers.map(c => {
+      const m = activeMeterMap.get(String(c.id || '').trim().toUpperCase());
+      const effectiveTunggakan = m
+        ? resolveReportRecordRemainingBalance(m, c, true)
+        : Math.max(0, Number(c.tunggakan) || 0);
+      return { ...c, tunggakan: effectiveTunggakan };
+    });
+  }, [activeCustomers, activeMeterMap, isActivePeriod]);
+
   const handleCopyGroupWhatsApp = async () => {
     if (!isAdmin) return;
     const text = generateGroupSummaryWhatsApp(
-      activeCustomers.map(c => ({
+      summaryCustomersForWA.map(c => ({
         nama: c.nama,
         totalTagihan: c.tunggakan,
         sisaTagihan: c.tunggakan
@@ -285,7 +326,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
   const handleShareGroupWhatsApp = () => {
     if (!isAdmin) return;
     const text = generateGroupSummaryWhatsApp(
-      activeCustomers.map(c => ({
+      summaryCustomersForWA.map(c => ({
         nama: c.nama,
         totalTagihan: c.tunggakan,
         sisaTagihan: c.tunggakan
@@ -675,7 +716,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
                 filteredRecords.map((m) => {
                   const targetUpper = String(m.id || '').trim().toUpperCase();
                   const cust = activeCustomerMap.get(targetUpper);
-                  const sisa = cust ? cust.tunggakan : (m.sisaTagihan ?? m.totalTagihan);
+                  const sisa = resolveReportRecordRemainingBalance(m, cust, isActivePeriod);
                   const rowStatus = getRecordStatus(m);
 
                   return (

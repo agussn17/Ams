@@ -38,7 +38,7 @@ self.addEventListener('install', (event) => {
       caches
         .open(PAGE_CACHE)
         .then((cache) => cache.add('/').catch(() => {}))
-    ]).then(() => self.skipWaiting())
+    ])
   );
 });
 

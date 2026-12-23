@@ -18,7 +18,7 @@ import {
 import { ArchivedPeriodReport, GoogleSyncConfig, Customer, MeterRecord, PaymentTransaction, SystemSettings, UserRole } from '../../types';
 import { copyTextToClipboard, formatPeriode, formatTanggal, formatRupiah, isValidGasWebAppUrl } from '../../utils/formatters';
 import { filterTransactionsByPeriod } from '../../utils/periodReports';
-import { flushOfflineActions, hasPendingOfflineActions } from '../../utils/offlineSync';
+import { flushOfflineActions, hasAnyPendingOfflineActions } from '../../utils/offlineSync';
 import { useModalDialog } from '../../hooks/useModalDialog';
 
 interface SyncModalProps {
@@ -177,11 +177,11 @@ export const SyncModal: React.FC<SyncModalProps> = ({
         await flushOfflineActions(targetUrl, authToken);
       }
 
-      if (hasPendingOfflineActions()) {
+      if (hasAnyPendingOfflineActions()) {
         setSyncStatus({
           type: 'warning',
           title: 'Antrean Offline Belum Terkirim',
-          message: 'Masih ada data offline yang belum tersinkronisasi ke server. Pastikan koneksi internet stabil dan coba lagi agar data lokal tidak tertimpa.'
+          message: 'Masih ada data offline (termasuk antrean akun lain atau item tanpa pemilik yang dikarantina) yang belum tersinkronisasi ke server. Selesaikan atau periksa antrean terlebih dahulu agar data lokal tidak tertimpa.'
         });
         return;
       }
@@ -284,11 +284,11 @@ export const SyncModal: React.FC<SyncModalProps> = ({
       });
       return;
     }
-    if (hasPendingOfflineActions()) {
+    if (hasAnyPendingOfflineActions()) {
       setSyncStatus({
         type: 'warning',
         title: 'Antrean Offline Belum Terkirim',
-        message: 'Masih ada perubahan offline yang menunggu sinkronisasi. Selesaikan atau kirim antrean offline terlebih dahulu sebelum mengunggah data ke Google Spreadsheet.'
+        message: 'Masih ada perubahan offline (termasuk antrean akun lain atau item tanpa pemilik yang dikarantina) yang menunggu sinkronisasi. Selesaikan atau periksa antrean terlebih dahulu sebelum mengunggah data ke Google Spreadsheet.'
       });
       return;
     }

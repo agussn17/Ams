@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   CreditCard,
   Search,
@@ -23,7 +23,7 @@ import {
   safeOpenWhatsApp
 } from '../../utils/formatters';
 import { filterTransactionsByPeriod, getTxMonthKey, periodNameToKey } from '../../utils/periodReports';
-import { loadOfflineQueue } from '../../utils/offlineSync';
+import { loadOfflineQueue, OFFLINE_QUEUE_CHANGED_EVENT } from '../../utils/offlineSync';
 import { PaymentRevisionModal } from '../modals/PaymentRevisionModal';
 
 interface PembayaranViewProps {
@@ -41,6 +41,9 @@ interface PembayaranViewProps {
   }) => void;
   settings: SystemSettings;
   onProcessPayment: (transaction: PaymentTransaction) => void;
+  lastConfirmedPayment?: PaymentTransaction | null;
+  onClearLastConfirmedPayment?: () => void;
+  isSubmittingPayment?: boolean;
   selectedCustomerId?: string;
   onPrintReceipt: (transaction: PaymentTransaction) => void;
   onNavigateToHistory?: () => void;
@@ -57,6 +60,9 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
   onSubmitRevisionRequest,
   settings,
   onProcessPayment,
+  lastConfirmedPayment = null,
+  onClearLastConfirmedPayment,
+  isSubmittingPayment = false,
   selectedCustomerId: initialId,
   onPrintReceipt,
   onNavigateToHistory,
@@ -138,6 +144,36 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
   const [kasir, setKasir] = useState(currentUserName || 'Admin Air');
   const [keterangan, setKeterangan] = useState('Pembayaran Air');
   const [lastTransaction, setLastTransaction] = useState<PaymentTransaction | null>(null);
+  const [queueVersion, setQueueVersion] = useState(0);
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const prevSelectedIdRef = useRef<string>(selectedId);
+
+  useEffect(() => {
+    const bumpQueue = () => setQueueVersion(v => v + 1);
+    const handleOnline = () => { setIsOnline(true); bumpQueue(); };
+    const handleOffline = () => { setIsOnline(false); bumpQueue(); };
+    window.addEventListener(OFFLINE_QUEUE_CHANGED_EVENT, bumpQueue);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener(OFFLINE_QUEUE_CHANGED_EVENT, bumpQueue);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
+  const queuedTxIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of loadOfflineQueue()) {
+      const noTx = item.payload?.noTransaksi;
+      if (typeof noTx === 'string' && noTx.trim()) {
+        ids.add(noTx.trim());
+      }
+    }
+    return ids;
+  }, [queueVersion]);
 
   useEffect(() => {
     if (currentUserName) {
@@ -147,8 +183,35 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
 
   useEffect(() => {
     setInputBayar(String(sisaBelumDibayar));
-    setLastTransaction(null);
   }, [selectedId, sisaBelumDibayar]);
+
+  useEffect(() => {
+    if (prevSelectedIdRef.current !== selectedId) {
+      prevSelectedIdRef.current = selectedId;
+      setLastTransaction(null);
+      onClearLastConfirmedPayment?.();
+    }
+  }, [selectedId, onClearLastConfirmedPayment]);
+
+  useEffect(() => {
+    if (!lastConfirmedPayment) {
+      setLastTransaction(null);
+      return;
+    }
+    if (lastConfirmedPayment.idPelanggan === selectedId) {
+      setLastTransaction(lastConfirmedPayment);
+    }
+  }, [lastConfirmedPayment, selectedId]);
+
+  useEffect(() => {
+    if (!lastTransaction) return;
+    const stillExists = transactions.some(t => t.noTransaksi === lastTransaction.noTransaksi && !t.isCancelled);
+    if (!stillExists) {
+      setLastTransaction(null);
+      onClearLastConfirmedPayment?.();
+    }
+  }, [transactions, lastTransaction, onClearLastConfirmedPayment]);
+
   const numBayar = Number(inputBayar) || 0;
   const kembalian = Math.max(0, numBayar - sisaBelumDibayar);
   const sisaTunggakan = Math.max(0, sisaBelumDibayar - numBayar);
@@ -156,7 +219,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
 
   const handleSubmitPayment = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeCustomer) return;
+    if (!activeCustomer || isSubmittingPayment) return;
     if (numBayar <= 0) {
       if (onShowToast) {
         onShowToast('Jumlah pembayaran harus lebih besar dari Rp 0!', 'warning', 'Nominal Pembayaran');
@@ -195,8 +258,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
       ...(numBayar > diterapkan ? { uangDiterima: numBayar } : {})
     };
 
-        onProcessPayment(newTx);
-    setLastTransaction(newTx);
+    onProcessPayment(newTx);
   };
 
   const handleSendWA = (tx: PaymentTransaction) => {
@@ -497,11 +559,11 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
 
             <button
               type="submit"
-              disabled={sisaBelumDibayar <= 0 || numBayar <= 0}
+              disabled={sisaBelumDibayar <= 0 || numBayar <= 0 || isSubmittingPayment}
               className="w-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold py-3 px-4 rounded-xl flex items-center justify-center gap-2 transition-colors text-sm cursor-pointer"
             >
               <CheckCircle2 className="w-4 h-4" />
-              <span>Simpan Pembayaran</span>
+              <span>{isSubmittingPayment ? 'Menyimpan Pembayaran...' : 'Simpan Pembayaran'}</span>
             </button>
           </form>
         </div>
@@ -517,7 +579,10 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                 </h3>
                 <button
                   type="button"
-                  onClick={() => setLastTransaction(null)}
+                  onClick={() => {
+                    setLastTransaction(null);
+                    onClearLastConfirmedPayment?.();
+                  }}
                   className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
                   title="Tutup Struk"
                 >
@@ -529,10 +594,8 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
                 id="preview-receipt"
                 className="bg-slate-950 p-4 rounded-xl border border-slate-800 font-mono text-xs text-slate-200 space-y-2"
               >
-                {lastTransaction.isOfflineCreated && (
-                  (typeof navigator !== 'undefined' && !navigator.onLine) ||
-                  loadOfflineQueue().some(item => item.payload?.noTransaksi === lastTransaction.noTransaksi)
-                ) && (
+                {(queuedTxIds.has(String(lastTransaction.noTransaksi || '').trim()) ||
+                  (Boolean(lastTransaction.isOfflineCreated) && !isOnline)) && (
                   <div className="text-[10px] font-bold text-amber-300 bg-amber-500/15 border border-amber-500/40 px-2 py-1 rounded text-center">
                     STRUK SEMENTARA (OFFLINE — MENUNGGU SINKRONISASI)
                   </div>

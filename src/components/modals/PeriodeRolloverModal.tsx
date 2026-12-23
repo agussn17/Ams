@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { RefreshCw, X, AlertTriangle } from 'lucide-react';
 import { Customer, MeterRecord, SystemSettings } from '../../types';
 import { formatPeriode } from '../../utils/formatters';
-import { hasInflightActions, hasPendingOfflineActions } from '../../utils/offlineSync';
+import { hasAnyPendingOfflineActions, hasInflightActions } from '../../utils/offlineSync';
 import { useModalDialog } from '../../hooks/useModalDialog';
 
 interface PeriodeRolloverModalProps {
@@ -48,7 +48,7 @@ export const PeriodeRolloverModal: React.FC<PeriodeRolloverModalProps> = ({
   const hasUnsyncedActions =
     (pendingSyncCount || 0) > 0 ||
     Boolean(isSyncing) ||
-    hasPendingOfflineActions() ||
+    hasAnyPendingOfflineActions() ||
     hasInflightActions();
 
   const hasPendingRevisions = (pendingRevisionCount || 0) > 0;

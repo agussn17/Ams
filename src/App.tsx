@@ -30,9 +30,11 @@ import { createSnapshotFromState, filterTransactionsByPeriod, getTxMonthKey, per
 import { formatPeriode, formatTanggal, formatRupiah, formatNumber, isRevisionLogMethod } from './utils/formatters';
 import { hashPasswordLocal, normalizeUserRole, validateNewPassword, verifyLocalUserPassword } from './utils/auth';
 import {
-  sendOrQueueAction, flushOfflineActions, setOfflineContext, hasPendingOfflineActions,
-  hasInflightActions, clearOfflineDeadLetters, clearOfflineQueue, loadDeadLetters,
-  loadOfflineQueue, getPendingOfflineCountForCurrentUser,
+  sendOrQueueAction, sendOrQueueActionWithResult, flushOfflineActions, setOfflineContext, hasPendingOfflineActions,
+  hasAnyPendingOfflineActions, hasInflightActions, clearOfflineDeadLetters, clearOfflineQueue,
+  loadOfflineQueue, getPendingOfflineCountForCurrentUser, getDeadLetterCountForCurrentUser,
+  getUnownedOfflineQueueCount, isOfflinePhotoRefReferenced, cleanupOrphanOfflinePhotos,
+  OFFLINE_QUEUE_CHANGED_EVENT, OFFLINE_DEAD_LETTER_CHANGED_EVENT,
   REQUIRED_API_VERSION, parseApiVersion, setWritesBlockedByApiVersion,
   OfflineRejection, OfflineStorageFullDetail, OfflinePhotoWarningDetail
 } from './utils/offlineSync';
@@ -44,7 +46,7 @@ import {
   saveOfflineMeterPhoto
 } from './utils/offlinePhotoStore';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { AlertTriangle, CheckCircle2, RefreshCw } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Clock, RefreshCw } from 'lucide-react';
 
 const STORAGE_KEY_SETTINGS = 'air_system_settings_v5';
 const STORAGE_KEY_CUSTOMERS = 'air_system_customers_v6';
@@ -64,6 +66,1029 @@ function safeSetLocalStorage(key: string, value: string): boolean {
   } catch {
     return false;
   }
+}
+
+export interface PendingOptimisticPayment {
+  username: string;
+  applySeq: number;
+  targetUpper: string;
+  bayar: number;
+  customerDelta: number;
+  /** Diisi true setelah commit render React pernah memuat transaksi ini. */
+  seenCommitted: boolean;
+}
+
+export function shouldRollbackOptimisticPayment(params: {
+  txNo: string;
+  tracked: PendingOptimisticPayment | undefined;
+  activeUsername: string;
+  currentApplySeq: number;
+  hasTxInCommittedState: boolean;
+  isAlreadyRolledBack: boolean;
+}): boolean {
+  const { txNo, tracked, activeUsername, currentApplySeq, hasTxInCommittedState, isAlreadyRolledBack } = params;
+  if (!txNo || isAlreadyRolledBack) return false;
+  const normalizedActiveUser = activeUsername.trim().toLowerCase();
+  if (!normalizedActiveUser || !tracked) return false;
+  if (tracked.username !== normalizedActiveUser) return false;
+  if (tracked.applySeq !== currentApplySeq) return false;
+  // Jika React sudah pernah meng-commit transaksi ini ke state lalu sekarang hilang,
+  // berarti transaksi sudah dihapus/diganti oleh operasi lain sehingga rollback tidak boleh berjalan ulang.
+  if (tracked.seenCommitted && !hasTxInCommittedState) return false;
+  return true;
+}
+
+export function removeOptimisticTransactionById(
+  prev: PaymentTransaction[],
+  txNo: string
+): PaymentTransaction[] {
+  return prev.filter(t => t.noTransaksi !== txNo);
+}
+
+export function rollbackMeterRecordPaymentDelta(
+  prev: MeterRecord[],
+  targetUpper: string,
+  bayar: number
+): MeterRecord[] {
+  return prev.map(m => {
+    if (String(m.id || '').trim().toUpperCase() !== targetUpper) return m;
+    const mTotalTagihan = Math.max(
+      Number(m.totalTagihan) || 0,
+      (Number(m.biayaAir) || 0) + (Number(m.tunggakanLalu) || 0)
+    );
+    const mTerbayar = Math.max(0, (Number(m.terbayar) || 0) - bayar);
+    const mSisa = Math.max(0, mTotalTagihan - mTerbayar);
+    return {
+      ...m,
+      totalTagihan: mTotalTagihan,
+      terbayar: mTerbayar,
+      sisaTagihan: mSisa,
+      status: mSisa > 0 ? 'BELUM LUNAS' : (m.isRecorded ? 'LUNAS' : 'BELUM INPUT')
+    };
+  });
+}
+
+export function rollbackCustomerPaymentDelta(
+  prev: Customer[],
+  targetUpper: string,
+  customerDelta: number
+): Customer[] {
+  return prev.map(c => {
+    if (String(c.id || '').trim().toUpperCase() !== targetUpper) return c;
+    const restoredTunggakan = Math.max(0, (Number(c.tunggakan) || 0) + customerDelta);
+    return {
+      ...c,
+      tunggakan: restoredTunggakan,
+      status: restoredTunggakan > 0 ? 'BELUM LUNAS' : 'LUNAS'
+    };
+  });
+}
+
+export function registerInFlightPayment(
+  inFlightMap: Map<string, symbol>,
+  txNo: string,
+  token: symbol
+): boolean {
+  if (!txNo || inFlightMap.has(txNo)) return false;
+  inFlightMap.set(txNo, token);
+  return true;
+}
+
+export function releaseInFlightPayment(
+  inFlightMap: Map<string, symbol>,
+  txNo: string,
+  token: symbol
+): boolean {
+  if (inFlightMap.get(txNo) !== token) return false;
+  inFlightMap.delete(txNo);
+  return true;
+}
+
+export function releasePendingOptimisticPayment(
+  pendingMap: Map<string, PendingOptimisticPayment>,
+  txNo: string,
+  entry: PendingOptimisticPayment
+): boolean {
+  if (pendingMap.get(txNo) !== entry) return false;
+  pendingMap.delete(txNo);
+  return true;
+}
+
+export function isPaymentTxInFlight(
+  txNo: string,
+  inFlightMap: Map<string, symbol>,
+  pendingMap: Map<string, PendingOptimisticPayment>
+): boolean {
+  const key = String(txNo || '').trim();
+  if (!key) return false;
+  return inFlightMap.has(key) || pendingMap.has(key);
+}
+
+export function getUncommittedPaidDeltaForCustomer(
+  pendingMap: Map<string, PendingOptimisticPayment>,
+  targetUpper: string,
+  excludeTxNo?: string
+): number {
+  let delta = 0;
+  pendingMap.forEach((entry, txNo) => {
+    if (excludeTxNo && txNo === excludeTxNo) return;
+    if (!entry.seenCommitted && entry.targetUpper === targetUpper) {
+      delta += Math.max(0, Number(entry.bayar) || 0);
+    }
+  });
+  return delta;
+}
+
+export function computeRevisedMeterBilling(params: {
+  meter: MeterRecord | undefined;
+  fallbackTunggakan: number;
+  newMeterKini: number;
+  newMeterLalu: number;
+  defaultTarif: number;
+  uncommittedPaidDelta?: number;
+}): {
+  rowTarif: number;
+  newPemakaian: number;
+  newBiayaAir: number;
+  tunggakanLalu: number;
+  newTotalTagihan: number;
+  terbayar: number;
+  newSisaTagihan: number;
+  newStatus: 'LUNAS' | 'BELUM LUNAS';
+} {
+  const { meter, fallbackTunggakan, newMeterKini, newMeterLalu, defaultTarif, uncommittedPaidDelta = 0 } = params;
+  const newPemakaian = Math.max(0, newMeterKini - newMeterLalu);
+  const rowTarif = meter && Number(meter.tarif) > 0 ? Number(meter.tarif) : defaultTarif;
+  const newBiayaAir = newPemakaian * rowTarif;
+  const tunggakanLalu = meter ? (Number(meter.tunggakanLalu) || 0) : Math.max(0, Number(fallbackTunggakan) || 0);
+  const newTotalTagihan = newBiayaAir + tunggakanLalu;
+  const terbayar = Math.max(0, (Number(meter?.terbayar) || 0) + Math.max(0, Number(uncommittedPaidDelta) || 0));
+  const newSisaTagihan = Math.max(0, newTotalTagihan - terbayar);
+  const newStatus: 'LUNAS' | 'BELUM LUNAS' = newSisaTagihan <= 0 ? 'LUNAS' : 'BELUM LUNAS';
+  return {
+    rowTarif,
+    newPemakaian,
+    newBiayaAir,
+    tunggakanLalu,
+    newTotalTagihan,
+    terbayar,
+    newSisaTagihan,
+    newStatus
+  };
+}
+
+export function computeRevisedPaymentBalances(params: {
+  meter: MeterRecord | undefined;
+  customer: Customer | undefined;
+  diff: number;
+  uncommittedPaidDelta?: number;
+}): {
+  totalTagihan: number;
+  newTerbayar: number;
+  newSisa: number;
+  newCustomerStatus: 'LUNAS' | 'BELUM LUNAS';
+  newMeterStatus: MeterRecord['status'];
+} | null {
+  const { meter, customer, diff, uncommittedPaidDelta = 0 } = params;
+  if (meter) {
+    const totalTagihan = Math.max(
+      Number(meter.totalTagihan) || 0,
+      (Number(meter.biayaAir) || 0) + (Number(meter.tunggakanLalu) || 0)
+    );
+    const baseTerbayar = Math.max(0, (Number(meter.terbayar) || 0) + Math.max(0, Number(uncommittedPaidDelta) || 0));
+    const newTerbayar = Math.max(0, baseTerbayar + diff);
+    const newSisa = Math.max(0, totalTagihan - newTerbayar);
+    return {
+      totalTagihan,
+      newTerbayar,
+      newSisa,
+      newCustomerStatus: newSisa > 0 ? 'BELUM LUNAS' : 'LUNAS',
+      newMeterStatus: newSisa > 0 ? 'BELUM LUNAS' : (meter.isRecorded ? 'LUNAS' : 'BELUM INPUT')
+    };
+  }
+  if (customer) {
+    const baseTunggakan = Math.max(0, (Number(customer.tunggakan) || 0) - Math.max(0, Number(uncommittedPaidDelta) || 0));
+    const newSisa = Math.max(0, baseTunggakan - diff);
+    return {
+      totalTagihan: 0,
+      newTerbayar: 0,
+      newSisa,
+      newCustomerStatus: newSisa > 0 ? 'BELUM LUNAS' : 'LUNAS',
+      newMeterStatus: newSisa > 0 ? 'BELUM LUNAS' : 'BELUM INPUT'
+    };
+  }
+  return null;
+}
+
+export function rollbackCustomerPaymentDeltaClamped(
+  prev: Customer[],
+  targetUpper: string,
+  customerDelta: number,
+  maxAllowedSisa?: number
+): Customer[] {
+  return prev.map(c => {
+    if (String(c.id || '').trim().toUpperCase() !== targetUpper) return c;
+    const rawRestored = Math.max(0, (Number(c.tunggakan) || 0) + customerDelta);
+    const restoredTunggakan =
+      maxAllowedSisa !== undefined && Number.isFinite(maxAllowedSisa)
+        ? Math.max(0, Math.min(rawRestored, Math.max(0, maxAllowedSisa)))
+        : rawRestored;
+    return {
+      ...c,
+      tunggakan: restoredTunggakan,
+      status: restoredTunggakan > 0 ? 'BELUM LUNAS' : 'LUNAS'
+    };
+  });
+}
+
+export interface BalanceDraftState {
+  customers: Customer[];
+  meterRecords: MeterRecord[];
+  transactions: PaymentTransaction[];
+}
+
+export function applySequentialMeterRevision(params: {
+  draft: BalanceDraftState;
+  targetUpper: string;
+  newMeterKini: number;
+  newMeterLalu: number;
+  defaultTarif: number;
+  fallbackTunggakan: number;
+  uncommittedPaidDelta?: number;
+  logEntry: MeterRevisionLog;
+  resolvedFotoMeter?: string;
+  dateStr: string;
+  reason: string;
+}): {
+  nextDraft: BalanceDraftState;
+  customerTunggakan: number;
+  customerStatus: 'LUNAS' | 'BELUM LUNAS';
+} {
+  const {
+    draft,
+    targetUpper,
+    newMeterKini,
+    newMeterLalu,
+    defaultTarif,
+    fallbackTunggakan,
+    uncommittedPaidDelta = 0,
+    logEntry,
+    resolvedFotoMeter,
+    dateStr,
+    reason
+  } = params;
+  const cleanUncommitted = Math.max(0, Number(uncommittedPaidDelta) || 0);
+  const targetCustomer = draft.customers.find(c => String(c.id || '').trim().toUpperCase() === targetUpper);
+  const resolvedFallback = targetCustomer ? targetCustomer.tunggakan : fallbackTunggakan;
+  const targetMeter = draft.meterRecords.find(m => String(m.id || '').trim().toUpperCase() === targetUpper);
+
+  const effectiveBilling = computeRevisedMeterBilling({
+    meter: targetMeter,
+    fallbackTunggakan: resolvedFallback,
+    newMeterKini,
+    newMeterLalu,
+    defaultTarif,
+    uncommittedPaidDelta: cleanUncommitted
+  });
+
+  const nextMeters = draft.meterRecords.map(m => {
+    if (String(m.id || '').trim().toUpperCase() !== targetUpper) return m;
+    const mBilling = computeRevisedMeterBilling({
+      meter: m,
+      fallbackTunggakan: resolvedFallback,
+      newMeterKini,
+      newMeterLalu,
+      defaultTarif
+    });
+    const isRemovingPhoto = resolvedFotoMeter === '';
+    const isLocalOrIdbPhoto = Boolean(
+      resolvedFotoMeter && (resolvedFotoMeter.startsWith('data:image/') || isOfflinePhotoRef(resolvedFotoMeter))
+    );
+    const nextFotoMeter = isRemovingPhoto
+      ? undefined
+      : resolvedFotoMeter !== undefined
+        ? (isLocalOrIdbPhoto ? resolvedFotoMeter : undefined)
+        : m.fotoMeter;
+    const nextFotoUrl = isRemovingPhoto
+      ? undefined
+      : resolvedFotoMeter !== undefined
+        ? (isLocalOrIdbPhoto ? undefined : resolvedFotoMeter)
+        : m.fotoUrl;
+    return {
+      ...m,
+      meterLalu: newMeterLalu,
+      meterKini: newMeterKini,
+      pemakaian: mBilling.newPemakaian,
+      tarif: mBilling.rowTarif,
+      biayaAir: mBilling.newBiayaAir,
+      totalTagihan: mBilling.newTotalTagihan,
+      sisaTagihan: mBilling.newSisaTagihan,
+      status: mBilling.newStatus,
+      fotoMeter: nextFotoMeter,
+      fotoUrl: nextFotoUrl,
+      isRecorded: true,
+      isRevised: true,
+      revisionCount: (m.revisionCount || 0) + 1,
+      lastRevisedAt: dateStr,
+      lastRevisionReason: reason,
+      revisionHistory: [{ ...logEntry, meterKiniSebelum: m.meterKini, meterLaluSebelum: m.meterLalu, pemakaianSebelum: m.pemakaian, pemakaianSesudah: mBilling.newPemakaian }, ...(m.revisionHistory || [])]
+    };
+  });
+
+  const nextCustomers = draft.customers.map(c => {
+    if (String(c.id || '').trim().toUpperCase() !== targetUpper) return c;
+    return {
+      ...c,
+      meterAwal: newMeterLalu,
+      tunggakan: effectiveBilling.newSisaTagihan,
+      status: effectiveBilling.newStatus
+    };
+  });
+
+  return {
+    nextDraft: {
+      customers: nextCustomers,
+      meterRecords: nextMeters,
+      transactions: draft.transactions
+    },
+    customerTunggakan: effectiveBilling.newSisaTagihan,
+    customerStatus: effectiveBilling.newStatus
+  };
+}
+
+export function applySequentialPaymentRevision(params: {
+  draft: BalanceDraftState;
+  noTransaksi: string;
+  newJumlahBayar: number;
+  newMetode: string;
+  newKasir: string;
+  newKeterangan: string;
+  cleanReason: string;
+  isClosedPeriod: boolean;
+  uncommittedPaidDelta?: number;
+  logEntry: PaymentRevisionLog;
+  dateStr: string;
+}): {
+  applied: boolean;
+  txKey: string;
+  diff: number;
+  newSisaTunggakan: number;
+  newStatus: 'LUNAS' | 'CICILAN';
+  customerTunggakan: number;
+  customerStatus: 'LUNAS' | 'BELUM LUNAS';
+  nextDraft: BalanceDraftState;
+} {
+  const {
+    draft,
+    noTransaksi,
+    newJumlahBayar,
+    newMetode,
+    newKasir,
+    newKeterangan,
+    cleanReason,
+    isClosedPeriod,
+    uncommittedPaidDelta = 0,
+    logEntry,
+    dateStr
+  } = params;
+  const normalizedTxNo = String(noTransaksi || '').trim();
+  const tx = draft.transactions.find(t => String(t.noTransaksi || '').trim() === normalizedTxNo);
+  const cleanNewBayar = Number(newJumlahBayar);
+  if (!tx || tx.isCancelled || !Number.isFinite(cleanNewBayar) || cleanNewBayar <= 0) {
+    return {
+      applied: false,
+      txKey: normalizedTxNo,
+      diff: 0,
+      newSisaTunggakan: 0,
+      newStatus: 'CICILAN',
+      customerTunggakan: 0,
+      customerStatus: 'LUNAS',
+      nextDraft: draft
+    };
+  }
+
+  const txKey = String(tx.noTransaksi || normalizedTxNo).trim();
+  const oldBayar = Number(tx.jumlahBayar) || 0;
+  const diff = cleanNewBayar - oldBayar;
+  const targetId = String(tx.idPelanggan || '').trim().toUpperCase();
+  const latestCustomer = draft.customers.find(c => String(c.id || '').trim().toUpperCase() === targetId);
+  const latestMeter = draft.meterRecords.find(m => String(m.id || '').trim().toUpperCase() === targetId);
+
+  const revisedBalances = computeRevisedPaymentBalances({
+    meter: latestMeter,
+    customer: latestCustomer,
+    diff,
+    uncommittedPaidDelta
+  });
+
+  const oldRemaining = Math.max(0, Number(tx.sisaTunggakan) || 0);
+  const newSisaTunggakan = !isClosedPeriod && revisedBalances
+    ? revisedBalances.newSisa
+    : Math.max(0, oldRemaining - diff);
+  const newStatus: 'LUNAS' | 'CICILAN' = newSisaTunggakan <= 0 ? 'LUNAS' : 'CICILAN';
+
+  const customerTunggakan = revisedBalances
+    ? revisedBalances.newSisa
+    : Math.max(0, Math.max(0, Number(latestCustomer?.tunggakan) || 0) - diff);
+  const customerStatus: 'LUNAS' | 'BELUM LUNAS' = customerTunggakan > 0 ? 'BELUM LUNAS' : 'LUNAS';
+
+  const nextTransactions = draft.transactions.map(t => {
+    if (String(t.noTransaksi || '').trim() !== txKey) return t;
+    return {
+      ...t,
+      jumlahBayar: cleanNewBayar,
+      sisaTunggakan: newSisaTunggakan,
+      statusPembayaran: newStatus,
+      metode: newMetode,
+      kasir: newKasir,
+      keterangan: newKeterangan,
+      isRevised: true,
+      revisionCount: (t.revisionCount || 0) + 1,
+      lastRevisedAt: dateStr,
+      lastRevisionReason: cleanReason,
+      revisionHistory: [logEntry, ...(t.revisionHistory || [])]
+    };
+  });
+
+  const nextMeters = draft.meterRecords.map(m => {
+    if (String(m.id || '').trim().toUpperCase() !== targetId) return m;
+    const totalTagihan = Math.max(
+      Number(m.totalTagihan) || 0,
+      (Number(m.biayaAir) || 0) + (Number(m.tunggakanLalu) || 0)
+    );
+    const newTerbayar = Math.max(0, (Number(m.terbayar) || 0) + diff);
+    const newSisa = Math.max(0, totalTagihan - newTerbayar);
+    const newMeterStatus: MeterRecord['status'] = newSisa > 0
+      ? 'BELUM LUNAS'
+      : (m.isRecorded ? 'LUNAS' : 'BELUM INPUT');
+    return { ...m, totalTagihan, terbayar: newTerbayar, sisaTagihan: newSisa, status: newMeterStatus };
+  });
+
+  const nextCustomers = draft.customers.map(c => {
+    if (String(c.id || '').trim().toUpperCase() !== targetId) return c;
+    return { ...c, tunggakan: customerTunggakan, status: customerStatus };
+  });
+
+  return {
+    applied: true,
+    txKey,
+    diff,
+    newSisaTunggakan,
+    newStatus,
+    customerTunggakan,
+    customerStatus,
+    nextDraft: {
+      customers: nextCustomers,
+      meterRecords: nextMeters,
+      transactions: nextTransactions
+    }
+  };
+}
+
+export function applySequentialPaymentCancel(params: {
+  draft: BalanceDraftState;
+  noTransaksi: string;
+  cleanReason: string;
+  uncommittedPaidDelta?: number;
+  logEntry: PaymentRevisionLog;
+  dateStr: string;
+}): {
+  applied: boolean;
+  txKey: string;
+  bayarToRevert: number;
+  customerTunggakan: number;
+  customerStatus: 'LUNAS' | 'BELUM LUNAS';
+  nextDraft: BalanceDraftState;
+} {
+  const {
+    draft,
+    noTransaksi,
+    cleanReason,
+    uncommittedPaidDelta = 0,
+    logEntry,
+    dateStr
+  } = params;
+  const normalizedTxNo = String(noTransaksi || '').trim();
+  const tx = draft.transactions.find(t => String(t.noTransaksi || '').trim() === normalizedTxNo);
+  if (!tx || tx.isCancelled) {
+    return {
+      applied: false,
+      txKey: normalizedTxNo,
+      bayarToRevert: 0,
+      customerTunggakan: 0,
+      customerStatus: 'LUNAS',
+      nextDraft: draft
+    };
+  }
+
+  const txKey = String(tx.noTransaksi || normalizedTxNo).trim();
+  const bayarToRevert = Math.max(0, Number(tx.jumlahBayar) || 0);
+  const targetCustomerUpper = String(tx.idPelanggan || '').trim().toUpperCase();
+  const latestCustomer = draft.customers.find(c => String(c.id || '').trim().toUpperCase() === targetCustomerUpper);
+  const latestMeter = draft.meterRecords.find(m => String(m.id || '').trim().toUpperCase() === targetCustomerUpper);
+
+  const cleanUncommitted = Math.max(0, Number(uncommittedPaidDelta) || 0);
+  let customerTunggakan: number;
+  if (latestMeter) {
+    const totalTagihan = Math.max(
+      Number(latestMeter.totalTagihan) || 0,
+      (Number(latestMeter.biayaAir) || 0) + (Number(latestMeter.tunggakanLalu) || 0)
+    );
+    const effectiveTerbayar = Math.max(0, (Number(latestMeter.terbayar) || 0) + cleanUncommitted - bayarToRevert);
+    customerTunggakan = Math.max(0, totalTagihan - effectiveTerbayar);
+  } else {
+    customerTunggakan = Math.max(0, (Number(latestCustomer?.tunggakan) || 0) + bayarToRevert);
+  }
+  const customerStatus: 'LUNAS' | 'BELUM LUNAS' = customerTunggakan <= 0 ? 'LUNAS' : 'BELUM LUNAS';
+
+  const nextTransactions = draft.transactions.map(t => {
+    if (String(t.noTransaksi || '').trim() !== txKey) return t;
+    return {
+      ...t,
+      statusPembayaran: 'DIBATALKAN' as const,
+      isCancelled: true,
+      cancelledAt: dateStr,
+      cancelReason: cleanReason,
+      revisionHistory: [logEntry, ...(t.revisionHistory || [])]
+    };
+  });
+
+  const nextMeters = draft.meterRecords.map(m => {
+    if (String(m.id || '').trim().toUpperCase() !== targetCustomerUpper) return m;
+    const totalTagihan = Math.max(
+      Number(m.totalTagihan) || 0,
+      (Number(m.biayaAir) || 0) + (Number(m.tunggakanLalu) || 0)
+    );
+    const restoredTerbayar = Math.max(0, (Number(m.terbayar) || 0) - bayarToRevert);
+    const restoredSisa = Math.max(0, totalTagihan - restoredTerbayar);
+    const nextMeterStatus: MeterRecord['status'] = restoredSisa > 0
+      ? 'BELUM LUNAS'
+      : (m.isRecorded ? 'LUNAS' : 'BELUM INPUT');
+    return {
+      ...m,
+      totalTagihan,
+      terbayar: restoredTerbayar,
+      sisaTagihan: restoredSisa,
+      status: nextMeterStatus
+    };
+  });
+
+  const nextCustomers = draft.customers.map(c => {
+    if (String(c.id || '').trim().toUpperCase() !== targetCustomerUpper) return c;
+    return { ...c, tunggakan: customerTunggakan, status: customerStatus };
+  });
+
+  return {
+    applied: true,
+    txKey,
+    bayarToRevert,
+    customerTunggakan,
+    customerStatus,
+    nextDraft: {
+      customers: nextCustomers,
+      meterRecords: nextMeters,
+      transactions: nextTransactions
+    }
+  };
+}
+
+export function resolveSaveMeterCommitAllowed(params: {
+  opId: string;
+  latestOpId: string | undefined;
+  applySeqBefore: number;
+  currentApplySeq: number;
+  sessionEpochBefore: number;
+  currentSessionEpoch: number;
+  isSameActiveSession: boolean;
+}): boolean {
+  const {
+    opId,
+    latestOpId,
+    applySeqBefore,
+    currentApplySeq,
+    sessionEpochBefore,
+    currentSessionEpoch,
+    isSameActiveSession
+  } = params;
+  if (!opId || !isSameActiveSession) return false;
+  if (currentSessionEpoch !== sessionEpochBefore) return false;
+  if (currentApplySeq !== applySeqBefore) return false;
+  if (latestOpId !== opId) return false;
+  return true;
+}
+
+export interface SaveMeterRollbackParams {
+  targetUpper: string;
+  opId: string;
+  latestOpId: string | undefined;
+  applySeqBefore: number;
+  currentApplySeq: number;
+  sessionEpochBefore: number;
+  currentSessionEpoch: number;
+  isSameActiveSession: boolean;
+  meterVersionBefore: number;
+  currentMeterVersion: number;
+  paymentVersionBefore: number;
+  currentPaymentVersion: number;
+  existingMeter: MeterRecord | undefined;
+  prevCustomerBilling: { tunggakan: number; status: 'LUNAS' | 'BELUM LUNAS' };
+  currentMeters: MeterRecord[];
+  currentCustomers: Customer[];
+}
+
+export function applySafeSaveMeterRollback(params: SaveMeterRollbackParams): {
+  action:
+    | 'rolled_back_full'
+    | 'rolled_back_reading_only'
+    | 'skipped_stale_session'
+    | 'skipped_superseded_sync'
+    | 'skipped_superseded_meter_op'
+    | 'skipped_conflict_keep_latest';
+  nextMeters: MeterRecord[];
+  nextCustomers: Customer[];
+} {
+  const {
+    targetUpper,
+    opId,
+    latestOpId,
+    applySeqBefore,
+    currentApplySeq,
+    sessionEpochBefore,
+    currentSessionEpoch,
+    isSameActiveSession,
+    meterVersionBefore,
+    currentMeterVersion,
+    paymentVersionBefore,
+    currentPaymentVersion,
+    existingMeter,
+    prevCustomerBilling,
+    currentMeters,
+    currentCustomers
+  } = params;
+
+  if (!isSameActiveSession || currentSessionEpoch !== sessionEpochBefore) {
+    return { action: 'skipped_stale_session', nextMeters: currentMeters, nextCustomers: currentCustomers };
+  }
+  if (currentApplySeq !== applySeqBefore) {
+    return { action: 'skipped_superseded_sync', nextMeters: currentMeters, nextCustomers: currentCustomers };
+  }
+  if (!opId || latestOpId !== opId) {
+    return { action: 'skipped_superseded_meter_op', nextMeters: currentMeters, nextCustomers: currentCustomers };
+  }
+  if (currentMeterVersion !== meterVersionBefore) {
+    return { action: 'skipped_conflict_keep_latest', nextMeters: currentMeters, nextCustomers: currentCustomers };
+  }
+
+  if (currentPaymentVersion !== paymentVersionBefore) {
+    const currentMeter = currentMeters.find(m => String(m.id || '').trim().toUpperCase() === targetUpper);
+    const currentTerbayar = Math.max(0, Number(currentMeter?.terbayar) || 0);
+    const restoredTotalTagihan = existingMeter
+      ? Math.max(
+          Number(existingMeter.totalTagihan) || 0,
+          (Number(existingMeter.biayaAir) || 0) + (Number(existingMeter.tunggakanLalu) || 0)
+        )
+      : Math.max(0, Number(prevCustomerBilling.tunggakan) || 0);
+
+    // Jika pembayaran baru melebihi tagihan pra-saveMeter, pertahankan state terbaru agar tidak ada pembayaran hilang/drift.
+    if (currentTerbayar > restoredTotalTagihan) {
+      return { action: 'skipped_conflict_keep_latest', nextMeters: currentMeters, nextCustomers: currentCustomers };
+    }
+
+    const restoredSisa = Math.max(0, restoredTotalTagihan - currentTerbayar);
+    const restoredCustomerStatus: 'LUNAS' | 'BELUM LUNAS' = restoredSisa > 0 ? 'BELUM LUNAS' : 'LUNAS';
+    const nextMeters = existingMeter
+      ? currentMeters.map(m => {
+          if (String(m.id || '').trim().toUpperCase() !== targetUpper) return m;
+          const restoredMeterStatus: MeterRecord['status'] = restoredSisa > 0
+            ? 'BELUM LUNAS'
+            : (existingMeter.isRecorded ? 'LUNAS' : 'BELUM INPUT');
+          return {
+            ...m,
+            meterLalu: existingMeter.meterLalu,
+            meterKini: existingMeter.meterKini,
+            pemakaian: existingMeter.pemakaian,
+            tarif: existingMeter.tarif,
+            biayaAir: existingMeter.biayaAir,
+            tunggakanLalu: existingMeter.tunggakanLalu,
+            totalTagihan: restoredTotalTagihan,
+            terbayar: currentTerbayar,
+            sisaTagihan: restoredSisa,
+            status: restoredMeterStatus,
+            tanggalInput: existingMeter.tanggalInput,
+            fotoMeter: existingMeter.fotoMeter,
+            fotoUrl: existingMeter.fotoUrl,
+            isRecorded: existingMeter.isRecorded
+          };
+        })
+      : currentTerbayar === 0
+        ? currentMeters.filter(m => String(m.id || '').trim().toUpperCase() !== targetUpper)
+        : currentMeters.map(m => {
+            if (String(m.id || '').trim().toUpperCase() !== targetUpper) return m;
+            return {
+              ...m,
+              meterKini: m.meterLalu,
+              pemakaian: 0,
+              biayaAir: 0,
+              totalTagihan: restoredTotalTagihan,
+              terbayar: currentTerbayar,
+              sisaTagihan: restoredSisa,
+              status: (restoredSisa > 0 ? 'BELUM LUNAS' : 'BELUM INPUT') as MeterRecord['status'],
+              fotoMeter: undefined,
+              fotoUrl: undefined,
+              isRecorded: false
+            };
+          });
+
+    const nextCustomers = currentCustomers.map(c =>
+      String(c.id || '').trim().toUpperCase() === targetUpper
+        ? { ...c, tunggakan: restoredSisa, status: restoredCustomerStatus }
+        : c
+    );
+
+    return { action: 'rolled_back_reading_only', nextMeters, nextCustomers };
+  }
+
+  const nextMeters = existingMeter
+    ? currentMeters.map(m => String(m.id || '').trim().toUpperCase() === targetUpper ? existingMeter : m)
+    : currentMeters.filter(m => String(m.id || '').trim().toUpperCase() !== targetUpper);
+
+  const nextCustomers = currentCustomers.map(c =>
+    String(c.id || '').trim().toUpperCase() === targetUpper
+      ? { ...c, tunggakan: prevCustomerBilling.tunggakan, status: prevCustomerBilling.status }
+      : c
+  );
+
+  return { action: 'rolled_back_full', nextMeters, nextCustomers };
+}
+
+export function reconcileBalancesByCustomerAuthority(params: {
+  customers: Customer[];
+  meterRecords: MeterRecord[];
+  defaultTarif: number;
+  existingMeters?: MeterRecord[];
+  createMissingMeters?: boolean;
+  resolvePhotos?: (existing: MeterRecord | undefined, incoming: MeterRecord) => { fotoUrl?: string; fotoMeter?: string };
+}): {
+  customers: Customer[];
+  meterRecords: MeterRecord[];
+  duplicatesSkipped: number;
+} {
+  const {
+    customers,
+    meterRecords,
+    defaultTarif,
+    existingMeters = [],
+    createMissingMeters = false,
+    resolvePhotos
+  } = params;
+
+  const cleanDefaultTarif = Math.max(0, Number.isFinite(Number(defaultTarif)) ? Number(defaultTarif) : 0);
+  const existingMeterMap = new Map<string, MeterRecord>();
+  for (const oldM of existingMeters) {
+    if (!oldM || typeof oldM !== 'object') continue;
+    const oldKey = String(oldM.id || '').trim().toUpperCase();
+    if (oldKey && !existingMeterMap.has(oldKey)) existingMeterMap.set(oldKey, oldM);
+  }
+
+  const seenCustIds = new Set<string>();
+  let duplicatesSkipped = 0;
+  const nextCustomers: Customer[] = [];
+  const custMap = new Map<string, Customer>();
+
+  for (const rawC of customers) {
+    if (!rawC || typeof rawC !== 'object') {
+      duplicatesSkipped += 1;
+      continue;
+    }
+    const cleanId = String(rawC.id || '').trim();
+    const key = cleanId.toUpperCase();
+    if (!cleanId || seenCustIds.has(key)) {
+      duplicatesSkipped += 1;
+      continue;
+    }
+    seenCustIds.add(key);
+    const rawTunggakanNum = Number(rawC.tunggakan);
+    const authoritativeTunggakan = Math.max(0, Number.isFinite(rawTunggakanNum) ? rawTunggakanNum : 0);
+    const meterAwalNum = Number(rawC.meterAwal);
+    const normalizedCustomer: Customer = {
+      ...rawC,
+      id: cleanId,
+      nama: String(rawC.nama || '').trim() || cleanId,
+      meterAwal: Math.max(0, Number.isFinite(meterAwalNum) ? meterAwalNum : 0),
+      tunggakan: authoritativeTunggakan,
+      status: authoritativeTunggakan > 0 ? 'BELUM LUNAS' : 'LUNAS'
+    };
+    nextCustomers.push(normalizedCustomer);
+    custMap.set(key, normalizedCustomer);
+  }
+
+  const seenMeterIds = new Set<string>();
+  const nextMeters: MeterRecord[] = [];
+
+  for (const rawM of meterRecords) {
+    if (!rawM || typeof rawM !== 'object') continue;
+    const cleanId = String(rawM.id || '').trim();
+    const mKey = cleanId.toUpperCase();
+    if (!cleanId || seenMeterIds.has(mKey)) continue;
+    seenMeterIds.add(mKey);
+
+    const existing = existingMeterMap.get(mKey);
+    const matchedCust = custMap.get(mKey);
+
+    const meterLalu = Math.max(0, Number.isFinite(Number(rawM.meterLalu)) ? Number(rawM.meterLalu) : 0);
+    const meterKini = Math.max(0, rawM.meterKini !== undefined && rawM.meterKini !== null && Number.isFinite(Number(rawM.meterKini)) ? Number(rawM.meterKini) : meterLalu);
+    const pemakaian = Math.max(
+      0,
+      rawM.pemakaian !== undefined && rawM.pemakaian !== null && Number.isFinite(Number(rawM.pemakaian))
+        ? Number(rawM.pemakaian)
+        : meterKini - meterLalu
+    );
+    const rawTarif = Number(rawM.tarif);
+    const tarif = rawTarif > 0 && Number.isFinite(rawTarif) ? rawTarif : cleanDefaultTarif;
+    const biayaAir = rawM.biayaAir !== undefined && rawM.biayaAir !== null && Number.isFinite(Number(rawM.biayaAir))
+      ? Math.max(0, Number(rawM.biayaAir))
+      : pemakaian * tarif;
+    const tunggakanLalu = rawM.tunggakanLalu !== undefined && rawM.tunggakanLalu !== null && Number.isFinite(Number(rawM.tunggakanLalu))
+      ? Math.max(0, Number(rawM.tunggakanLalu))
+      : 0;
+    const rawTotal = rawM.totalTagihan !== undefined && rawM.totalTagihan !== null && Number.isFinite(Number(rawM.totalTagihan))
+      ? Math.max(0, Number(rawM.totalTagihan))
+      : 0;
+    const computedTotal = Math.max(rawTotal, biayaAir + tunggakanLalu);
+    const isRecorded = rawM.isRecorded !== undefined ? Boolean(rawM.isRecorded) : meterKini > meterLalu;
+
+    let sisaTagihan: number;
+    let totalTagihan: number;
+    if (matchedCust) {
+      // customers.tunggakan adalah satu-satunya sumber otoritatif; status LUNAS lama tidak boleh menolkan tunggakan positif.
+      sisaTagihan = matchedCust.tunggakan;
+      totalTagihan = Math.max(computedTotal, sisaTagihan);
+    } else {
+      totalTagihan = computedTotal;
+      const hasFiniteSisa = rawM.sisaTagihan !== undefined && rawM.sisaTagihan !== null && Number.isFinite(Number(rawM.sisaTagihan));
+      const fallbackTerbayar = rawM.terbayar !== undefined && rawM.terbayar !== null && Number.isFinite(Number(rawM.terbayar))
+        ? Math.max(0, Number(rawM.terbayar))
+        : Math.max(0, Number(existing?.terbayar) || 0);
+      sisaTagihan = hasFiniteSisa
+        ? Math.max(0, Number(rawM.sisaTagihan))
+        : Math.max(0, totalTagihan - fallbackTerbayar);
+    }
+
+    const terbayar = Math.max(0, totalTagihan - sisaTagihan);
+    const finalStatus: MeterRecord['status'] = sisaTagihan > 0
+      ? 'BELUM LUNAS'
+      : isRecorded ? 'LUNAS' : 'BELUM INPUT';
+
+    const photoFields = resolvePhotos
+      ? resolvePhotos(existing, rawM)
+      : { fotoUrl: rawM.fotoUrl || undefined, fotoMeter: rawM.fotoMeter };
+
+    nextMeters.push({
+      ...rawM,
+      id: cleanId,
+      nama: String(rawM.nama || matchedCust?.nama || cleanId).trim(),
+      meterLalu,
+      meterKini,
+      pemakaian,
+      tarif,
+      biayaAir,
+      tunggakanLalu,
+      totalTagihan,
+      terbayar,
+      sisaTagihan,
+      status: finalStatus,
+      isRecorded,
+      ...photoFields
+    });
+  }
+
+  if (createMissingMeters) {
+    for (const c of nextCustomers) {
+      const key = c.id.toUpperCase();
+      if (seenMeterIds.has(key)) continue;
+      seenMeterIds.add(key);
+      nextMeters.push({
+        id: c.id,
+        nama: c.nama,
+        meterLalu: c.meterAwal,
+        meterKini: c.meterAwal,
+        pemakaian: 0,
+        tarif: cleanDefaultTarif,
+        biayaAir: 0,
+        tunggakanLalu: c.tunggakan,
+        totalTagihan: c.tunggakan,
+        status: c.tunggakan > 0 ? 'BELUM LUNAS' : 'BELUM INPUT',
+        terbayar: 0,
+        sisaTagihan: c.tunggakan,
+        isRecorded: false
+      });
+    }
+  }
+
+  return {
+    customers: nextCustomers,
+    meterRecords: nextMeters,
+    duplicatesSkipped
+  };
+}
+
+export function applySequentialMeterReset(params: {
+  draft: BalanceDraftState;
+  targetUpper: string;
+  defaultTarif: number;
+  uncommittedPaidDelta?: number;
+  logEntry: MeterRevisionLog;
+  dateStr: string;
+  reason: string;
+}): {
+  applied: boolean;
+  customerTunggakan: number;
+  customerStatus: 'LUNAS' | 'BELUM LUNAS';
+  nextMeterRecord: MeterRecord | undefined;
+  nextDraft: BalanceDraftState;
+} {
+  const {
+    draft,
+    targetUpper,
+    defaultTarif,
+    uncommittedPaidDelta = 0,
+    logEntry,
+    dateStr,
+    reason
+  } = params;
+  const targetCustomer = draft.customers.find(c => String(c.id || '').trim().toUpperCase() === targetUpper);
+  const targetMeter = draft.meterRecords.find(m => String(m.id || '').trim().toUpperCase() === targetUpper);
+  if (!targetCustomer) {
+    return {
+      applied: false,
+      customerTunggakan: 0,
+      customerStatus: 'LUNAS',
+      nextMeterRecord: undefined,
+      nextDraft: draft
+    };
+  }
+
+  const cleanUncommitted = Math.max(0, Number(uncommittedPaidDelta) || 0);
+  let nextMeterRecord: MeterRecord | undefined;
+  const nextMeters = draft.meterRecords.map(m => {
+    if (String(m.id || '').trim().toUpperCase() !== targetUpper) return m;
+    const totalTagihan = Math.max(0, Number(m.tunggakanLalu) || 0);
+    const terbayar = Math.max(0, Number(m.terbayar) || 0);
+    const sisaTagihan = Math.max(0, totalTagihan - terbayar);
+    const meterLog: MeterRevisionLog = {
+      ...logEntry,
+      meterKiniSebelum: m.meterKini,
+      meterKiniSesudah: m.meterLalu,
+      pemakaianSebelum: m.pemakaian,
+      pemakaianSesudah: 0
+    };
+    const updated: MeterRecord = {
+      ...m,
+      meterKini: m.meterLalu,
+      pemakaian: 0,
+      tarif: defaultTarif,
+      biayaAir: 0,
+      totalTagihan,
+      terbayar,
+      sisaTagihan,
+      status: sisaTagihan > 0 ? 'BELUM LUNAS' : 'BELUM INPUT',
+      fotoMeter: undefined,
+      fotoUrl: undefined,
+      isRecorded: false,
+      isRevised: true,
+      revisionCount: (m.revisionCount || 0) + 1,
+      lastRevisedAt: dateStr,
+      lastRevisionReason: `Batal Catat: ${reason}`,
+      revisionHistory: [meterLog, ...(m.revisionHistory || [])]
+    };
+    nextMeterRecord = updated;
+    return updated;
+  });
+
+  const baseTunggakanLalu = targetMeter
+    ? Math.max(0, Number(targetMeter.tunggakanLalu) || 0)
+    : Math.max(0, Number(targetCustomer.tunggakan) || 0);
+  const baseTerbayar = targetMeter ? Math.max(0, Number(targetMeter.terbayar) || 0) : 0;
+  const customerTunggakan = Math.max(0, baseTunggakanLalu - (baseTerbayar + cleanUncommitted));
+  const customerStatus: 'LUNAS' | 'BELUM LUNAS' = customerTunggakan <= 0 ? 'LUNAS' : 'BELUM LUNAS';
+
+  const nextCustomers = draft.customers.map(c =>
+    String(c.id || '').trim().toUpperCase() === targetUpper
+      ? { ...c, tunggakan: customerTunggakan, status: customerStatus }
+      : c
+  );
+
+  return {
+    applied: true,
+    customerTunggakan,
+    customerStatus,
+    nextMeterRecord,
+    nextDraft: {
+      customers: nextCustomers,
+      meterRecords: nextMeters,
+      transactions: draft.transactions
+    }
+  };
 }
 
 export default function App() {
@@ -198,18 +1223,73 @@ export default function App() {
   const [isReconciliationModalOpen, setIsReconciliationModalOpen] = useState(false);
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
   const hasPendingLocalRestoreRef = useRef<boolean>(false);
+  const [hasPendingLocalRestore, setHasPendingLocalRestore] = useState<boolean>(false);
+  const hasShownRestorePauseToastRef = useRef<boolean>(false);
+  const setPendingLocalRestore = useCallback((pending: boolean) => {
+    hasPendingLocalRestoreRef.current = pending;
+    setHasPendingLocalRestore(pending);
+    if (!pending) {
+      hasShownRestorePauseToastRef.current = false;
+    }
+  }, []);
   const storageSyncedKeysRef = useRef<Set<string>>(new Set());
-  const [deadLetterCount, setDeadLetterCount] = useState<number>(() => loadDeadLetters().length);
+  const [deadLetterCount, setDeadLetterCount] = useState<number>(() => getDeadLetterCountForCurrentUser());
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(() => getPendingOfflineCountForCurrentUser());
+  const [unownedQueueCount, setUnownedQueueCount] = useState<number>(() => getUnownedOfflineQueueCount());
+  const customersRef = useRef<Customer[]>(customers);
+  customersRef.current = customers;
+  const meterRecordsRef = useRef<MeterRecord[]>(meterRecords);
+  meterRecordsRef.current = meterRecords;
+  const transactionsRef = useRef<PaymentTransaction[]>(transactions);
+  transactionsRef.current = transactions;
+  const pendingBalanceDraftRef = useRef<BalanceDraftState | null>(null);
+  pendingBalanceDraftRef.current = null;
+  const getBalanceDraft = (): BalanceDraftState =>
+    pendingBalanceDraftRef.current ?? {
+      customers: customersRef.current,
+      meterRecords: meterRecordsRef.current,
+      transactions: transactionsRef.current
+    };
+  const sessionEpochRef = useRef<number>(1);
+  const customerMeterVersionRef = useRef<Map<string, number>>(new Map());
+  const customerPaymentVersionRef = useRef<Map<string, number>>(new Map());
+  const bumpCustomerMeterVersion = (targetUpper: string) => {
+    if (!targetUpper) return;
+    customerMeterVersionRef.current.set(targetUpper, (customerMeterVersionRef.current.get(targetUpper) || 0) + 1);
+  };
+  const bumpCustomerPaymentVersion = (targetUpper: string) => {
+    if (!targetUpper) return;
+    customerPaymentVersionRef.current.set(targetUpper, (customerPaymentVersionRef.current.get(targetUpper) || 0) + 1);
+  };
+  const appliedSyncSeqRef = useRef<number>(0);
+  const latestMeterOpRef = useRef<Map<string, string>>(new Map());
+  const inFlightPaymentsRef = useRef<Map<string, symbol>>(new Map());
+  const pendingOptimisticPaymentsRef = useRef<Map<string, PendingOptimisticPayment>>(new Map());
+  const rolledBackTxIdsRef = useRef<Set<string>>(new Set());
+  if (pendingOptimisticPaymentsRef.current.size > 0) {
+    pendingOptimisticPaymentsRef.current.forEach((entry, txNo) => {
+      if (!entry.seenCommitted && transactions.some(t => t.noTransaksi === txNo)) {
+        entry.seenCommitted = true;
+      }
+    });
+  }
+  const [isSubmittingPayment, setIsSubmittingPayment] = useState(false);
+  const [lastConfirmedPayment, setLastConfirmedPayment] = useState<PaymentTransaction | null>(null);
 
-  const [centerPopup, setCenterPopup] = useState<{ isOpen: boolean; title: string; message: string }>({
+  const [centerPopup, setCenterPopup] = useState<{
+    isOpen: boolean;
+    title: string;
+    message: string;
+    variant: 'success' | 'queued';
+  }>({
     isOpen: false,
     title: '',
-    message: ''
+    message: '',
+    variant: 'success'
   });
 
-  const showCenterPopup = useCallback((title: string, message: string) => {
-    setCenterPopup({ isOpen: true, title, message });
+  const showCenterPopup = useCallback((title: string, message: string, variant: 'success' | 'queued' = 'success') => {
+    setCenterPopup({ isOpen: true, title, message, variant });
   }, []);
 
   useEffect(() => {
@@ -218,7 +1298,7 @@ export default function App() {
       setCenterPopup(prev => ({ ...prev, isOpen: false }));
     }, 2200);
     return () => window.clearTimeout(timer);
-  }, [centerPopup.isOpen, centerPopup.title, centerPopup.message]);
+  }, [centerPopup.isOpen, centerPopup.title, centerPopup.message, centerPopup.variant]);
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const showToast = useCallback((message: string, type: ToastType = 'success', title?: string) => {
@@ -245,51 +1325,37 @@ export default function App() {
 
   const handleApplySyncedData = (data: { customers?: Customer[]; meterRecords?: MeterRecord[]; transactions?: PaymentTransaction[]; settings?: SystemSettings; revisionRequests?: RevisionRequest[]; archivedReports?: ArchivedPeriodReport[]; }) => {
     const sourceCustomers = Array.isArray(data.customers) ? data.customers : customers;
-    const nextCustomers = sourceCustomers.map(c => {
-      const tunggakanVal = Math.max(0, Number(c.tunggakan) || 0);
-      const status = tunggakanVal > 0 || String(c.status || '').toUpperCase() === 'BELUM LUNAS' ? 'BELUM LUNAS' : 'LUNAS';
-      return { ...c, meterAwal: Number(c.meterAwal) || 0, tunggakan: tunggakanVal, status: status as 'LUNAS' | 'BELUM LUNAS' };
-    });
-    const custMap = new Map(nextCustomers.map(c => [String(c.id || '').trim().toUpperCase(), c]));
-
     const sourceMeters = Array.isArray(data.meterRecords) ? data.meterRecords : meterRecords;
-    const nextMeters = sourceMeters.map(m => {
-      const mKey = String(m.id || '').trim().toUpperCase();
-      const existing = meterRecords.find(old => String(old.id || '').trim().toUpperCase() === mKey);
-      const cust = custMap.get(mKey);
-      const meterLalu = Number(m.meterLalu) || 0;
-      const meterKini = Number(m.meterKini) || meterLalu;
-      const pemakaian = Math.max(0, m.pemakaian !== undefined ? Number(m.pemakaian) : meterKini - meterLalu);
-      const tarif = Number(m.tarif) || data.settings?.tarifDefault || settings.tarifDefault;
-      const biayaAir = m.biayaAir !== undefined ? Number(m.biayaAir) : pemakaian * tarif;
-      const tunggakanLalu = Number(m.tunggakanLalu) || 0;
-      const totalTagihan = Math.max(Number(m.totalTagihan) || 0, biayaAir + tunggakanLalu);
-      const custIsLunas = cust ? (cust.status === 'LUNAS' && cust.tunggakan <= 0) : false;
-      const rawIsLunas = m.status === 'LUNAS';
-      let terbayar = m.terbayar !== undefined ? Number(m.terbayar) : (existing?.terbayar || 0);
-      let sisaTagihan = m.sisaTagihan !== undefined ? Number(m.sisaTagihan) : Math.max(0, totalTagihan - terbayar);
-      const isRecorded = m.isRecorded !== undefined ? m.isRecorded : meterKini > meterLalu;
-
-      if (rawIsLunas || custIsLunas) { sisaTagihan = 0; terbayar = Math.max(terbayar, totalTagihan); }
-      else if (cust) { sisaTagihan = Math.max(0, cust.tunggakan); terbayar = Math.max(0, totalTagihan - sisaTagihan); }
-      const finalStatus: MeterRecord['status'] = sisaTagihan > 0
-        ? 'BELUM LUNAS'
-        : isRecorded ? 'LUNAS' : 'BELUM INPUT';
-
-      const fotoUrl = m.fotoUrl || undefined;
-      if (fotoUrl && existing?.fotoMeter && isOfflinePhotoRef(existing.fotoMeter)) {
-        void deleteOfflineMeterPhoto(existing.fotoMeter);
+    const reconciled = reconcileBalancesByCustomerAuthority({
+      customers: sourceCustomers,
+      meterRecords: sourceMeters,
+      defaultTarif: data.settings?.tarifDefault || settings.tarifDefault,
+      existingMeters: meterRecords,
+      resolvePhotos: (existing, incoming) => {
+        const fotoUrl = incoming.fotoUrl || undefined;
+        const existingRefProtected = Boolean(
+          existing?.fotoMeter &&
+          isOfflinePhotoRef(existing.fotoMeter) &&
+          isOfflinePhotoRefReferenced(existing.fotoMeter)
+        );
+        if (fotoUrl && existing?.fotoMeter && isOfflinePhotoRef(existing.fotoMeter) && !existingRefProtected) {
+          void deleteOfflineMeterPhoto(existing.fotoMeter);
+        }
+        const fotoMeter = existingRefProtected
+          ? existing?.fotoMeter
+          : fotoUrl
+            ? undefined
+            : (existing?.fotoMeter && (existing.fotoMeter.startsWith('data:image/') || isOfflinePhotoRef(existing.fotoMeter))
+              ? existing.fotoMeter
+              : undefined);
+        return { fotoUrl, fotoMeter };
       }
-      const fotoMeter = fotoUrl
-        ? undefined
-        : (existing?.fotoMeter && (existing.fotoMeter.startsWith('data:image/') || isOfflinePhotoRef(existing.fotoMeter))
-          ? existing.fotoMeter
-          : undefined);
-      return { ...m, meterLalu, meterKini, pemakaian, tarif, biayaAir, tunggakanLalu, totalTagihan, terbayar, sisaTagihan, status: finalStatus, isRecorded, fotoUrl, fotoMeter };
     });
 
-    setCustomers(nextCustomers);
-    setMeterRecords(nextMeters);
+    pendingBalanceDraftRef.current = null;
+    setPendingLocalRestore(false);
+    setCustomers(reconciled.customers);
+    setMeterRecords(reconciled.meterRecords);
     if (Array.isArray(data.transactions)) {
       setTransactions(data.transactions.map(t => ({ ...t, tanggal: formatTanggal(t.tanggal) || t.tanggal })));
     }
@@ -300,6 +1366,7 @@ export default function App() {
       mergeArchivedReports(data.archivedReports);
     }
     if (data.settings) setSettings(prev => ({ ...prev, ...data.settings, periodeAktif: formatPeriode(data.settings?.periodeAktif) || prev.periodeAktif }));
+    appliedSyncSeqRef.current += 1;
   };
 
   const mergeArchivedReports = useCallback((incoming: ArchivedPeriodReport[]) => {
@@ -387,11 +1454,12 @@ export default function App() {
     const activeToken = currentUser?.token || '';
     if (!activeUrl || !/^https?:\/\//i.test(activeUrl) || !activeToken) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    if (options?.silent && hasPendingLocalRestoreRef.current) return;
 
     const now = Date.now();
     if (!options?.force && now - lastPullTimestampRef.current < 10000) return;
     if (options?.force && !options?.silent) {
-      hasPendingLocalRestoreRef.current = false;
+      setPendingLocalRestore(false);
     }
     lastPullTimestampRef.current = now;
 
@@ -462,6 +1530,12 @@ export default function App() {
         });
         if (!options?.silent) {
           showToast('Data terbaru berhasil dimuat dari server.', 'success', 'Sinkronisasi Selesai');
+        }
+        if (!hasInflightActions()) {
+          const activeUiPhotoRefs = meterRecordsRef.current
+            .map(m => m.fotoMeter)
+            .filter((ref): ref is string => typeof ref === 'string' && isOfflinePhotoRef(ref));
+          void cleanupOrphanOfflinePhotos(activeUiPhotoRefs);
         }
       }
     } catch {
@@ -627,6 +1701,7 @@ export default function App() {
       token: typeof sessionUser.token === 'string' ? sessionUser.token : '',
       lastActive: sessionUser.lastActive || new Date().toISOString()
     };
+    sessionEpochRef.current += 1;
     setOfflineContext({ username: cleanUser.username, periode: settings.periodeAktif });
     setCurrentUser(cleanUser);
     const onlineLoginTs = Boolean(cleanUser.token) ? new Date().toISOString() : undefined;
@@ -710,19 +1785,31 @@ export default function App() {
     setOfflineContext({
       username: currentUser?.username,
       periode: settings.periodeAktif,
-      onDataVersion: handleServerDataVersion
+      onDataVersion: handleServerDataVersion,
+      getActivePhotoRefs: () =>
+        meterRecordsRef.current
+          .map(m => m.fotoMeter)
+          .filter((ref): ref is string => typeof ref === 'string' && isOfflinePhotoRef(ref))
     });
     setPendingSyncCount(getPendingOfflineCountForCurrentUser());
+    setDeadLetterCount(getDeadLetterCountForCurrentUser());
+    setUnownedQueueCount(getUnownedOfflineQueueCount());
     if (!currentUser?.token) clearPrivatePhotoCache();
   }, [currentUser?.username, currentUser?.token, settings.periodeAktif, handleServerDataVersion]);
 
   useEffect(() => {
     const handleQueueChanged = () => {
       setPendingSyncCount(getPendingOfflineCountForCurrentUser());
+      setUnownedQueueCount(getUnownedOfflineQueueCount());
     };
-    window.addEventListener('offline-queue-changed', handleQueueChanged);
+    const handleDeadLetterChanged = () => {
+      setDeadLetterCount(getDeadLetterCountForCurrentUser());
+    };
+    window.addEventListener(OFFLINE_QUEUE_CHANGED_EVENT, handleQueueChanged);
+    window.addEventListener(OFFLINE_DEAD_LETTER_CHANGED_EVENT, handleDeadLetterChanged);
     return () => {
-      window.removeEventListener('offline-queue-changed', handleQueueChanged);
+      window.removeEventListener(OFFLINE_QUEUE_CHANGED_EVENT, handleQueueChanged);
+      window.removeEventListener(OFFLINE_DEAD_LETTER_CHANGED_EVENT, handleDeadLetterChanged);
     };
   }, []);
 
@@ -746,7 +1833,7 @@ export default function App() {
 
   useEffect(() => {
     const handleRejected = (e: Event) => {
-      setDeadLetterCount(loadDeadLetters().length);
+      setDeadLetterCount(getDeadLetterCountForCurrentUser());
       const detail = (e as CustomEvent<OfflineRejection>).detail;
       if (
         detail?.code === 'LONJAKAN' &&
@@ -840,7 +1927,14 @@ export default function App() {
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
       if (hasPendingLocalRestoreRef.current) {
-        hasPendingLocalRestoreRef.current = false;
+        if (!hasShownRestorePauseToastRef.current) {
+          hasShownRestorePauseToastRef.current = true;
+          showToast(
+            'Sinkronisasi otomatis ditunda karena ada hasil restore backup lokal yang belum dikirim ke server. Buka menu Sinkronisasi untuk memilih Kirim ke Spreadsheet atau Tarik Data Server.',
+            'warning',
+            'Restore Lokal Menunggu Keputusan'
+          );
+        }
         scheduleNext(BASE_POLL_MS);
         return;
       }
@@ -884,7 +1978,6 @@ export default function App() {
 
         if (versionChanged || pendingVersionPullRef.current) {
           if (hasPendingLocalRestoreRef.current) {
-            hasPendingLocalRestoreRef.current = false;
             scheduleNext(BASE_POLL_MS);
             return;
           }
@@ -956,7 +2049,7 @@ export default function App() {
     };
   }, [pendingSyncCount]);
 
-  const handleLogout = useCallback(() => {
+  const performSessionExit = useCallback(() => {
     const activeUrl = (syncConfig.webAppUrl || '').trim();
     const activeToken = currentUser?.token || '';
     if (activeUrl && /^https?:\/\//i.test(activeUrl) && activeToken) {
@@ -981,11 +2074,11 @@ export default function App() {
         'air_system_checkpoint_v5'
       ].forEach(key => localStorage.removeItem(key));
     } catch {}
-    clearOfflineQueue(true);
-    clearOfflineDeadLetters();
+    setOfflineContext({ username: undefined });
+    setPendingSyncCount(0);
     setDeadLetterCount(0);
+    setUnownedQueueCount(getUnownedOfflineQueueCount());
     clearPrivatePhotoCache();
-    void clearAllOfflineMeterPhotos();
     serverDataVersionRef.current = null;
     pendingVersionPullRef.current = false;
     lastPullTimestampRef.current = 0;
@@ -1001,19 +2094,50 @@ export default function App() {
     setCheckpoint(null);
     setSettings(INITIAL_SETTINGS);
     setTargetCustomerId('');
+    setLastConfirmedPayment(null);
+    sessionEpochRef.current += 1;
+    appliedSyncSeqRef.current += 1;
+    setPendingLocalRestore(false);
+    pendingBalanceDraftRef.current = null;
+    latestMeterOpRef.current.clear();
+    customerMeterVersionRef.current.clear();
+    customerPaymentVersionRef.current.clear();
+    inFlightPaymentsRef.current.clear();
+    pendingOptimisticPaymentsRef.current.clear();
+    rolledBackTxIdsRef.current.clear();
+    setIsSubmittingPayment(false);
     setIsReceiptModalOpen(false); setIsRolloverModalOpen(false); setIsGuideModalOpen(false); setIsReconciliationModalOpen(false); setIsSyncModalOpen(false);
     setActiveTab('dashboard');
   }, [syncConfig.webAppUrl, currentUser?.token]);
 
+  const handleLogout = useCallback(() => {
+    const myPending = getPendingOfflineCountForCurrentUser();
+    const inflight = hasInflightActions();
+    if (myPending > 0 || inflight) {
+      const detailText = myPending > 0
+        ? `Masih ada ${myPending} aksi offline milik akun Anda yang belum terkirim ke server.`
+        : 'Masih ada proses sinkronisasi yang sedang berjalan.';
+      requestConfirmRef.current(
+        'Keluar dengan Antrean Offline',
+        `${detailText}\n\nAntrean offline dan foto meter lokal akan tetap disimpan aman di perangkat ini dan akan dikirim otomatis saat Anda login kembali dengan akun yang sama.`,
+        performSessionExit,
+        'Ya, Keluar & Simpan Antrean',
+        false
+      );
+      return;
+    }
+    performSessionExit();
+  }, [performSessionExit]);
+
   useEffect(() => {
     const handleAuthExpired = () => {
       if (!currentUserRef.current) return;
-      showToast('Sesi login Anda telah berakhir. Silakan login kembali.', 'warning', 'Sesi Habis');
-      handleLogout();
+      showToast('Sesi login Anda telah berakhir. Data antrean offline tetap aman di perangkat; silakan login kembali.', 'warning', 'Sesi Habis');
+      performSessionExit();
     };
     window.addEventListener('auth-expired', handleAuthExpired);
     return () => window.removeEventListener('auth-expired', handleAuthExpired);
-  }, [handleLogout, showToast]);
+  }, [performSessionExit, showToast]);
 
   useEffect(() => {
     if (activeTab !== 'setting') return;
@@ -1412,9 +2536,15 @@ export default function App() {
     if (storageSyncedKeysRef.current.delete(STORAGE_KEY_METERS)) return;
     const timerId = window.setTimeout(() => {
       if (!safeSetLocalStorage(STORAGE_KEY_METERS, JSON.stringify(meterRecords))) {
-        const stripped = meterRecords.map(({ fotoMeter, ...rest }) => rest);
-        if (safeSetLocalStorage(STORAGE_KEY_METERS, JSON.stringify(stripped))) {
-          showToast('Memori browser penuh. Foto meter lokal dibersihkan otomatis—foto yang belum terunggah ke server tidak tersimpan, namun angka meter tetap aman.', 'warning', 'Penyimpanan Penuh');
+        const strippedInlineOnly = meterRecords.map(m =>
+          typeof m.fotoMeter === 'string' && m.fotoMeter.startsWith('data:image/')
+            ? { ...m, fotoMeter: undefined }
+            : m
+        );
+        if (safeSetLocalStorage(STORAGE_KEY_METERS, JSON.stringify(strippedInlineOnly))) {
+          showToast('Memori browser penuh. Foto inline sementara dibersihkan dari cache lokal—foto offline di penyimpanan perangkat dan angka meter tetap aman.', 'warning', 'Penyimpanan Penuh');
+        } else {
+          showToast('Memori browser penuh. Data meter terbaru tidak dapat dicache lokal; segera lakukan sinkronisasi ke Google Sheets.', 'warning', 'Penyimpanan Penuh');
         }
       }
     }, 250);
@@ -1462,10 +2592,23 @@ export default function App() {
     const handleStorageSync = (event: StorageEvent) => {
       if (event.storageArea !== localStorage || !event.key) return;
       try {
+        if (event.key === 'air_system_offline_queue_v1') {
+          setPendingSyncCount(getPendingOfflineCountForCurrentUser());
+          setUnownedQueueCount(getUnownedOfflineQueueCount());
+          return;
+        }
+        if (event.key === 'air_system_offline_dead_v1') {
+          setDeadLetterCount(getDeadLetterCountForCurrentUser());
+          return;
+        }
         if (event.key === STORAGE_KEY_CUSTOMERS && event.newValue === null) {
           if (currentUserRef.current) {
             showToast('Sesi Anda telah keluar dari tab browser lain.', 'info', 'Logout Antar-Tab');
           }
+          setOfflineContext({ username: undefined });
+          setPendingSyncCount(0);
+          setDeadLetterCount(0);
+          setUnownedQueueCount(getUnownedOfflineQueueCount());
           clearPrivatePhotoCache();
           try { sessionStorage.removeItem(STORAGE_KEY_CURRENT_USER); } catch {}
           setCurrentUser(null);
@@ -1478,6 +2621,18 @@ export default function App() {
           setCheckpoint(null);
           setSettings(INITIAL_SETTINGS);
           setTargetCustomerId('');
+          setLastConfirmedPayment(null);
+          sessionEpochRef.current += 1;
+          appliedSyncSeqRef.current += 1;
+          setPendingLocalRestore(false);
+          latestMeterOpRef.current.clear();
+          customerMeterVersionRef.current.clear();
+          customerPaymentVersionRef.current.clear();
+          inFlightPaymentsRef.current.clear();
+          pendingOptimisticPaymentsRef.current.clear();
+          rolledBackTxIdsRef.current.clear();
+          pendingBalanceDraftRef.current = null;
+          setIsSubmittingPayment(false);
           setActiveTab('dashboard');
           return;
         }
@@ -1497,18 +2652,27 @@ export default function App() {
           case STORAGE_KEY_CUSTOMERS:
             if (Array.isArray(parsed)) {
               storageSyncedKeysRef.current.add(event.key);
+              appliedSyncSeqRef.current += 1;
+              pendingOptimisticPaymentsRef.current.clear();
+              pendingBalanceDraftRef.current = null;
               setCustomers(parsed);
             }
             break;
           case STORAGE_KEY_METERS:
             if (Array.isArray(parsed)) {
               storageSyncedKeysRef.current.add(event.key);
+              appliedSyncSeqRef.current += 1;
+              pendingOptimisticPaymentsRef.current.clear();
+              pendingBalanceDraftRef.current = null;
               setMeterRecords(parsed);
             }
             break;
           case STORAGE_KEY_TRANSACTIONS:
             if (Array.isArray(parsed)) {
               storageSyncedKeysRef.current.add(event.key);
+              appliedSyncSeqRef.current += 1;
+              pendingOptimisticPaymentsRef.current.clear();
+              pendingBalanceDraftRef.current = null;
               setTransactions(parsed);
             }
             break;
@@ -1671,8 +2835,9 @@ export default function App() {
       return;
     }
     const targetUpper = String(updated.id || '').trim().toUpperCase();
-    const existingCustomer = customers.find(c => String(c.id || '').trim().toUpperCase() === targetUpper);
-    const existingMeter = meterRecords.find(m => String(m.id || '').trim().toUpperCase() === targetUpper);
+    const workingDraft = getBalanceDraft();
+    const existingCustomer = workingDraft.customers.find(c => String(c.id || '').trim().toUpperCase() === targetUpper);
+    const existingMeter = workingDraft.meterRecords.find(m => String(m.id || '').trim().toUpperCase() === targetUpper);
     const hasRecordedMeter = Boolean(existingMeter?.isRecorded);
     const cleanMeterAwal = Math.max(0, Number(updated.meterAwal) || 0);
     if (hasRecordedMeter) {
@@ -1687,10 +2852,9 @@ export default function App() {
       }
     }
     const cleanTunggakan = Math.max(0, Number(updated.tunggakan) || 0);
-    const previousSaldo =
-      existingMeter && existingMeter.sisaTagihan !== undefined
-        ? (Number(existingMeter.sisaTagihan) || 0)
-        : (Number(existingCustomer?.tunggakan) || 0);
+    const previousSaldo = existingCustomer
+      ? (Number(existingCustomer.tunggakan) || 0)
+      : (existingMeter && existingMeter.sisaTagihan !== undefined ? (Number(existingMeter.sisaTagihan) || 0) : 0);
     const deltaSaldo = cleanTunggakan - previousSaldo;
     if (hasRecordedMeter) {
       const oldTunggakanLalu = Number(existingMeter?.tunggakanLalu) || 0;
@@ -1709,13 +2873,54 @@ export default function App() {
       tunggakan: cleanTunggakan,
       status: cleanTunggakan <= 0 ? 'LUNAS' : 'BELUM LUNAS'
     };
+    const nextMetersDraft = workingDraft.meterRecords.map(m => {
+      if (String(m.id || '').trim().toUpperCase() !== targetUpper) return m;
+      if (hasRecordedMeter) {
+        const nextTunggakanLalu = Math.max(0, (Number(m.tunggakanLalu) || 0) + deltaSaldo);
+        const totalTagihan = (Number(m.biayaAir) || 0) + nextTunggakanLalu;
+        const terbayar = Number(m.terbayar) || 0;
+        const sisaTagihan = Math.max(0, totalTagihan - terbayar);
+        return {
+          ...m,
+          nama: normalizedCustomer.nama,
+          tunggakanLalu: nextTunggakanLalu,
+          totalTagihan,
+          sisaTagihan,
+          status: (sisaTagihan > 0 ? 'BELUM LUNAS' : 'LUNAS') as MeterRecord['status']
+        };
+      }
+      const totalTagihan = (Number(m.biayaAir) || 0) + cleanTunggakan;
+      const terbayar = Number(m.terbayar) || 0;
+      const sisaTagihan = Math.max(0, totalTagihan - terbayar);
+      return {
+        ...m,
+        nama: normalizedCustomer.nama,
+        meterLalu: normalizedCustomer.meterAwal,
+        meterKini: normalizedCustomer.meterAwal,
+        tunggakanLalu: cleanTunggakan,
+        totalTagihan,
+        sisaTagihan,
+        status: (sisaTagihan > 0 ? 'BELUM LUNAS' : 'BELUM INPUT') as MeterRecord['status']
+      };
+    });
+    const nextCustomersDraft = workingDraft.customers.map(c =>
+      String(c.id || '').trim().toUpperCase() === targetUpper ? normalizedCustomer : c
+    );
+    pendingBalanceDraftRef.current = {
+      customers: nextCustomersDraft,
+      meterRecords: nextMetersDraft,
+      transactions: workingDraft.transactions
+    };
+    bumpCustomerMeterVersion(targetUpper);
+    latestMeterOpRef.current.set(targetUpper, `cust-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+
     setCustomers(prev => prev.map(c => String(c.id || '').trim().toUpperCase() === targetUpper ? normalizedCustomer : c));
     setMeterRecords(prev => prev.map(m => {
       if (String(m.id || '').trim().toUpperCase() === targetUpper) {
         if (hasRecordedMeter) {
-          const nextTunggakanLalu = Math.max(0, (Number(existingMeter?.tunggakanLalu) || 0) + deltaSaldo);
-          const totalTagihan = (Number(existingMeter?.biayaAir) || 0) + nextTunggakanLalu;
-          const terbayar = Number(existingMeter?.terbayar) || 0;
+          const nextTunggakanLalu = Math.max(0, (Number(m.tunggakanLalu) || 0) + deltaSaldo);
+          const totalTagihan = (Number(m.biayaAir) || 0) + nextTunggakanLalu;
+          const terbayar = Number(m.terbayar) || 0;
           const sisaTagihan = Math.max(0, totalTagihan - terbayar);
           return {
             ...m,
@@ -1767,6 +2972,15 @@ export default function App() {
       showToast('Pelanggan masih memiliki tunggakan, meter tercatat, atau transaksi aktif bulan ini. Gunakan hapus paksa dengan alasan minimal 15 karakter.', 'error', 'Penghapusan Diblokir');
       return;
     }
+    bumpCustomerMeterVersion(targetUpper);
+    latestMeterOpRef.current.delete(targetUpper);
+    if (pendingBalanceDraftRef.current) {
+      pendingBalanceDraftRef.current = {
+        ...pendingBalanceDraftRef.current,
+        customers: pendingBalanceDraftRef.current.customers.filter(c => String(c.id || '').trim().toUpperCase() !== targetUpper),
+        meterRecords: pendingBalanceDraftRef.current.meterRecords.filter(m => String(m.id || '').trim().toUpperCase() !== targetUpper)
+      };
+    }
     setCustomers(prev => prev.filter(c => String(c.id || '').trim().toUpperCase() !== targetUpper));
     setMeterRecords(prev => prev.filter(m => String(m.id || '').trim().toUpperCase() !== targetUpper));
     const rejectTs = formatTanggal(new Date());
@@ -1793,39 +3007,110 @@ export default function App() {
 
   const executeSaveMeter = async (id: string, meterKini: number, fotoMeter?: string, konfirmasiLonjakan = false) => {
     const targetUpper = String(id || '').trim().toUpperCase();
-    const cust = customers.find(c => String(c.id || '').trim().toUpperCase() === targetUpper);
+    const initialDraft = getBalanceDraft();
+    const cust = initialDraft.customers.find(c => String(c.id || '').trim().toUpperCase() === targetUpper);
     if (!cust) return;
+    const actionUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
+    const sessionEpochBefore = sessionEpochRef.current;
+    const isSameActiveSession = () =>
+      Boolean(actionUsername) &&
+      sessionEpochRef.current === sessionEpochBefore &&
+      (currentUserRef.current?.username || '').trim().toLowerCase() === actionUsername;
+    const opId = `m-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    latestMeterOpRef.current.set(targetUpper, opId);
+    const applySeqBefore = appliedSyncSeqRef.current;
+    const meterVersionBefore = customerMeterVersionRef.current.get(targetUpper) || 0;
+    const paymentVersionBefore = customerPaymentVersionRef.current.get(targetUpper) || 0;
+
     const meterLalu = cust.meterAwal;
     const pemakaian = Math.max(0, meterKini - meterLalu);
     const tarif = settings.tarifDefault;
     const biayaAir = pemakaian * tarif;
-    const existing = meterRecords.find(m => String(m.id || '').trim().toUpperCase() === targetUpper);
+    const existing = initialDraft.meterRecords.find(m => String(m.id || '').trim().toUpperCase() === targetUpper);
+    const prevCustomerBilling = { tunggakan: cust.tunggakan, status: cust.status };
     const oldFotoRef = existing?.fotoMeter;
     let resolvedFotoMeter = fotoMeter;
     if (fotoMeter && fotoMeter.startsWith('data:image/')) {
       resolvedFotoMeter = await saveOfflineMeterPhoto(fotoMeter, targetUpper);
     }
-    if (oldFotoRef && isOfflinePhotoRef(oldFotoRef) && fotoMeter !== undefined && resolvedFotoMeter !== oldFotoRef) {
-      void deleteOfflineMeterPhoto(oldFotoRef);
+    const canCommitOptimistic = resolveSaveMeterCommitAllowed({
+      opId,
+      latestOpId: latestMeterOpRef.current.get(targetUpper),
+      applySeqBefore,
+      currentApplySeq: appliedSyncSeqRef.current,
+      sessionEpochBefore,
+      currentSessionEpoch: sessionEpochRef.current,
+      isSameActiveSession: isSameActiveSession()
+    });
+    if (!canCommitOptimistic) {
+      if (resolvedFotoMeter && isOfflinePhotoRef(resolvedFotoMeter) && resolvedFotoMeter !== oldFotoRef && !isOfflinePhotoRefReferenced(resolvedFotoMeter)) {
+        void deleteOfflineMeterPhoto(resolvedFotoMeter);
+      }
+      return;
     }
-    const tunggakanLalu = existing ? existing.tunggakanLalu : cust.tunggakan;
+
+    const commitDraft = getBalanceDraft();
+    const latestMeterBeforeCommit = commitDraft.meterRecords.find(m => String(m.id || '').trim().toUpperCase() === targetUpper);
+    const uncommittedPaidDelta = getUncommittedPaidDeltaForCustomer(
+      pendingOptimisticPaymentsRef.current,
+      targetUpper
+    );
+    const tunggakanLalu = latestMeterBeforeCommit
+      ? latestMeterBeforeCommit.tunggakanLalu
+      : (existing ? existing.tunggakanLalu : cust.tunggakan);
     const totalTagihan = biayaAir + tunggakanLalu;
-    const paid = existing?.terbayar || 0;
+    const paid = latestMeterBeforeCommit ? (Number(latestMeterBeforeCommit.terbayar) || 0) : (existing?.terbayar || 0);
     const sisa = Math.max(0, totalTagihan - paid);
-    const status = sisa <= 0 ? 'LUNAS' : 'BELUM LUNAS';
+    const effectiveSisaForCustomer = Math.max(0, totalTagihan - (paid + uncommittedPaidDelta));
+    const status: MeterRecord['status'] = sisa <= 0 ? 'LUNAS' : 'BELUM LUNAS';
+    const customerStatus: 'LUNAS' | 'BELUM LUNAS' = effectiveSisaForCustomer <= 0 ? 'LUNAS' : 'BELUM LUNAS';
+    const updatedRecord: MeterRecord = {
+      ...(latestMeterBeforeCommit || {}),
+      id: cust.id,
+      nama: cust.nama,
+      meterLalu,
+      meterKini,
+      pemakaian,
+      tarif,
+      biayaAir,
+      tunggakanLalu,
+      totalTagihan,
+      status,
+      terbayar: paid,
+      sisaTagihan: sisa,
+      tanggalInput: formatTanggal(new Date()),
+      fotoMeter: resolvedFotoMeter !== undefined ? resolvedFotoMeter : (latestMeterBeforeCommit?.fotoMeter ?? existing?.fotoMeter),
+      isRecorded: true
+    };
+    const nextMetersDraft = commitDraft.meterRecords.some(m => String(m.id || '').trim().toUpperCase() === targetUpper)
+      ? commitDraft.meterRecords.map(m => String(m.id || '').trim().toUpperCase() === targetUpper ? updatedRecord : m)
+      : [...commitDraft.meterRecords, updatedRecord];
+    const nextCustomersDraft = commitDraft.customers.map(c =>
+      String(c.id || '').trim().toUpperCase() === targetUpper
+        ? { ...c, tunggakan: effectiveSisaForCustomer, status: customerStatus }
+        : c
+    );
+    pendingBalanceDraftRef.current = {
+      customers: nextCustomersDraft,
+      meterRecords: nextMetersDraft,
+      transactions: commitDraft.transactions
+    };
 
     setMeterRecords(prev => {
       const exists = prev.some(m => String(m.id || '').trim().toUpperCase() === targetUpper);
-      const updatedRecord: MeterRecord = {
-        id: cust.id, nama: cust.nama, meterLalu, meterKini, pemakaian, tarif, biayaAir, tunggakanLalu, totalTagihan, status,
-        terbayar: paid, sisaTagihan: sisa, tanggalInput: formatTanggal(new Date()), fotoMeter: resolvedFotoMeter !== undefined ? resolvedFotoMeter : existing?.fotoMeter, isRecorded: true
-      };
       return exists ? prev.map(m => String(m.id || '').trim().toUpperCase() === targetUpper ? updatedRecord : m) : [...prev, updatedRecord];
     });
 
-    setCustomers(prev => prev.map(c => String(c.id || '').trim().toUpperCase() === targetUpper ? { ...c, tunggakan: sisa, status } : c));
+    setCustomers(prev => prev.map(c => String(c.id || '').trim().toUpperCase() === targetUpper ? { ...c, tunggakan: effectiveSisaForCustomer, status: customerStatus } : c));
 
-    sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
+    const shouldCleanOldPhoto = Boolean(
+      oldFotoRef &&
+      isOfflinePhotoRef(oldFotoRef) &&
+      fotoMeter !== undefined &&
+      resolvedFotoMeter !== oldFotoRef
+    );
+
+    const result = await sendOrQueueActionWithResult(syncConfig.webAppUrl, currentUser?.token, {
       action: 'saveMeter',
       id,
       meterKini,
@@ -1835,10 +3120,95 @@ export default function App() {
       konfirmasiLonjakan
     });
 
-    showCenterPopup(
-      'Meter Berhasil Dicatat',
-      `${cust.nama} • ${formatNumber(pemakaian)} m³ (${formatRupiah(totalTagihan)})`
-    );
+    if (result.status === 'synced' && shouldCleanOldPhoto && oldFotoRef && !isOfflinePhotoRefReferenced(oldFotoRef)) {
+      void deleteOfflineMeterPhoto(oldFotoRef);
+    }
+
+    if (!isSameActiveSession()) return;
+
+    if (result.status === 'synced') {
+      showCenterPopup(
+        'Meter Berhasil Dicatat',
+        `${cust.nama} • ${formatNumber(pemakaian)} m³ (${formatRupiah(totalTagihan)})`,
+        'success'
+      );
+      return;
+    }
+
+    if (result.status === 'queued') {
+      if (result.authRequired) return;
+      if (result.photoDropped) {
+        showCenterPopup(
+          'Meter Diantrekan (Tanpa Foto)',
+          `${cust.nama} • Angka meter disimpan di antrean menunggu sinkronisasi, tetapi foto tidak ikut tersimpan.`,
+          'queued'
+        );
+      } else {
+        showCenterPopup(
+          'Tersimpan di Antrean Offline',
+          `${cust.nama} • ${formatNumber(pemakaian)} m³ menunggu sinkronisasi ke server.`,
+          'queued'
+        );
+      }
+      return;
+    }
+
+    const rollbackDraft = getBalanceDraft();
+    const rollbackResult = applySafeSaveMeterRollback({
+      targetUpper,
+      opId,
+      latestOpId: latestMeterOpRef.current.get(targetUpper),
+      applySeqBefore,
+      currentApplySeq: appliedSyncSeqRef.current,
+      sessionEpochBefore,
+      currentSessionEpoch: sessionEpochRef.current,
+      isSameActiveSession: isSameActiveSession(),
+      meterVersionBefore,
+      currentMeterVersion: customerMeterVersionRef.current.get(targetUpper) || 0,
+      paymentVersionBefore,
+      currentPaymentVersion: customerPaymentVersionRef.current.get(targetUpper) || 0,
+      existingMeter: existing,
+      prevCustomerBilling,
+      currentMeters: rollbackDraft.meterRecords,
+      currentCustomers: rollbackDraft.customers
+    });
+
+    if (rollbackResult.action === 'rolled_back_full' || rollbackResult.action === 'rolled_back_reading_only') {
+      const targetNextMeter = rollbackResult.nextMeters.find(m => String(m.id || '').trim().toUpperCase() === targetUpper);
+      const targetNextCustomer = rollbackResult.nextCustomers.find(c => String(c.id || '').trim().toUpperCase() === targetUpper);
+      pendingBalanceDraftRef.current = {
+        customers: rollbackResult.nextCustomers,
+        meterRecords: rollbackResult.nextMeters,
+        transactions: rollbackDraft.transactions
+      };
+      setMeterRecords(prev =>
+        targetNextMeter
+          ? (prev.some(m => String(m.id || '').trim().toUpperCase() === targetUpper)
+            ? prev.map(m => String(m.id || '').trim().toUpperCase() === targetUpper ? targetNextMeter : m)
+            : [...prev, targetNextMeter])
+          : prev.filter(m => String(m.id || '').trim().toUpperCase() !== targetUpper)
+      );
+      if (targetNextCustomer) {
+        setCustomers(prev =>
+          prev.map(c =>
+            String(c.id || '').trim().toUpperCase() === targetUpper
+              ? { ...c, tunggakan: targetNextCustomer.tunggakan, status: targetNextCustomer.status }
+              : c
+          )
+        );
+      }
+    }
+
+    if (result.status === 'failed' && !result.authRequired && result.code !== 'QUEUE_FULL') {
+      const extraNote = rollbackResult.action === 'skipped_conflict_keep_latest'
+        ? ' Data terbaru dipertahankan agar pembayaran/revisi baru tidak tertimpa.'
+        : '';
+      showToast(
+        (result.message || 'Gagal mencatat angka meter. Silakan coba lagi.') + extraNote,
+        'error',
+        'Gagal Menyimpan Meter'
+      );
+    }
   };
 
   const handleSaveMeter = (id: string, meterKini: number, fotoMeter?: string) => {
@@ -1862,17 +3232,92 @@ export default function App() {
       isSpike
     );
   };
-  const executeProcessPayment = (tx: PaymentTransaction) => {
+  const executeProcessPayment = async (tx: PaymentTransaction) => {
+    const txNo = String(tx.noTransaksi || '').trim();
+    const requestToken = Symbol(txNo);
+    if (!registerInFlightPayment(inFlightPaymentsRef.current, txNo, requestToken)) return;
+    const actionUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
+    const sessionEpochBefore = sessionEpochRef.current;
+    const isSameActiveUser = () =>
+      Boolean(actionUsername) &&
+      sessionEpochRef.current === sessionEpochBefore &&
+      (currentUserRef.current?.username || '').trim().toLowerCase() === actionUsername;
+    const applySeqBefore = appliedSyncSeqRef.current;
+
     const targetUpper = String(tx.idPelanggan || '').trim().toUpperCase();
-    const targetMeter = meterRecords.find(m => String(m.id || '').trim().toUpperCase() === targetUpper);
-    const targetCustomer = customers.find(c => String(c.id || '').trim().toUpperCase() === targetUpper);
+    const paymentDraft = getBalanceDraft();
+    const targetMeter = paymentDraft.meterRecords.find(m => String(m.id || '').trim().toUpperCase() === targetUpper);
+    const targetCustomer = paymentDraft.customers.find(c => String(c.id || '').trim().toUpperCase() === targetUpper);
     const bayar = Math.max(0, Number(tx.jumlahBayar) || 0);
     const totalTagihanMeter = targetMeter ? Math.max(Number(targetMeter.totalTagihan) || 0, (Number(targetMeter.biayaAir) || 0) + (Number(targetMeter.tunggakanLalu) || 0)) : Math.max(Number(tx.totalTagihan) || 0, Number(targetCustomer?.tunggakan) || 0);
     const prevTerbayar = Number(targetMeter?.terbayar) || 0;
+    const prevSisa = Math.max(0, totalTagihanMeter - prevTerbayar);
     const newTerbayar = prevTerbayar + bayar;
     const computedSisa = Math.max(0, totalTagihanMeter - newTerbayar);
+    const customerDelta = Math.max(0, prevSisa - computedSisa);
     const computedStatus: 'LUNAS' | 'BELUM LUNAS' = computedSisa <= 0 ? 'LUNAS' : 'BELUM LUNAS';
     const normalizedTx: PaymentTransaction = { ...tx, tanggal: formatTanggal(tx.tanggal) || tx.tanggal, jumlahBayar: bayar, sisaTunggakan: computedSisa, statusPembayaran: computedSisa <= 0 ? 'LUNAS' : 'CICILAN' };
+
+    const optimisticEntry: PendingOptimisticPayment = {
+      username: actionUsername,
+      applySeq: applySeqBefore,
+      targetUpper,
+      bayar,
+      customerDelta,
+      seenCommitted: false
+    };
+
+    const rollbackOptimisticPayment = (): boolean => {
+      const tracked = pendingOptimisticPaymentsRef.current.get(txNo);
+      if (tracked !== optimisticEntry) return false;
+      const hasTxInCommittedState = transactionsRef.current.some(t => t.noTransaksi === txNo);
+      if (
+        !shouldRollbackOptimisticPayment({
+          txNo,
+          tracked,
+          activeUsername: currentUserRef.current?.username || '',
+          currentApplySeq: appliedSyncSeqRef.current,
+          hasTxInCommittedState,
+          isAlreadyRolledBack: rolledBackTxIdsRef.current.has(txNo)
+        }) ||
+        sessionEpochRef.current !== sessionEpochBefore
+      ) {
+        return false;
+      }
+      rolledBackTxIdsRef.current.add(txNo);
+      const otherUncommittedDelta = getUncommittedPaidDeltaForCustomer(
+        pendingOptimisticPaymentsRef.current,
+        targetUpper,
+        txNo
+      );
+      let maxAllowedSisa: number | undefined;
+      if (tracked.seenCommitted && otherUncommittedDelta === 0) {
+        const committedMeter = meterRecordsRef.current.find(
+          m => String(m.id || '').trim().toUpperCase() === targetUpper
+        );
+        if (committedMeter) {
+          maxAllowedSisa = rollbackMeterRecordPaymentDelta([committedMeter], targetUpper, bayar)[0]?.sisaTagihan;
+        }
+      }
+      bumpCustomerPaymentVersion(targetUpper);
+      const rollbackWorkingDraft = getBalanceDraft();
+      const draftHasTx = rollbackWorkingDraft.transactions.some(t => t.noTransaksi === txNo);
+      if (draftHasTx) {
+        pendingBalanceDraftRef.current = {
+          transactions: removeOptimisticTransactionById(rollbackWorkingDraft.transactions, txNo),
+          meterRecords: rollbackMeterRecordPaymentDelta(rollbackWorkingDraft.meterRecords, targetUpper, bayar),
+          customers: rollbackCustomerPaymentDeltaClamped(rollbackWorkingDraft.customers, targetUpper, customerDelta, maxAllowedSisa)
+        };
+      }
+      setTransactions(prev => removeOptimisticTransactionById(prev, txNo));
+      setMeterRecords(prev => rollbackMeterRecordPaymentDelta(prev, targetUpper, bayar));
+      setCustomers(prev => rollbackCustomerPaymentDeltaClamped(prev, targetUpper, customerDelta, maxAllowedSisa));
+      return true;
+    };
+
+    pendingOptimisticPaymentsRef.current.set(txNo, optimisticEntry);
+    bumpCustomerPaymentVersion(targetUpper);
+    setIsSubmittingPayment(true);
 
     setTransactions(prev => [normalizedTx, ...prev]);
     setCustomers(prev => prev.map(c => String(c.id || '').trim().toUpperCase() === targetUpper ? { ...c, tunggakan: computedSisa, status: computedStatus } : c));
@@ -1886,20 +3331,70 @@ export default function App() {
       return m;
     }));
 
-    sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
-      action: 'processPayment',
-      noTransaksi: normalizedTx.noTransaksi,
-      idPelanggan: normalizedTx.idPelanggan,
-      jumlahBayar: normalizedTx.jumlahBayar,
-      metode: normalizedTx.metode,
-      kasir: normalizedTx.kasir || currentUser?.namaLengkap || 'Kasir Web',
-      keterangan: normalizedTx.keterangan
-    });
+    try {
+      const result = await sendOrQueueActionWithResult(syncConfig.webAppUrl, currentUser?.token, {
+        action: 'processPayment',
+        noTransaksi: normalizedTx.noTransaksi,
+        idPelanggan: normalizedTx.idPelanggan,
+        jumlahBayar: normalizedTx.jumlahBayar,
+        metode: normalizedTx.metode,
+        kasir: normalizedTx.kasir || currentUser?.namaLengkap || 'Kasir Web',
+        keterangan: normalizedTx.keterangan
+      });
 
-    showCenterPopup(
-      'Pembayaran Berhasil',
-      `${normalizedTx.namaPelanggan} • ${formatRupiah(bayar)} (${normalizedTx.statusPembayaran})`
-    );
+      if (!isSameActiveUser()) return;
+
+      if (result.status === 'synced') {
+        const syncedTx: PaymentTransaction = { ...normalizedTx, isOfflineCreated: false };
+        setTransactions(prev => prev.map(t => t.noTransaksi === txNo ? { ...t, isOfflineCreated: false } : t));
+        setLastConfirmedPayment(syncedTx);
+        showCenterPopup(
+          'Pembayaran Berhasil',
+          `${syncedTx.namaPelanggan} • ${formatRupiah(bayar)} (${syncedTx.statusPembayaran})`,
+          'success'
+        );
+        return;
+      }
+
+      if (result.status === 'queued') {
+        if (result.authRequired) return;
+        const queuedTx: PaymentTransaction = { ...normalizedTx, isOfflineCreated: true };
+        setTransactions(prev => prev.map(t => t.noTransaksi === txNo ? { ...t, isOfflineCreated: true } : t));
+        setLastConfirmedPayment(queuedTx);
+        showCenterPopup(
+          'Tersimpan di Antrean Offline',
+          `${queuedTx.namaPelanggan} • ${formatRupiah(bayar)} menunggu sinkronisasi ke server.`,
+          'queued'
+        );
+        return;
+      }
+
+      setLastConfirmedPayment(prev => prev?.noTransaksi === txNo ? null : prev);
+      rollbackOptimisticPayment();
+
+      if (result.status === 'failed' && !result.authRequired && result.code !== 'QUEUE_FULL') {
+        showToast(
+          result.message || 'Pembayaran gagal disimpan. Silakan coba lagi.',
+          'error',
+          'Pembayaran Gagal'
+        );
+      }
+    } catch {
+      if (!isSameActiveUser()) return;
+      setLastConfirmedPayment(prev => prev?.noTransaksi === txNo ? null : prev);
+      rollbackOptimisticPayment();
+      showToast(
+        'Pembayaran gagal diproses. Silakan coba lagi.',
+        'error',
+        'Pembayaran Gagal'
+      );
+    } finally {
+      releasePendingOptimisticPayment(pendingOptimisticPaymentsRef.current, txNo, optimisticEntry);
+      const removedInFlight = releaseInFlightPayment(inFlightPaymentsRef.current, txNo, requestToken);
+      if (removedInFlight && isSameActiveUser()) {
+        setIsSubmittingPayment(inFlightPaymentsRef.current.size > 0);
+      }
+    }
   };
 
   const handleProcessPayment = (tx: PaymentTransaction) => {
@@ -1908,11 +3403,12 @@ export default function App() {
       return;
     }
     if (!requireWritableBackend('memproses pembayaran')) return;
+    if (isSubmittingPayment || inFlightPaymentsRef.current.has(tx.noTransaksi)) return;
     const bayar = Math.max(0, Number(tx.jumlahBayar) || 0);
     requestConfirm(
       'Konfirmasi Proses Pembayaran',
       `Proses pembayaran untuk ${tx.namaPelanggan} (${tx.idPelanggan})?\n\n• Total Tagihan: ${formatRupiah(tx.totalTagihan)}\n• Jumlah Bayar: ${formatRupiah(bayar)}\n• Metode: ${tx.metode}\n• Sisa Tagihan: ${formatRupiah(Math.max(0, tx.sisaTunggakan))}`,
-      () => executeProcessPayment(tx),
+      () => { void executeProcessPayment(tx); },
       'Ya, Proses Pembayaran',
       false
     );
@@ -1928,23 +3424,60 @@ export default function App() {
     if (fotoMeter && fotoMeter.startsWith('data:image/')) {
       resolvedFotoMeter = await saveOfflineMeterPhoto(fotoMeter, targetUpper);
     }
-    if (oldFotoRef && isOfflinePhotoRef(oldFotoRef) && (fotoMeter === '' || (fotoMeter !== undefined && resolvedFotoMeter !== oldFotoRef))) {
-      void deleteOfflineMeterPhoto(oldFotoRef);
-    }
     const dateStr = formatTanggal(new Date());
+
+    const workingDraft = getBalanceDraft();
+    const latestMeterForRevision = workingDraft.meterRecords.find(
+      m => String(m.id || '').trim().toUpperCase() === targetUpper
+    );
+    const latestCustomerForRevision = workingDraft.customers.find(
+      c => String(c.id || '').trim().toUpperCase() === targetUpper
+    );
+    const uncommittedPaidDelta = getUncommittedPaidDeltaForCustomer(
+      pendingOptimisticPaymentsRef.current,
+      targetUpper
+    );
+    const baseLogEntry: MeterRevisionLog = {
+      id: `REV-M-${Date.now()}`,
+      timestamp: dateStr,
+      meterKiniSebelum: latestMeterForRevision?.meterKini ?? cust.meterAwal,
+      meterKiniSesudah: newMeterKini,
+      meterLaluSebelum: latestMeterForRevision?.meterLalu ?? cust.meterAwal,
+      meterLaluSesudah: newMeterLalu,
+      pemakaianSebelum: latestMeterForRevision?.pemakaian ?? 0,
+      pemakaianSesudah: Math.max(0, newMeterKini - newMeterLalu),
+      alasan: reason,
+      petugas: petugas || 'Admin Air',
+      tipe: 'REVISI_ANGKA'
+    };
+    const revisionResult = applySequentialMeterRevision({
+      draft: workingDraft,
+      targetUpper,
+      newMeterKini,
+      newMeterLalu,
+      defaultTarif: settings.tarifDefault,
+      fallbackTunggakan: latestCustomerForRevision?.tunggakan ?? cust.tunggakan,
+      uncommittedPaidDelta,
+      logEntry: baseLogEntry,
+      resolvedFotoMeter,
+      dateStr,
+      reason
+    });
+    pendingBalanceDraftRef.current = revisionResult.nextDraft;
+    bumpCustomerMeterVersion(targetUpper);
+    latestMeterOpRef.current.set(targetUpper, `rev-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
 
     setMeterRecords(prev => prev.map(m => {
       if (String(m.id || '').trim().toUpperCase() === targetUpper) {
         const oldMeterKini = m.meterKini, oldMeterLalu = m.meterLalu, oldPemakaian = m.pemakaian;
-        const newPemakaian = Math.max(0, newMeterKini - newMeterLalu);
-        const rowTarif = Number(m.tarif) > 0 ? Number(m.tarif) : settings.tarifDefault;
-        const newBiayaAir = newPemakaian * rowTarif;
-        const tunggakanLalu = m.tunggakanLalu || 0;
-        const newTotalTagihan = newBiayaAir + tunggakanLalu;
-        const terbayar = m.terbayar || 0;
-        const newSisaTagihan = Math.max(0, newTotalTagihan - terbayar);
-        const newStatus = newSisaTagihan <= 0 ? 'LUNAS' : 'BELUM LUNAS';
-        const logEntry: MeterRevisionLog = { id: `REV-M-${Date.now()}`, timestamp: dateStr, meterKiniSebelum: oldMeterKini, meterKiniSesudah: newMeterKini, meterLaluSebelum: oldMeterLalu, meterLaluSesudah: newMeterLalu, pemakaianSebelum: oldPemakaian, pemakaianSesudah: newPemakaian, alasan: reason, petugas: petugas || 'Admin Air', tipe: 'REVISI_ANGKA' };
+        const mBilling = computeRevisedMeterBilling({
+          meter: m,
+          fallbackTunggakan: latestCustomerForRevision?.tunggakan ?? cust.tunggakan,
+          newMeterKini,
+          newMeterLalu,
+          defaultTarif: settings.tarifDefault
+        });
+        const logEntry: MeterRevisionLog = { ...baseLogEntry, meterKiniSebelum: oldMeterKini, meterLaluSebelum: oldMeterLalu, pemakaianSebelum: oldPemakaian, pemakaianSesudah: mBilling.newPemakaian };
         const isRemovingPhoto = resolvedFotoMeter === '';
         const isLocalOrIdbPhoto = Boolean(resolvedFotoMeter && (resolvedFotoMeter.startsWith('data:image/') || isOfflinePhotoRef(resolvedFotoMeter)));
         const nextFotoMeter = isRemovingPhoto
@@ -1957,22 +3490,19 @@ export default function App() {
           : resolvedFotoMeter !== undefined
             ? (isLocalOrIdbPhoto ? undefined : resolvedFotoMeter)
             : m.fotoUrl;
-        return { ...m, meterLalu: newMeterLalu, meterKini: newMeterKini, pemakaian: newPemakaian, tarif: rowTarif, biayaAir: newBiayaAir, totalTagihan: newTotalTagihan, sisaTagihan: newSisaTagihan, status: newStatus, fotoMeter: nextFotoMeter, fotoUrl: nextFotoUrl, isRecorded: true, isRevised: true, revisionCount: (m.revisionCount || 0) + 1, lastRevisedAt: dateStr, lastRevisionReason: reason, revisionHistory: [logEntry, ...(m.revisionHistory || [])] };
+        return { ...m, meterLalu: newMeterLalu, meterKini: newMeterKini, pemakaian: mBilling.newPemakaian, tarif: mBilling.rowTarif, biayaAir: mBilling.newBiayaAir, totalTagihan: mBilling.newTotalTagihan, sisaTagihan: mBilling.newSisaTagihan, status: mBilling.newStatus, fotoMeter: nextFotoMeter, fotoUrl: nextFotoUrl, isRecorded: true, isRevised: true, revisionCount: (m.revisionCount || 0) + 1, lastRevisedAt: dateStr, lastRevisionReason: reason, revisionHistory: [logEntry, ...(m.revisionHistory || [])] };
       }
       return m;
     }));
 
     setCustomers(prev => prev.map(c => {
       if (String(c.id || '').trim().toUpperCase() === targetUpper) {
-        const m = meterRecords.find(rec => String(rec.id || '').trim().toUpperCase() === targetUpper);
-        const rowTarif = m && Number(m.tarif) > 0 ? Number(m.tarif) : settings.tarifDefault;
-        const newPemakaian = Math.max(0, newMeterKini - newMeterLalu);
-        const newBiayaAir = newPemakaian * rowTarif;
-        const tunggakanLalu = m ? m.tunggakanLalu : c.tunggakan;
-        const total = newBiayaAir + tunggakanLalu;
-        const terbayar = m?.terbayar || 0;
-        const sisa = Math.max(0, total - terbayar);
-        return { ...c, meterAwal: newMeterLalu, tunggakan: sisa, status: sisa <= 0 ? 'LUNAS' : 'BELUM LUNAS' };
+        return {
+          ...c,
+          meterAwal: newMeterLalu,
+          tunggakan: revisionResult.customerTunggakan,
+          status: revisionResult.customerStatus
+        };
       }
       return c;
     }));
@@ -1981,7 +3511,16 @@ export default function App() {
       const requestId = typeof crypto !== 'undefined' && 'randomUUID' in crypto
         ? crypto.randomUUID()
         : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-      sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, { action: 'reviseMeter', actionId: requestId, id, meterKiniBaru: newMeterKini, meterKini: newMeterKini, meterLalu: newMeterLalu, alasan: reason, reason, petugas: petugas || currentUser?.namaLengkap || 'Admin', fotoMeter: resolvedFotoMeter, konfirmasiLonjakan });
+      const shouldCleanOldPhoto = Boolean(
+        oldFotoRef &&
+        isOfflinePhotoRef(oldFotoRef) &&
+        (fotoMeter === '' || (fotoMeter !== undefined && resolvedFotoMeter !== oldFotoRef))
+      );
+      void sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, { action: 'reviseMeter', actionId: requestId, id, meterKiniBaru: newMeterKini, meterKini: newMeterKini, meterLalu: newMeterLalu, alasan: reason, reason, petugas: petugas || currentUser?.namaLengkap || 'Admin', fotoMeter: resolvedFotoMeter, konfirmasiLonjakan }).then((ok) => {
+        if (ok && shouldCleanOldPhoto && oldFotoRef && !isOfflinePhotoRefReferenced(oldFotoRef)) {
+          void deleteOfflineMeterPhoto(oldFotoRef);
+        }
+      });
     }
 
     if (!options?.silent) {
@@ -2031,14 +3570,45 @@ export default function App() {
 
   const executeResetMeter = (id: string, reason: string, options?: { skipRemote?: boolean; silent?: boolean }) => {
     const targetUpper = String(id || '').trim().toUpperCase();
-    const cust = customers.find(c => String(c.id || '').trim().toUpperCase() === targetUpper);
+    const workingDraft = getBalanceDraft();
+    const cust = workingDraft.customers.find(c => String(c.id || '').trim().toUpperCase() === targetUpper);
     if (!cust) return;
     const dateStr = formatTanggal(new Date());
     const actorName = currentUser?.namaLengkap || 'Admin';
+    const uncommittedPaidDelta = getUncommittedPaidDeltaForCustomer(
+      pendingOptimisticPaymentsRef.current,
+      targetUpper
+    );
+    const baseLogEntry: MeterRevisionLog = {
+      id: `REV-RESET-${Date.now()}`,
+      timestamp: dateStr,
+      meterKiniSebelum: 0,
+      meterKiniSesudah: 0,
+      pemakaianSebelum: 0,
+      pemakaianSesudah: 0,
+      alasan: `Reset/Batal: ${reason}`,
+      petugas: actorName,
+      tipe: 'BATAL_CATAT'
+    };
+    const resetResult = applySequentialMeterReset({
+      draft: workingDraft,
+      targetUpper,
+      defaultTarif: settings.tarifDefault,
+      uncommittedPaidDelta,
+      logEntry: baseLogEntry,
+      dateStr,
+      reason
+    });
+    if (!resetResult.applied) return;
+
+    pendingBalanceDraftRef.current = resetResult.nextDraft;
+    bumpCustomerMeterVersion(targetUpper);
+    latestMeterOpRef.current.set(targetUpper, `reset-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
 
     setMeterRecords(prev => prev.map(m => {
       if (String(m.id || '').trim().toUpperCase() === targetUpper) {
-        const logEntry: MeterRevisionLog = { id: `REV-RESET-${Date.now()}`, timestamp: dateStr, meterKiniSebelum: m.meterKini, meterKiniSesudah: m.meterLalu, pemakaianSebelum: m.pemakaian, pemakaianSesudah: 0, alasan: `Reset/Batal: ${reason}`, petugas: actorName, tipe: 'BATAL_CATAT' };
+        if (resetResult.nextMeterRecord) return resetResult.nextMeterRecord;
+        const logEntry: MeterRevisionLog = { ...baseLogEntry, meterKiniSebelum: m.meterKini, meterKiniSesudah: m.meterLalu, pemakaianSebelum: m.pemakaian, pemakaianSesudah: 0 };
         const totalTagihan = m.tunggakanLalu, terbayar = m.terbayar || 0, sisaTagihan = Math.max(0, totalTagihan - terbayar);
         return { ...m, meterKini: m.meterLalu, pemakaian: 0, tarif: settings.tarifDefault, biayaAir: 0, totalTagihan, sisaTagihan, status: sisaTagihan > 0 ? 'BELUM LUNAS' : 'BELUM INPUT', fotoMeter: undefined, fotoUrl: undefined, isRecorded: false, isRevised: true, revisionCount: (m.revisionCount || 0) + 1, lastRevisedAt: dateStr, lastRevisionReason: `Batal Catat: ${reason}`, revisionHistory: [logEntry, ...(m.revisionHistory || [])] };
       }
@@ -2047,11 +3617,7 @@ export default function App() {
 
     setCustomers(prev => prev.map(c => {
       if (String(c.id || '').trim().toUpperCase() === targetUpper) {
-        const m = meterRecords.find(rec => String(rec.id || '').trim().toUpperCase() === targetUpper);
-        const tunggakanLalu = m ? m.tunggakanLalu : c.tunggakan;
-        const terbayar = m?.terbayar || 0;
-        const sisa = Math.max(0, tunggakanLalu - terbayar);
-        return { ...c, tunggakan: sisa, status: sisa <= 0 ? 'LUNAS' : 'BELUM LUNAS' };
+        return { ...c, tunggakan: resetResult.customerTunggakan, status: resetResult.customerStatus };
       }
       return c;
     }));
@@ -2093,10 +3659,22 @@ export default function App() {
   };
 
   const executeRevisePayment = (noTransaksi: string, newJumlahBayar: number, newMetode: string, newKasir: string, newKeterangan: string, reason: string, allowClosedPeriod = false, options?: { skipRemote?: boolean; silent?: boolean }) => {
-    const tx = transactions.find(t => t.noTransaksi === noTransaksi);
+    const normalizedTxNo = String(noTransaksi || '').trim();
+    const workingDraft = getBalanceDraft();
+    const tx = workingDraft.transactions.find(t => String(t.noTransaksi || '').trim() === normalizedTxNo);
     const cleanNewBayar = Number(newJumlahBayar);
     const cleanReason = String(reason || '').trim();
     if (!tx || tx.isCancelled || !Number.isFinite(cleanNewBayar) || cleanNewBayar <= 0) return;
+
+    const txKey = String(tx.noTransaksi || normalizedTxNo).trim();
+    if (isPaymentTxInFlight(txKey, inFlightPaymentsRef.current, pendingOptimisticPaymentsRef.current)) {
+      showToast(
+        'Transaksi pembayaran ini sedang diproses. Tunggu hingga proses selesai sebelum merevisinya.',
+        'warning',
+        'Transaksi Sedang Diproses'
+      );
+      return;
+    }
 
     const txMonthKey = getTxMonthKey(tx);
     const activeMonthKey = periodNameToKey(formatPeriode(settings.periodeAktif) || settings.periodeAktif);
@@ -2119,27 +3697,40 @@ export default function App() {
       return;
     }
 
-    const diff = cleanNewBayar - oldBayar;
     const dateStr = formatTanggal(new Date());
     const actorName = currentUser?.namaLengkap || 'Admin';
     const logEntry: PaymentRevisionLog = { id: `REV-TX-${Date.now()}`, timestamp: dateStr, jumlahBayarSebelum: oldBayar, jumlahBayarSesudah: cleanNewBayar, metodeSebelum: tx.metode, metodeSesudah: newMetode, alasan: cleanReason, petugas: actorName, tipe: 'REVISI_NOMINAL' };
     const targetId = String(tx.idPelanggan || '').trim().toUpperCase();
-    const targetCustomer = customers.find(c => String(c.id || '').trim().toUpperCase() === targetId);
-    const nextTunggakan = Math.max(0, Math.max(0, Number(targetCustomer?.tunggakan) || 0) - diff);
-    const oldRemaining = Math.max(0, Number(tx.sisaTunggakan) || 0);
-    const newSisaTunggakan = !isClosedPeriod && targetCustomer
-      ? nextTunggakan
-      : Math.max(0, oldRemaining - diff);
-    const newStatus = newSisaTunggakan <= 0 ? 'LUNAS' : 'CICILAN';
+    const uncommittedPaidDelta = getUncommittedPaidDeltaForCustomer(
+      pendingOptimisticPaymentsRef.current,
+      targetId
+    );
+    const revisionResult = applySequentialPaymentRevision({
+      draft: workingDraft,
+      noTransaksi: txKey,
+      newJumlahBayar: cleanNewBayar,
+      newMetode,
+      newKasir,
+      newKeterangan,
+      cleanReason,
+      isClosedPeriod,
+      uncommittedPaidDelta,
+      logEntry,
+      dateStr
+    });
+    if (!revisionResult.applied) return;
+    pendingBalanceDraftRef.current = revisionResult.nextDraft;
+    bumpCustomerPaymentVersion(targetId);
 
     setTransactions(prev => prev.map(t => {
-      if (t.noTransaksi === noTransaksi) return { ...t, jumlahBayar: cleanNewBayar, sisaTunggakan: newSisaTunggakan, statusPembayaran: newStatus, metode: newMetode, kasir: newKasir, keterangan: newKeterangan, isRevised: true, revisionCount: (t.revisionCount || 0) + 1, lastRevisedAt: dateStr, lastRevisionReason: cleanReason, revisionHistory: [logEntry, ...(t.revisionHistory || [])] };
+      if (String(t.noTransaksi || '').trim() === txKey) {
+        return { ...t, jumlahBayar: cleanNewBayar, sisaTunggakan: revisionResult.newSisaTunggakan, statusPembayaran: revisionResult.newStatus, metode: newMetode, kasir: newKasir, keterangan: newKeterangan, isRevised: true, revisionCount: (t.revisionCount || 0) + 1, lastRevisedAt: dateStr, lastRevisionReason: cleanReason, revisionHistory: [logEntry, ...(t.revisionHistory || [])] };
+      }
       return t;
     }));
     setCustomers(prev => prev.map(c => {
       if (String(c.id || '').trim().toUpperCase() === targetId) {
-        const updatedTunggakan = Math.max(0, Math.max(0, Number(c.tunggakan) || 0) - diff);
-        return { ...c, tunggakan: updatedTunggakan, status: updatedTunggakan > 0 ? 'BELUM LUNAS' : 'LUNAS' };
+        return { ...c, tunggakan: revisionResult.customerTunggakan, status: revisionResult.customerStatus };
       }
       return c;
     }));
@@ -2149,10 +3740,8 @@ export default function App() {
           Number(m.totalTagihan) || 0,
           (Number(m.biayaAir) || 0) + (Number(m.tunggakanLalu) || 0)
         );
-        const newSisa = targetCustomer
-          ? nextTunggakan
-          : Math.max(0, totalTagihan - Math.max(0, (Number(m.terbayar) || 0) + diff));
-        const newTerbayar = Math.max(0, totalTagihan - newSisa);
+        const newTerbayar = Math.max(0, (Number(m.terbayar) || 0) + revisionResult.diff);
+        const newSisa = Math.max(0, totalTagihan - newTerbayar);
         const newMeterStatus: MeterRecord['status'] = newSisa > 0
           ? 'BELUM LUNAS'
           : (m.isRecorded ? 'LUNAS' : 'BELUM INPUT');
@@ -2168,7 +3757,7 @@ export default function App() {
       sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
         action: 'revisePayment',
         actionId,
-        noTransaksi,
+        noTransaksi: txKey,
         jumlahBayarBaru: cleanNewBayar,
         metode: newMetode,
         kasir: newKasir,
@@ -2246,8 +3835,19 @@ export default function App() {
   };
 
   const executeCancelPayment = (noTransaksi: string, reason: string, allowClosedPeriod = false, options?: { skipRemote?: boolean; silent?: boolean }) => {
-    const tx = transactions.find(t => t.noTransaksi === noTransaksi);
+    const normalizedTxNo = String(noTransaksi || '').trim();
+    const workingDraft = getBalanceDraft();
+    const tx = workingDraft.transactions.find(t => String(t.noTransaksi || '').trim() === normalizedTxNo);
     if (!tx || tx.isCancelled) return;
+    const txKey = String(tx.noTransaksi || normalizedTxNo).trim();
+    if (isPaymentTxInFlight(txKey, inFlightPaymentsRef.current, pendingOptimisticPaymentsRef.current)) {
+      showToast(
+        'Transaksi pembayaran ini sedang diproses. Tunggu hingga proses selesai sebelum membatalkannya.',
+        'warning',
+        'Transaksi Sedang Diproses'
+      );
+      return;
+    }
     const cleanReason = String(reason || '').trim();
     const txMonthKey = getTxMonthKey(tx);
     const activeMonthKey = periodNameToKey(formatPeriode(settings.periodeAktif) || settings.periodeAktif);
@@ -2260,27 +3860,47 @@ export default function App() {
       showToast('Alasan pembatalan transaksi wajib diisi minimal 5 karakter.', 'error', 'Alasan Terlalu Singkat');
       return;
     }
-    const bayarToRevert = tx.jumlahBayar, dateStr = formatTanggal(new Date());
+    const bayarToRevert = Math.max(0, Number(tx.jumlahBayar) || 0), dateStr = formatTanggal(new Date());
     const actorName = currentUser?.namaLengkap || 'Admin';
     const logEntry: PaymentRevisionLog = { id: `REV-VOID-${Date.now()}`, timestamp: dateStr, jumlahBayarSebelum: bayarToRevert, jumlahBayarSesudah: 0, metodeSebelum: tx.metode, metodeSesudah: tx.metode, alasan: `Dibatalkan: ${cleanReason}`, petugas: actorName, tipe: 'BATAL_TRANSAKSI' };
+    const targetCustomerUpper = String(tx.idPelanggan || '').trim().toUpperCase();
+    const uncommittedPaidDelta = getUncommittedPaidDeltaForCustomer(
+      pendingOptimisticPaymentsRef.current,
+      targetCustomerUpper
+    );
+    const cancelResult = applySequentialPaymentCancel({
+      draft: workingDraft,
+      noTransaksi: txKey,
+      cleanReason,
+      uncommittedPaidDelta,
+      logEntry,
+      dateStr
+    });
+    if (!cancelResult.applied) return;
+    pendingBalanceDraftRef.current = cancelResult.nextDraft;
+    bumpCustomerPaymentVersion(targetCustomerUpper);
 
     setTransactions(prev => prev.map(t => {
-      if (t.noTransaksi === noTransaksi) return { ...t, statusPembayaran: 'DIBATALKAN', isCancelled: true, cancelledAt: dateStr, cancelReason: cleanReason, revisionHistory: [logEntry, ...(t.revisionHistory || [])] };
+      if (String(t.noTransaksi || '').trim() === txKey) {
+        return { ...t, statusPembayaran: 'DIBATALKAN', isCancelled: true, cancelledAt: dateStr, cancelReason: cleanReason, revisionHistory: [logEntry, ...(t.revisionHistory || [])] };
+      }
       return t;
     }));
-    const targetCustomerUpper = String(tx.idPelanggan || '').trim().toUpperCase();
     setCustomers(prev => prev.map(c => {
       if (String(c.id || '').trim().toUpperCase() === targetCustomerUpper) {
-        const restoredTunggakan = c.tunggakan + bayarToRevert;
-        return { ...c, tunggakan: restoredTunggakan, status: restoredTunggakan <= 0 ? 'LUNAS' : 'BELUM LUNAS' };
+        return { ...c, tunggakan: cancelResult.customerTunggakan, status: cancelResult.customerStatus };
       }
       return c;
     }));
     setMeterRecords(prev => prev.map(m => {
       if (String(m.id || '').trim().toUpperCase() === targetCustomerUpper) {
-        const restoredTerbayar = Math.max(0, (m.terbayar || 0) - bayarToRevert);
-        const restoredSisa = Math.max(0, m.totalTagihan - restoredTerbayar);
-        return { ...m, terbayar: restoredTerbayar, sisaTagihan: restoredSisa, status: restoredSisa > 0 ? 'BELUM LUNAS' : (m.isRecorded ? 'LUNAS' : 'BELUM INPUT') };
+        const totalTagihan = Math.max(
+          Number(m.totalTagihan) || 0,
+          (Number(m.biayaAir) || 0) + (Number(m.tunggakanLalu) || 0)
+        );
+        const restoredTerbayar = Math.max(0, (Number(m.terbayar) || 0) - cancelResult.bayarToRevert);
+        const restoredSisa = Math.max(0, totalTagihan - restoredTerbayar);
+        return { ...m, totalTagihan, terbayar: restoredTerbayar, sisaTagihan: restoredSisa, status: restoredSisa > 0 ? 'BELUM LUNAS' : (m.isRecorded ? 'LUNAS' : 'BELUM INPUT') };
       }
       return m;
     }));
@@ -2288,7 +3908,7 @@ export default function App() {
     if (!options?.skipRemote) {
       sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
         action: 'cancelPayment',
-        noTransaksi,
+        noTransaksi: txKey,
         alasan: cleanReason,
         reason: cleanReason,
         allowClosedPeriod: Boolean(allowClosedPeriod)
@@ -2297,7 +3917,7 @@ export default function App() {
     if (!options?.silent) {
       showCenterPopup(
         'Transaksi Dibatalkan',
-        `${tx.namaPelanggan} • ${formatRupiah(bayarToRevert)} dikembalikan ke tagihan`
+        `${tx.namaPelanggan} • ${formatRupiah(cancelResult.bayarToRevert)} dikembalikan ke tagihan`
       );
     }
   };
@@ -2617,8 +4237,8 @@ export default function App() {
   const handleConfirmRollover = async (newPeriodName: string) => {
     if (!requireAdminAction('pergantian periode bulanan')) return;
     if (!requireWritableBackend('menutup periode bulanan')) return;
-    if (pendingSyncCount > 0 || isAutoSyncing || hasPendingOfflineActions() || hasInflightActions()) {
-      showToast('Tutup periode dibatalkan karena masih ada antrean offline atau proses sinkronisasi yang sedang berjalan.', 'warning', 'Sinkronisasi Belum Selesai');
+    if (pendingSyncCount > 0 || isAutoSyncing || hasAnyPendingOfflineActions() || hasInflightActions()) {
+      showToast('Tutup periode dibatalkan karena masih ada antrean offline (termasuk antrean akun lain atau karantina) atau proses sinkronisasi yang sedang berjalan.', 'warning', 'Sinkronisasi Belum Selesai');
       return;
     }
     const pendingRevisionCount = revisionRequests.filter(r => r.status === 'PENDING').length;
@@ -2681,6 +4301,11 @@ export default function App() {
       return { ...m, meterLalu: newAwal, meterKini: newAwal, pemakaian: 0, tarif: settings.tarifDefault, biayaAir: 0, tunggakanLalu: unpaidBalance, totalTagihan: unpaidBalance, status: unpaidBalance > 0 ? 'BELUM LUNAS' : 'BELUM INPUT', terbayar: 0, sisaTagihan: unpaidBalance, isRecorded: false, fotoMeter: undefined, fotoUrl: undefined, isRevised: false, revisionCount: 0 };
     }));
 
+    appliedSyncSeqRef.current += 1;
+    pendingBalanceDraftRef.current = null;
+    latestMeterOpRef.current.clear();
+    customerMeterVersionRef.current.clear();
+    customerPaymentVersionRef.current.clear();
     setSettings(prev => ({ ...prev, periodeAktif: cleanNewPeriod }));
     setIsRolloverModalOpen(false);
     showToast(`Periode beralih ke "${cleanNewPeriod}".`, 'success', 'Pergantian Berhasil');
@@ -2752,98 +4377,22 @@ export default function App() {
       const data = JSON.parse(cleaned);
       if (data && Array.isArray(data.customers) && data.settings && typeof data.settings === 'object') {
         const normalizedSettings: SystemSettings = { ...INITIAL_SETTINGS, ...data.settings, periodeAktif: formatPeriode(data.settings.periodeAktif) || INITIAL_SETTINGS.periodeAktif };
-
-        const seenCustIds = new Set<string>();
-        let dupSkipped = 0;
-        const dedupedCustomers: Customer[] = [];
-        for (const rawC of data.customers) {
-          if (!rawC || typeof rawC !== 'object') { dupSkipped++; continue; }
-          const cleanId = String(rawC.id || '').trim();
-          const key = cleanId.toUpperCase();
-          if (!cleanId || seenCustIds.has(key)) { dupSkipped++; continue; }
-          seenCustIds.add(key);
-          const tunggakan = Math.max(0, Number(rawC.tunggakan) || 0);
-          dedupedCustomers.push({
-            ...rawC,
-            id: cleanId,
-            nama: String(rawC.nama || '').trim(),
-            meterAwal: Math.max(0, Number(rawC.meterAwal) || 0),
-            tunggakan,
-            status: tunggakan <= 0 ? 'LUNAS' : 'BELUM LUNAS'
-          });
-        }
-
-        const custMap = new Map<string, Customer>();
-        dedupedCustomers.forEach(c => custMap.set(c.id.toUpperCase(), c));
-
-        let reconciledMeters: MeterRecord[] | null = null;
-        if (Array.isArray(data.meterRecords)) {
-          const seenMeterIds = new Set<string>();
-          reconciledMeters = [];
-          for (const rawM of data.meterRecords) {
-            if (!rawM || typeof rawM !== 'object') continue;
-            const cleanId = String(rawM.id || '').trim();
-            const key = cleanId.toUpperCase();
-            if (!cleanId || seenMeterIds.has(key)) continue;
-            seenMeterIds.add(key);
-            const meterLalu = Math.max(0, Number(rawM.meterLalu) || 0);
-            const meterKini = Math.max(0, Number(rawM.meterKini) || meterLalu);
-            const pemakaian = Math.max(0, rawM.pemakaian !== undefined ? Number(rawM.pemakaian) : meterKini - meterLalu);
-            const tarif = Math.max(0, Number(rawM.tarif) || normalizedSettings.tarifDefault);
-            const biayaAir = rawM.biayaAir !== undefined ? Math.max(0, Number(rawM.biayaAir)) : pemakaian * tarif;
-            const tunggakanLalu = Math.max(0, Number(rawM.tunggakanLalu) || 0);
-            const totalTagihan = Math.max(Number(rawM.totalTagihan) || 0, biayaAir + tunggakanLalu);
-            const matchedCust = custMap.get(key);
-            const sisaTagihan = rawM.sisaTagihan !== undefined
-              ? Math.max(0, Number(rawM.sisaTagihan) || 0)
-              : (matchedCust ? matchedCust.tunggakan : Math.max(0, totalTagihan - (Number(rawM.terbayar) || 0)));
-            const terbayar = Math.max(0, totalTagihan - sisaTagihan);
-            const isRecorded = rawM.isRecorded !== undefined ? Boolean(rawM.isRecorded) : meterKini > meterLalu;
-            const status: MeterRecord['status'] = sisaTagihan > 0 ? 'BELUM LUNAS' : (isRecorded ? 'LUNAS' : 'BELUM INPUT');
-
-            if (matchedCust) {
-              matchedCust.tunggakan = sisaTagihan;
-              matchedCust.status = sisaTagihan <= 0 ? 'LUNAS' : 'BELUM LUNAS';
-            }
-
-            reconciledMeters.push({
-              ...rawM,
-              id: cleanId,
-              meterLalu,
-              meterKini,
-              pemakaian,
-              tarif,
-              biayaAir,
-              tunggakanLalu,
-              totalTagihan,
-              terbayar,
-              sisaTagihan,
-              isRecorded,
-              status
-            });
-          }
-        }
-
-        const reconciledCustomers = dedupedCustomers.map(c => custMap.get(c.id.toUpperCase()) || c);
-        const finalMeters: MeterRecord[] = reconciledMeters ?? reconciledCustomers.map(c => {
-          const meterAwal = Math.max(0, Number(c.meterAwal) || 0);
-          const tunggakan = Math.max(0, Number(c.tunggakan) || 0);
-          return {
-            id: c.id,
-            nama: c.nama,
-            meterLalu: meterAwal,
-            meterKini: meterAwal,
-            pemakaian: 0,
-            tarif: normalizedSettings.tarifDefault,
-            biayaAir: 0,
-            tunggakanLalu: tunggakan,
-            totalTagihan: tunggakan,
-            status: tunggakan > 0 ? 'BELUM LUNAS' : 'BELUM INPUT',
-            terbayar: 0,
-            sisaTagihan: tunggakan,
-            isRecorded: false
-          };
+        const incomingMeters = Array.isArray(data.meterRecords) ? data.meterRecords : [];
+        const reconciled = reconcileBalancesByCustomerAuthority({
+          customers: data.customers,
+          meterRecords: incomingMeters,
+          defaultTarif: normalizedSettings.tarifDefault,
+          createMissingMeters: true
         });
+        const dupSkipped = reconciled.duplicatesSkipped;
+        const reconciledCustomers = reconciled.customers;
+        const finalMeters = reconciled.meterRecords;
+
+        appliedSyncSeqRef.current += 1;
+        latestMeterOpRef.current.clear();
+        customerMeterVersionRef.current.clear();
+        customerPaymentVersionRef.current.clear();
+        pendingBalanceDraftRef.current = null;
         setSettings(normalizedSettings);
         setCustomers(reconciledCustomers);
         setMeterRecords(finalMeters);
@@ -2861,6 +4410,7 @@ export default function App() {
             seenTxNos.add(txKey);
             cleanTxs.push({ ...rawTx, noTransaksi: txNo, tanggal: formatTanggal(rawTx.tanggal) || rawTx.tanggal });
           }
+          pendingOptimisticPaymentsRef.current.clear();
           setTransactions(cleanTxs);
           safeSetLocalStorage(STORAGE_KEY_TRANSACTIONS, JSON.stringify(cleanTxs));
         }
@@ -2886,10 +4436,10 @@ export default function App() {
           safeSetLocalStorage(STORAGE_KEY_SYNC, JSON.stringify(restoredSyncConfig));
         }
         setTargetCustomerId('');
-        hasPendingLocalRestoreRef.current = true;
+        setPendingLocalRestore(true);
         const dupNote = dupSkipped > 0 ? `, ${dupSkipped} duplikat/tidak valid dilewati` : '';
         showToast(
-          `Data berhasil dipulihkan ke penyimpanan lokal (${reconciledCustomers.length} pelanggan${dupNote}). Bila ingin menyimpannya ke server, buka menu Sinkronisasi lalu tekan "Kirim ke Spreadsheet".`,
+          `Data berhasil dipulihkan ke penyimpanan lokal (${reconciledCustomers.length} pelanggan${dupNote}). Sinkronisasi otomatis dijeda agar data lokal tidak tertimpa. Buka menu Sinkronisasi untuk memilih "Kirim ke Spreadsheet" atau "Tarik Data Server".`,
           'info',
           'Pemulihan Lokal Sukses'
         );
@@ -2999,7 +4549,7 @@ export default function App() {
       ].forEach(key => localStorage.removeItem(key));
     } catch {}
     clearOfflineQueue(false);
-    clearOfflineDeadLetters();
+    clearOfflineDeadLetters(false);
     setDeadLetterCount(0);
     clearPrivatePhotoCache();
     void clearAllOfflineMeterPhotos();
@@ -3013,6 +4563,17 @@ export default function App() {
     setHasOlderHistory(false);
     setCheckpoint(null);
     setTargetCustomerId('');
+    setLastConfirmedPayment(null);
+    appliedSyncSeqRef.current += 1;
+    setPendingLocalRestore(false);
+    pendingBalanceDraftRef.current = null;
+    latestMeterOpRef.current.clear();
+    customerMeterVersionRef.current.clear();
+    customerPaymentVersionRef.current.clear();
+    inFlightPaymentsRef.current.clear();
+    pendingOptimisticPaymentsRef.current.clear();
+    rolledBackTxIdsRef.current.clear();
+    setIsSubmittingPayment(false);
     setActiveReceiptTx(null);
     setIsReceiptModalOpen(false);
     setIsRolloverModalOpen(false);
@@ -3104,7 +4665,7 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   clearOfflineDeadLetters();
-                  setDeadLetterCount(0);
+                  setDeadLetterCount(getDeadLetterCountForCurrentUser());
                   void pullLatestDataFromCloud({ force: true, silent: false });
                 }}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold shrink-0 transition-colors"
@@ -3115,12 +4676,81 @@ export default function App() {
             </div>
           </div>
         )}
+        {unownedQueueCount > 0 && (
+          <div
+            role="alert"
+            className="w-full bg-amber-950/95 border-b border-amber-500/60 text-amber-100 px-4 sm:px-6 py-2.5"
+          >
+            <div className="w-full max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-2.5 text-xs">
+              <div className="flex items-start sm:items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
+                <p className="leading-snug">
+                  <strong className="font-bold text-amber-200">{unownedQueueCount} antrean offline tanpa pemilik akun</strong>{' '}
+                  dikarantina dan tidak dikirim otomatis demi keamanan identitas petugas. Hubungi Admin untuk pemeriksaan manual.
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+        {isAdmin && hasPendingLocalRestore && (
+          <div
+            className="w-full bg-amber-950/95 border-b border-amber-500/40 text-amber-100 px-4 py-2.5"
+            role="status"
+            aria-live="polite"
+          >
+            <div className="w-full max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-2.5 text-xs">
+              <div className="flex items-start sm:items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
+                <p className="leading-snug">
+                  <strong className="font-bold text-amber-200">Restore backup lokal belum disinkronkan.</strong>{' '}
+                  Sinkronisasi otomatis dijeda agar data lokal tidak tertimpa server tanpa persetujuan.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsSyncModalOpen(true)}
+                  className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold transition-colors cursor-pointer"
+                >
+                  Buka Sinkronisasi
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    requestConfirm(
+                      'Tarik Data Server?',
+                      'Data hasil restore backup lokal akan diganti dengan data terbaru dari server Google Sheets.',
+                      () => { void pullLatestDataFromCloud({ force: true, silent: false }); },
+                      'Ya, Tarik Data Server',
+                      true
+                    );
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-100 border border-amber-500/40 font-semibold transition-colors cursor-pointer"
+                >
+                  Tarik Data Server
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         <Header
           settings={settings}
           currentUser={currentUser}
           onLogout={handleLogout}
           isSyncing={isAutoSyncing}
-          onManualSync={() => void pullLatestDataFromCloud({ force: true, silent: false })}
+          onManualSync={() => {
+            if (isAdmin && hasPendingLocalRestoreRef.current) {
+              requestConfirm(
+                'Restore Lokal Belum Dikirim',
+                'Sinkronisasi manual akan mengganti hasil restore backup lokal dengan data server. Lanjutkan menarik data server?',
+                () => { void pullLatestDataFromCloud({ force: true, silent: false }); },
+                'Ya, Ganti dengan Data Server',
+                true
+              );
+              return;
+            }
+            void pullLatestDataFromCloud({ force: true, silent: false });
+          }}
           pendingSyncCount={pendingSyncCount}
         />
       </div>
@@ -3132,7 +4762,7 @@ export default function App() {
               {activeTab === 'dashboard' && <DashboardView settings={settings} customers={customers} meterRecords={meterRecords} transactions={transactions} revisionRequests={revisionRequests} onApproveRevisionRequest={isAdmin ? handleApproveRevisionRequest : undefined} onRejectRevisionRequest={isAdmin ? handleRejectRevisionRequest : undefined} onNavigate={setActiveTab} onSelectCustomerForPayment={handleSelectCustomerForPayment} onOpenMeterModal={handleOpenMeterModal} onOpenReconciliation={() => isAdmin && setIsReconciliationModalOpen(true)} onShowToast={showToast} userRole={currentUser.role} currentUsername={currentUser.username} />}
               {activeTab === 'pelanggan' && <DataPelangganView customers={customers} meterRecords={meterRecords} transactions={transactions} settings={settings} onAddCustomer={handleAddCustomer} onBulkAddCustomers={handleBulkAddCustomers} onUpdateCustomer={handleUpdateCustomer} onDeleteCustomer={handleDeleteCustomer} onSelectCustomerForPayment={handleSelectCustomerForPayment} onOpenMeterModal={handleOpenMeterModal} onRequestConfirm={requestConfirm} onShowToast={showToast} userRole={currentUser.role} />}
               {activeTab === 'input_meter' && <InputMeterView customers={customers} meterRecords={meterRecords} settings={settings} onSaveMeter={handleSaveMeter} onReviseMeter={handleReviseMeter} onResetMeter={handleResetMeter} onSelectCustomerForPayment={handleSelectCustomerForPayment} initialSelectedCustomerId={targetCustomerId} transactions={transactions} revisionRequests={revisionRequests} onSubmitRevisionRequest={!isAdmin ? handleSubmitRevisionRequest : undefined} onRequestConfirm={requestConfirm} onShowToast={showToast} userRole={currentUser.role} currentUserName={currentUser.namaLengkap} webAppUrl={syncConfig.webAppUrl} authToken={currentUser.token} />}
-              {activeTab === 'pembayaran' && currentUser.role !== 'pencatat' && <PembayaranView customers={customers} meterRecords={meterRecords} transactions={transactions} revisionRequests={revisionRequests} onSubmitRevisionRequest={!isAdmin ? handleSubmitRevisionRequest : undefined} settings={settings} onProcessPayment={handleProcessPayment} selectedCustomerId={targetCustomerId} onPrintReceipt={handlePrintReceipt} onNavigateToHistory={() => isAdmin && setActiveTab('riwayat')} onShowToast={showToast} userRole={currentUser.role} currentUserName={currentUser.namaLengkap} />}
+              {activeTab === 'pembayaran' && currentUser.role !== 'pencatat' && <PembayaranView customers={customers} meterRecords={meterRecords} transactions={transactions} revisionRequests={revisionRequests} onSubmitRevisionRequest={!isAdmin ? handleSubmitRevisionRequest : undefined} settings={settings} onProcessPayment={handleProcessPayment} lastConfirmedPayment={lastConfirmedPayment} onClearLastConfirmedPayment={() => setLastConfirmedPayment(null)} isSubmittingPayment={isSubmittingPayment} selectedCustomerId={targetCustomerId} onPrintReceipt={handlePrintReceipt} onNavigateToHistory={() => isAdmin && setActiveTab('riwayat')} onShowToast={showToast} userRole={currentUser.role} currentUserName={currentUser.namaLengkap} />}
               {activeTab === 'laporan' && <LaporanView settings={settings} customers={customers} meterRecords={meterRecords} transactions={transactions} archivedReports={periodReports} onArchiveCurrentPeriod={handleArchiveCurrentPeriod} onShowToast={showToast} userRole={currentUser.role} onLoadAllHistory={isAdmin && Boolean((syncConfig.webAppUrl || '').trim()) ? handleLoadAllHistory : undefined} isLoadingAllHistory={isLoadingAllHistory} isLoadingArchives={isLoadingArchives} hasAllHistoryLoaded={hasAllHistoryLoaded} hasOlderHistory={hasOlderHistory} />}
               {isAdmin && activeTab === 'riwayat' && <RiwayatPembayaranView transactions={transactions} meterRecords={meterRecords} customers={customers} settings={settings} onPrintReceipt={handlePrintReceipt} onRevisePayment={handleRevisePayment} onCancelPayment={handleCancelPayment} onOpenReconciliation={() => setIsReconciliationModalOpen(true)} onOpenAuditLog={() => setActiveTab('audit_log')} onShowToast={showToast} userRole={currentUser.role} onLoadAllHistory={Boolean((syncConfig.webAppUrl || '').trim()) ? handleLoadAllHistory : undefined} isLoadingAllHistory={isLoadingAllHistory} hasAllHistoryLoaded={hasAllHistoryLoaded} hasOlderHistory={hasOlderHistory} />}
               {isAdmin && activeTab === 'audit_log' && <AuditLogView webAppUrl={syncConfig.webAppUrl} authToken={currentUser.token} onShowToast={showToast} />}
@@ -3147,7 +4777,7 @@ export default function App() {
         {isAdmin && isRolloverModalOpen && <PeriodeRolloverModal settings={settings} customers={customers} meterRecords={meterRecords} pendingSyncCount={pendingSyncCount} pendingRevisionCount={revisionRequests.filter(r => r.status === 'PENDING').length} isSyncing={isAutoSyncing} onConfirmRollover={handleConfirmRollover} onClose={() => setIsRolloverModalOpen(false)} />}
         <UserGuideModal isOpen={isGuideModalOpen} onClose={() => setIsGuideModalOpen(false)} />
         {isAdmin && <CashReconciliationModal isOpen={isReconciliationModalOpen} onClose={() => setIsReconciliationModalOpen(false)} transactions={transactions} settings={settings} onReconcileCash={handleReconcileCash} />}
-        {isAdmin && <SyncModal isOpen={isSyncModalOpen} onClose={() => setIsSyncModalOpen(false)} syncConfig={syncConfig} onUpdateSyncConfig={handleUpdateSyncConfig} customers={customers} meterRecords={meterRecords} transactions={transactions} settings={settings} onApplySyncedData={handleApplySyncedData} onDownloadSheet={handleDownloadSheet} authToken={currentUser.token} userRole={currentUser.role} isBackendOutdated={isBackendOutdated} onApiVersionDetected={updateBackendApiVersion} expectedDataVersion={serverDataVersionRef.current} onPushSuccess={() => { hasPendingLocalRestoreRef.current = false; }} />}
+        {isAdmin && <SyncModal isOpen={isSyncModalOpen} onClose={() => setIsSyncModalOpen(false)} syncConfig={syncConfig} onUpdateSyncConfig={handleUpdateSyncConfig} customers={customers} meterRecords={meterRecords} transactions={transactions} settings={settings} onApplySyncedData={handleApplySyncedData} onDownloadSheet={handleDownloadSheet} authToken={currentUser.token} userRole={currentUser.role} isBackendOutdated={isBackendOutdated} onApiVersionDetected={updateBackendApiVersion} expectedDataVersion={serverDataVersionRef.current} onPushSuccess={() => { setPendingLocalRestore(false); }} />}
       </Suspense>
       {centerPopup.isOpen && (
         <div
@@ -3156,9 +4786,9 @@ export default function App() {
           role="status"
           aria-live="polite"
         >
-          <div className="w-full max-w-xs bg-slate-900 border border-emerald-500/50 rounded-2xl p-4 shadow-2xl text-center space-y-2">
-            <div className="w-10 h-10 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center mx-auto">
-              <CheckCircle2 className="w-6 h-6" />
+          <div className={`w-full max-w-xs bg-slate-900 border rounded-2xl p-4 shadow-2xl text-center space-y-2 ${centerPopup.variant === 'queued' ? 'border-amber-500/50' : 'border-emerald-500/50'}`}>
+            <div className={`w-10 h-10 rounded-full border flex items-center justify-center mx-auto ${centerPopup.variant === 'queued' ? 'bg-amber-500/20 border-amber-500/40 text-amber-400' : 'bg-emerald-500/20 border-emerald-500/40 text-emerald-400'}`}>
+              {centerPopup.variant === 'queued' ? <Clock className="w-6 h-6" /> : <CheckCircle2 className="w-6 h-6" />}
             </div>
             <h3 className="text-sm font-bold text-white">{centerPopup.title}</h3>
             {centerPopup.message && (

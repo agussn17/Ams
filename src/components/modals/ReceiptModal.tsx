@@ -1,9 +1,9 @@
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { X, Printer, Send } from 'lucide-react';
 import { MeterRecord, PaymentTransaction, SystemSettings } from '../../types';
 import { formatPeriode, formatTanggal, formatRupiah, generateWhatsAppMessage, safeOpenWhatsApp } from '../../utils/formatters';
 import { getTxMonthKey, keyToPeriodName } from '../../utils/periodReports';
-import { loadOfflineQueue } from '../../utils/offlineSync';
+import { loadOfflineQueue, OFFLINE_QUEUE_CHANGED_EVENT } from '../../utils/offlineSync';
 import { useModalDialog } from '../../hooks/useModalDialog';
 
 interface ReceiptModalProps {
@@ -26,6 +26,32 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   const tenderedAmount = Number(transaction.uangDiterima) || 0;
   const hasOverpayment = tenderedAmount > (Number(transaction.jumlahBayar) || 0);
   const changeAmount = hasOverpayment ? tenderedAmount - (Number(transaction.jumlahBayar) || 0) : 0;
+  const [queueVersion, setQueueVersion] = useState(0);
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+
+  useEffect(() => {
+    const bumpQueue = () => setQueueVersion(v => v + 1);
+    const handleOnline = () => { setIsOnline(true); bumpQueue(); };
+    const handleOffline = () => { setIsOnline(false); bumpQueue(); };
+    window.addEventListener(OFFLINE_QUEUE_CHANGED_EVENT, bumpQueue);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener(OFFLINE_QUEUE_CHANGED_EVENT, bumpQueue);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
+  const isPendingOfflineSync = useMemo(() => {
+    const txNo = String(transaction.noTransaksi || '').trim();
+    const inQueue = Boolean(
+      txNo && loadOfflineQueue().some(item => String(item.payload?.noTransaksi || '').trim() === txNo)
+    );
+    return inQueue || (Boolean(transaction.isOfflineCreated) && !isOnline);
+  }, [transaction.noTransaksi, transaction.isOfflineCreated, queueVersion, isOnline]);
 
   const handlePrint = () => {
     window.print();
@@ -92,10 +118,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 KWITANSI HASIL REVISI / KOREKSI
               </div>
             )}
-            {transaction.isOfflineCreated && (
-              (typeof navigator !== 'undefined' && !navigator.onLine) ||
-              loadOfflineQueue().some(item => item.payload?.noTransaksi === transaction.noTransaksi)
-            ) && (
+            {isPendingOfflineSync && (
               <div className="text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-300 p-1 rounded text-center mb-1">
                 STRUK SEMENTARA (OFFLINE — MENUNGGU SINKRONISASI)
               </div>

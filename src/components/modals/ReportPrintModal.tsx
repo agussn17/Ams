@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { X, Download, Printer } from 'lucide-react';
 import { Customer, MeterRecord, PaymentTransaction, SystemSettings } from '../../types';
 import { formatPeriode, formatTanggal, formatRupiah, formatNumber, isRevisionLogMethod } from '../../utils/formatters';
@@ -23,6 +24,13 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
   onClose
 }) => {
   useModalDialog(true, onClose);
+  useEffect(() => {
+    if (typeof document === 'undefined' || !document.body) return;
+    document.body.classList.add('printing-report');
+    return () => {
+      document.body.classList.remove('printing-report');
+    };
+  }, []);
   const displayPeriode = formatPeriode(settings.periodeAktif) || settings.periodeAktif;
   const periodTransactions = filterTransactionsByPeriod(transactions, displayPeriode);
   const activeTransactions = periodTransactions.filter(t => !t.isCancelled && !isRevisionLogMethod(t.metode));
@@ -47,15 +55,15 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
     window.print();
   };
 
-  return (
+  const modalContent = (
     <div
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
+      className="print-report-backdrop fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
     >
-      <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-5xl shadow-2xl flex flex-col max-h-[92vh] overflow-hidden my-auto">
+      <div className="print-report-shell bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-5xl shadow-2xl flex flex-col max-h-[92vh] overflow-hidden my-auto">
         {/* Header Action Bar */}
-        <div className="p-4 bg-slate-800/90 border-b border-slate-700 flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="no-print p-4 bg-slate-800/90 border-b border-slate-700 flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div>
             <h3 className="text-base font-bold text-white flex items-center gap-2">
               <span>Preview Cetak Laporan (A4)</span>
@@ -92,7 +100,7 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
         </div>
 
         {/* Scrollable Printable Document Paper */}
-        <div className="p-4 sm:p-6 overflow-y-auto bg-slate-950 flex justify-center">
+        <div className="print-report-scroll p-4 sm:p-6 overflow-y-auto bg-slate-950 flex justify-center">
           <div
             id="printable-report"
             className="bg-white text-slate-900 w-full max-w-4xl p-6 sm:p-8 rounded-xl shadow-2xl text-[11px] print:p-0 print:shadow-none print:w-full"
@@ -289,4 +297,9 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
       </div>
     </div>
   );
+
+  if (typeof document === 'undefined' || !document.body) {
+    return modalContent;
+  }
+  return createPortal(modalContent, document.body);
 };

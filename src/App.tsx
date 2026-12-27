@@ -27,16 +27,18 @@ const SyncModal = React.lazy(() => import('./components/modals/SyncModal').then(
 import { ConfirmModal } from './components/modals/ConfirmModal';
 import { ToastNotification, ToastItem, ToastType } from './components/modals/ToastNotification';
 import { createSnapshotFromState, filterTransactionsByPeriod, getTxMonthKey, periodNameToKey } from './utils/periodReports';
-import { formatPeriode, formatTanggal, formatRupiah, formatNumber, isRevisionLogMethod } from './utils/formatters';
+import { formatPeriode, formatTanggal, formatRupiah, formatNumber, isRevisionLogMethod, isValidGasWebAppUrl } from './utils/formatters';
 import { hashPasswordLocal, normalizeUserRole, validateNewPassword, verifyLocalUserPassword } from './utils/auth';
 import {
-  sendOrQueueAction, sendOrQueueActionWithResult, flushOfflineActions, setOfflineContext, hasPendingOfflineActions,
+  sendOrQueueActionWithResult, flushOfflineActions, setOfflineContext, hasPendingOfflineActions,
   hasAnyPendingOfflineActions, hasInflightActions, clearOfflineDeadLetters, clearOfflineQueue,
-  loadOfflineQueue, getPendingOfflineCountForCurrentUser, getDeadLetterCountForCurrentUser,
+  getPendingOfflineCountForCurrentUser, getDeadLetterCountForCurrentUser,
+  getDeadLettersForCurrentUser, formatDeadLetterSummary,
   getUnownedOfflineQueueCount, isOfflinePhotoRefReferenced, cleanupOrphanOfflinePhotos,
+  readQueueAndDeadLetterPhotoRefsSafe,
   OFFLINE_QUEUE_CHANGED_EVENT, OFFLINE_DEAD_LETTER_CHANGED_EVENT,
   REQUIRED_API_VERSION, parseApiVersion, setWritesBlockedByApiVersion,
-  OfflineRejection, OfflineStorageFullDetail, OfflinePhotoWarningDetail
+  OfflineActionResult, OfflineRejection, OfflineStorageFullDetail, OfflinePhotoWarningDetail
 } from './utils/offlineSync';
 import { clearPrivatePhotoCache } from './utils/photoLoader';
 import {
@@ -66,6 +68,731 @@ function safeSetLocalStorage(key: string, value: string): boolean {
   } catch {
     return false;
   }
+}
+
+const FETCH_TIMEOUT_MS = {
+  logout: 8_000,
+  short: 15_000,
+  long: 30_000
+} as const;
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs: number = FETCH_TIMEOUT_MS.short
+): Promise<Response> {
+  if (typeof AbortController === 'undefined') {
+    return fetch(url, init);
+  }
+  const controller = new AbortController();
+  const externalSignal = init.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    window.clearTimeout(timeoutId);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
+function readJsonWithAbort<T = any>(res: Response, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' }));
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+    res.json().then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value as T);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      }
+    );
+  });
+}
+
+async function fetchJsonWithTimeout<T = any>(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs: number = FETCH_TIMEOUT_MS.short,
+  options?: { requireOk?: boolean }
+): Promise<{ ok: boolean; status: number; data: T | null }> {
+  const requireOk = options?.requireOk === true;
+  if (typeof AbortController === 'undefined') {
+    const res = await fetch(url, init);
+    if (requireOk && !res.ok) {
+      return { ok: false, status: res.status, data: null };
+    }
+    const data = (await res.json()) as T;
+    return { ok: res.ok, status: res.status, data };
+  }
+  const controller = new AbortController();
+  const externalSignal = init.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  const timeoutId = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...init, signal: controller.signal });
+    if (requireOk && !res.ok) {
+      return { ok: false, status: res.status, data: null };
+    }
+    const data = await readJsonWithAbort<T>(res, controller.signal);
+    return { ok: res.ok, status: res.status, data };
+  } finally {
+    window.clearTimeout(timeoutId);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
+export const PERSISTED_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+const USERS_FETCH_COOLDOWN_MS = 60_000;
+
+interface PersistedSessionEnvelope {
+  version: 1;
+  savedAt: number;
+  expiresAt: number;
+  user: AuthSessionUser;
+}
+
+export interface PersistedSessionBounds {
+  savedAt?: number;
+  expiresAt?: number;
+}
+
+export interface ParsedPersistedSession {
+  user: AuthSessionUser;
+  expired: boolean;
+  savedAt?: number;
+  expiresAt?: number;
+}
+
+export function serializePersistedSession(
+  user: AuthSessionUser,
+  nowMs = Date.now(),
+  existingBounds?: PersistedSessionBounds
+): string {
+  const existingExpiresAt = Number(existingBounds?.expiresAt);
+  const existingSavedAt = Number(existingBounds?.savedAt);
+  const hasPreservedExpiry = Number.isFinite(existingExpiresAt);
+  const expiresAt = hasPreservedExpiry ? existingExpiresAt : nowMs + PERSISTED_SESSION_TTL_MS;
+  const savedAt = hasPreservedExpiry
+    ? (Number.isFinite(existingSavedAt) ? existingSavedAt : expiresAt - PERSISTED_SESSION_TTL_MS)
+    : nowMs;
+  const envelope: PersistedSessionEnvelope = {
+    version: 1,
+    savedAt,
+    expiresAt,
+    user: {
+      id: user.id,
+      username: user.username,
+      role: user.role,
+      namaLengkap: user.namaLengkap,
+      token: user.token || ''
+    }
+  };
+  return JSON.stringify(envelope);
+}
+
+export function parsePersistedSession(
+  raw: string | null,
+  nowMs = Date.now()
+): ParsedPersistedSession | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (parsed.version === 1 && parsed.user && typeof parsed.user === 'object') {
+      const expiresAt = Number(parsed.expiresAt);
+      const savedAt = Number(parsed.savedAt);
+      const hasValidSavedAt = Number.isFinite(savedAt);
+      if (!Number.isFinite(expiresAt) || expiresAt <= nowMs) {
+        return {
+          user: {
+            id: String(parsed.user.id || 'U001'),
+            username: String(parsed.user.username || ''),
+            role: normalizeUserRole(parsed.user.role),
+            namaLengkap: String(parsed.user.namaLengkap || parsed.user.username || ''),
+            token: typeof parsed.user.token === 'string' ? parsed.user.token : ''
+          },
+          expired: true,
+          ...(hasValidSavedAt ? { savedAt } : {}),
+          ...(Number.isFinite(expiresAt) ? { expiresAt } : {})
+        };
+      }
+      if (!parsed.user.username) return null;
+      return {
+        user: {
+          id: String(parsed.user.id || 'U001'),
+          username: String(parsed.user.username),
+          role: normalizeUserRole(parsed.user.role),
+          namaLengkap: String(parsed.user.namaLengkap || parsed.user.username),
+          token: typeof parsed.user.token === 'string' ? parsed.user.token : ''
+        },
+        expired: false,
+        savedAt: hasValidSavedAt ? savedAt : expiresAt - PERSISTED_SESSION_TTL_MS,
+        expiresAt
+      };
+    }
+    if (!parsed.username) return null;
+    return {
+      user: {
+        id: String(parsed.id || 'U001'),
+        username: String(parsed.username),
+        role: normalizeUserRole(parsed.role),
+        namaLengkap: String(parsed.namaLengkap || parsed.username),
+        token: typeof parsed.token === 'string' ? parsed.token : ''
+      },
+      expired: false
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function persistSessionEnvelopeForUser(
+  existingRaw: string | null,
+  user: AuthSessionUser,
+  nowMs = Date.now(),
+  fallbackBounds?: PersistedSessionBounds
+): { serialized: string; savedAt: number; expiresAt: number; expired: boolean } {
+  const existing = parsePersistedSession(existingRaw, nowMs);
+  const targetUser = user.username.trim().toLowerCase();
+  const targetToken = user.token || '';
+  const matchesExisting = Boolean(
+    existing &&
+    existing.user.username.trim().toLowerCase() === targetUser &&
+    (existing.user.token || '') === targetToken
+  );
+  if (matchesExisting && existing?.expired) {
+    const expiredAt = Number.isFinite(Number(existing.expiresAt)) ? Number(existing.expiresAt) : nowMs;
+    const savedAt = Number.isFinite(Number(existing.savedAt))
+      ? Number(existing.savedAt)
+      : expiredAt - PERSISTED_SESSION_TTL_MS;
+    return {
+      serialized: '',
+      savedAt,
+      expiresAt: expiredAt,
+      expired: true
+    };
+  }
+  if (matchesExisting && existing && !existing.expired && Number.isFinite(Number(existing.expiresAt))) {
+    const expiresAt = Number(existing.expiresAt);
+    const savedAt = Number.isFinite(Number(existing.savedAt))
+      ? Number(existing.savedAt)
+      : expiresAt - PERSISTED_SESSION_TTL_MS;
+    return {
+      serialized: serializePersistedSession(user, nowMs, { savedAt, expiresAt }),
+      savedAt,
+      expiresAt,
+      expired: false
+    };
+  }
+  const fallbackExpiresAt = Number(fallbackBounds?.expiresAt);
+  if (Number.isFinite(fallbackExpiresAt)) {
+    if (fallbackExpiresAt <= nowMs) {
+      const savedAt = Number.isFinite(Number(fallbackBounds?.savedAt))
+        ? Number(fallbackBounds?.savedAt)
+        : fallbackExpiresAt - PERSISTED_SESSION_TTL_MS;
+      return {
+        serialized: '',
+        savedAt,
+        expiresAt: fallbackExpiresAt,
+        expired: true
+      };
+    }
+    const savedAt = Number.isFinite(Number(fallbackBounds?.savedAt))
+      ? Number(fallbackBounds?.savedAt)
+      : fallbackExpiresAt - PERSISTED_SESSION_TTL_MS;
+    return {
+      serialized: serializePersistedSession(user, nowMs, { savedAt, expiresAt: fallbackExpiresAt }),
+      savedAt,
+      expiresAt: fallbackExpiresAt,
+      expired: false
+    };
+  }
+  const expiresAt = nowMs + PERSISTED_SESSION_TTL_MS;
+  return {
+    serialized: serializePersistedSession(user, nowMs),
+    savedAt: nowMs,
+    expiresAt,
+    expired: false
+  };
+}
+
+export function isSameActiveAsyncSession(
+  sessionEpochBefore: number,
+  actionUsername: string,
+  currentSessionEpoch: number,
+  currentUsername?: string | null
+): boolean {
+  const normalizedAction = String(actionUsername || '').trim().toLowerCase();
+  const normalizedCurrent = String(currentUsername || '').trim().toLowerCase();
+  return Boolean(
+    normalizedAction &&
+    currentSessionEpoch === sessionEpochBefore &&
+    normalizedCurrent === normalizedAction
+  );
+}
+
+export type TargetedRollbackStatus =
+  | 'ok'
+  | 'skipped_stale_session'
+  | 'skipped_stale_sync'
+  | 'skipped_newer_op'
+  | 'skipped_newer_payment'
+  | 'skipped_newer_meter';
+
+export function resolveTargetedRollbackStatus(params: {
+  isSameSession: boolean;
+  applySeqBefore: number;
+  currentApplySeq: number;
+  expectedOpId?: string;
+  currentOpId?: string;
+  expectedPaymentVersion?: number;
+  currentPaymentVersion?: number;
+  expectedMeterVersion?: number;
+  currentMeterVersion?: number;
+}): TargetedRollbackStatus {
+  if (!params.isSameSession) return 'skipped_stale_session';
+  if (params.currentApplySeq !== params.applySeqBefore) return 'skipped_stale_sync';
+  if (params.expectedOpId !== undefined && params.currentOpId !== params.expectedOpId) {
+    return 'skipped_newer_op';
+  }
+  if (
+    params.expectedPaymentVersion !== undefined &&
+    params.currentPaymentVersion !== params.expectedPaymentVersion
+  ) {
+    return 'skipped_newer_payment';
+  }
+  if (
+    params.expectedMeterVersion !== undefined &&
+    params.currentMeterVersion !== params.expectedMeterVersion
+  ) {
+    return 'skipped_newer_meter';
+  }
+  return 'ok';
+}
+
+export interface UnrecordedTariffSnapshot {
+  tarif: number;
+  biayaAir: number;
+  totalTagihan: number;
+  sisaTagihan: number;
+  status: MeterRecord['status'];
+}
+
+export function restoreUnrecordedTariffSnapshots(
+  meters: MeterRecord[],
+  appliedTarif: number,
+  snapshots: Map<string, UnrecordedTariffSnapshot>
+): MeterRecord[] {
+  if (snapshots.size === 0) return meters;
+  return meters.map(m => {
+    const key = String(m.id || '').trim().toUpperCase();
+    const snap = snapshots.get(key);
+    if (!snap || m.isRecorded || m.tarif !== appliedTarif) return m;
+    return {
+      ...m,
+      tarif: snap.tarif,
+      biayaAir: snap.biayaAir,
+      totalTagihan: snap.totalTagihan,
+      sisaTagihan: snap.sisaTagihan,
+      status: snap.status
+    };
+  });
+}
+
+export function restoreSingleEntityInList<T extends { id: string }>(
+  list: T[],
+  targetUpper: string,
+  previousEntity: T | undefined
+): T[] {
+  if (!previousEntity) return list;
+  let found = false;
+  const next = list.map(item => {
+    if (String(item.id || '').trim().toUpperCase() === targetUpper) {
+      found = true;
+      return previousEntity;
+    }
+    return item;
+  });
+  return found ? next : [...next, previousEntity];
+}
+
+export function removeAddedRecordsById<T extends { id: string }>(
+  list: T[],
+  addedIds: Set<string>,
+  shouldKeep?: (item: T) => boolean
+): T[] {
+  if (addedIds.size === 0) return list;
+  return list.filter(item => {
+    const key = String(item.id || '').trim().toUpperCase();
+    if (!addedIds.has(key)) return true;
+    return shouldKeep ? shouldKeep(item) : false;
+  });
+}
+
+export function restoreTransactionSnapshotInList(
+  list: PaymentTransaction[],
+  txKey: string,
+  previousTx: PaymentTransaction,
+  expectedRevisionLogId?: string
+): PaymentTransaction[] {
+  return list.map(t => {
+    if (String(t.noTransaksi || '').trim() !== txKey) return t;
+    if (
+      expectedRevisionLogId &&
+      t.revisionHistory?.[0]?.id !== expectedRevisionLogId
+    ) {
+      return t;
+    }
+    return previousTx;
+  });
+}
+
+export interface AtomicPaymentRollbackResult {
+  applied: boolean;
+  transactions: PaymentTransaction[];
+  customers: Customer[];
+  meterRecords: MeterRecord[];
+  draft: BalanceDraftState | null;
+}
+
+export function applyAtomicPaymentMutationRollback(params: {
+  rollbackStatus: TargetedRollbackStatus;
+  draft: BalanceDraftState | null;
+  transactions: PaymentTransaction[];
+  customers: Customer[];
+  meterRecords: MeterRecord[];
+  txKey: string;
+  previousTx: PaymentTransaction;
+  expectedRevisionLogId?: string;
+  targetCustomerUpper: string;
+  previousCustomer: Customer | undefined;
+  previousMeter: MeterRecord | undefined;
+}): AtomicPaymentRollbackResult {
+  if (params.rollbackStatus !== 'ok') {
+    return {
+      applied: false,
+      transactions: params.transactions,
+      customers: params.customers,
+      meterRecords: params.meterRecords,
+      draft: params.draft
+    };
+  }
+  const nextTransactions = restoreTransactionSnapshotInList(
+    params.transactions,
+    params.txKey,
+    params.previousTx,
+    params.expectedRevisionLogId
+  );
+  const nextCustomers = restoreSingleEntityInList(
+    params.customers,
+    params.targetCustomerUpper,
+    params.previousCustomer
+  );
+  const nextMeters = restoreSingleEntityInList(
+    params.meterRecords,
+    params.targetCustomerUpper,
+    params.previousMeter
+  );
+  const nextDraft = params.draft
+    ? {
+        ...params.draft,
+        transactions: restoreTransactionSnapshotInList(
+          params.draft.transactions,
+          params.txKey,
+          params.previousTx,
+          params.expectedRevisionLogId
+        ),
+        customers: restoreSingleEntityInList(
+          params.draft.customers,
+          params.targetCustomerUpper,
+          params.previousCustomer
+        ),
+        meterRecords: restoreSingleEntityInList(
+          params.draft.meterRecords,
+          params.targetCustomerUpper,
+          params.previousMeter
+        )
+      }
+    : null;
+  return {
+    applied: true,
+    transactions: nextTransactions,
+    customers: nextCustomers,
+    meterRecords: nextMeters,
+    draft: nextDraft
+  };
+}
+
+export type ReplaceMasterRollbackStatus =
+  | TargetedRollbackStatus
+  | 'skipped_mutation_changed'
+  | 'skipped_active_payment';
+
+export function canSafePullAfterSkippedRollback(params: {
+  sameSession: boolean;
+  hasPendingOffline: boolean;
+  hasInflight: boolean;
+  inFlightPaymentCount: number;
+  pendingOptimisticPaymentCount: number;
+  rollbackStatus: TargetedRollbackStatus | ReplaceMasterRollbackStatus;
+}): boolean {
+  if (!params.sameSession) return false;
+  if (params.hasPendingOffline) return false;
+  if (params.hasInflight) return false;
+  if (params.inFlightPaymentCount > 0) return false;
+  if (params.pendingOptimisticPaymentCount > 0) return false;
+  return (
+    params.rollbackStatus === 'skipped_newer_payment' ||
+    params.rollbackStatus === 'skipped_newer_meter' ||
+    params.rollbackStatus === 'skipped_newer_op' ||
+    params.rollbackStatus === 'skipped_mutation_changed'
+  );
+}
+
+export function isPullApplySafe(params: {
+  sessionEpochBefore: number;
+  currentSessionEpoch: number;
+  actionUsername: string;
+  currentUsername?: string | null;
+  hasPendingOffline: boolean;
+  hasInflight: boolean;
+  inFlightPaymentCount: number;
+  pendingOptimisticPaymentCount: number;
+  hasNewPendingDraft?: boolean;
+}): boolean {
+  if (
+    !isSameActiveAsyncSession(
+      params.sessionEpochBefore,
+      params.actionUsername,
+      params.currentSessionEpoch,
+      params.currentUsername
+    )
+  ) {
+    return false;
+  }
+  if (params.hasPendingOffline) return false;
+  if (params.hasInflight) return false;
+  if (params.inFlightPaymentCount > 0) return false;
+  if (params.pendingOptimisticPaymentCount > 0) return false;
+  if (params.hasNewPendingDraft) return false;
+  return true;
+}
+
+export function captureBalanceMutationSignature(
+  meterVersions: Map<string, number>,
+  paymentVersions: Map<string, number>,
+  meterOps?: Map<string, string>
+): string {
+  const serializeNumericMap = (map: Map<string, number>) =>
+    Array.from(map.entries())
+      .filter(([, value]) => value > 0)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, value]) => `${key}:${value}`)
+      .join(',');
+  const serializeStringMap = (map?: Map<string, string>) => {
+    if (!map) return '';
+    return Array.from(map.entries())
+      .filter(([, value]) => Boolean(value))
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, value]) => `${key}:${value}`)
+      .join(',');
+  };
+  return `m[${serializeNumericMap(meterVersions)}]|p[${serializeNumericMap(paymentVersions)}]|op[${serializeStringMap(meterOps)}]`;
+}
+
+export function evaluateReplaceMasterRollbackAllowed(params: {
+  isSameSession: boolean;
+  applySeqBefore: number;
+  currentApplySeq: number;
+  expectedOpId: string;
+  currentOpId?: string;
+  mutationSigBefore: string;
+  currentMutationSig: string;
+  inFlightPaymentCount: number;
+  pendingOptimisticPaymentCount: number;
+  draftUnchanged?: boolean;
+}): ReplaceMasterRollbackStatus {
+  const baseStatus = resolveTargetedRollbackStatus({
+    isSameSession: params.isSameSession,
+    applySeqBefore: params.applySeqBefore,
+    currentApplySeq: params.currentApplySeq,
+    expectedOpId: params.expectedOpId,
+    currentOpId: params.currentOpId
+  });
+  if (baseStatus !== 'ok') return baseStatus;
+  if (params.inFlightPaymentCount > 0 || params.pendingOptimisticPaymentCount > 0) {
+    return 'skipped_active_payment';
+  }
+  if (params.currentMutationSig !== params.mutationSigBefore) {
+    return 'skipped_mutation_changed';
+  }
+  if (params.draftUnchanged === false) {
+    return 'skipped_mutation_changed';
+  }
+  return 'ok';
+}
+
+export function mergeBulkAppendIntoDraft(
+  draft: BalanceDraftState,
+  uniqueIncoming: Customer[],
+  newMeters: MeterRecord[]
+): BalanceDraftState {
+  const existingCustomerIds = new Set(
+    draft.customers.map(c => String(c.id || '').trim().toUpperCase()).filter(Boolean)
+  );
+  const existingMeterIds = new Set(
+    draft.meterRecords.map(m => String(m.id || '').trim().toUpperCase()).filter(Boolean)
+  );
+  const customersToAdd = uniqueIncoming.filter(c => {
+    const key = String(c.id || '').trim().toUpperCase();
+    if (!key || existingCustomerIds.has(key)) return false;
+    existingCustomerIds.add(key);
+    return true;
+  });
+  const metersToAdd = newMeters.filter(m => {
+    const key = String(m.id || '').trim().toUpperCase();
+    if (!key || existingMeterIds.has(key)) return false;
+    existingMeterIds.add(key);
+    return true;
+  });
+  if (customersToAdd.length === 0 && metersToAdd.length === 0) {
+    return draft;
+  }
+  return {
+    ...draft,
+    customers: [...draft.customers, ...customersToAdd],
+    meterRecords: [...draft.meterRecords, ...metersToAdd]
+  };
+}
+
+export function shouldDeleteOrphanPhotoAfterRollback(params: {
+  candidateRef?: string | null;
+  oldFotoRef?: string | null;
+  status: OfflineActionResult['status'];
+  postRollbackMeters: Array<Pick<MeterRecord, 'fotoMeter'>>;
+  queueFotoRefs: Iterable<string>;
+  deadLetterFotoRefs: Iterable<string>;
+  hasInflight?: boolean;
+  queueReadOk?: boolean;
+}): boolean {
+  if (params.status !== 'failed') return false;
+  if (params.hasInflight) return false;
+  if (params.queueReadOk === false) return false;
+  const candidate = String(params.candidateRef || '').trim();
+  if (!candidate || !isOfflinePhotoRef(candidate)) return false;
+  const oldRef = String(params.oldFotoRef || '').trim();
+  if (oldRef && candidate === oldRef) return false;
+  for (const m of params.postRollbackMeters) {
+    if (typeof m?.fotoMeter === 'string' && m.fotoMeter.trim() === candidate) {
+      return false;
+    }
+  }
+  for (const ref of params.queueFotoRefs) {
+    if (String(ref || '').trim() === candidate) return false;
+  }
+  for (const ref of params.deadLetterFotoRefs) {
+    if (String(ref || '').trim() === candidate) return false;
+  }
+  return true;
+}
+
+export interface AdminWriteFeedback {
+  popup?: {
+    title: string;
+    message: string;
+    variant: 'success' | 'queued';
+  };
+  toast?: {
+    title: string;
+    message: string;
+    type: 'warning' | 'error';
+  };
+}
+
+export function resolveAdminWriteFeedback(
+  result: OfflineActionResult,
+  labels: {
+    syncedTitle: string;
+    syncedMessage: string;
+    queuedTitle?: string;
+    queuedMessage: string;
+    failedTitle?: string;
+  }
+): AdminWriteFeedback {
+  if (result.status === 'synced') {
+    return {
+      popup: {
+        title: labels.syncedTitle,
+        message: labels.syncedMessage,
+        variant: 'success'
+      }
+    };
+  }
+  if (result.status === 'queued') {
+    if (result.authRequired) return {};
+    return {
+      popup: {
+        title: labels.queuedTitle || 'Tersimpan di Antrean Offline',
+        message: result.photoDropped
+          ? `${labels.queuedMessage} (foto tidak ikut tersimpan karena batas memori).`
+          : labels.queuedMessage,
+        variant: 'queued'
+      }
+    };
+  }
+  if (result.authRequired) return {};
+  return {
+    toast: {
+      title: labels.failedTitle || (result.status === 'rejected' ? 'Ditolak Server' : 'Gagal Menyimpan'),
+      message: result.message || 'Perubahan belum dapat dikirim ke server. Periksa koneksi lalu coba lagi.',
+      type: 'error'
+    }
+  };
+}
+
+function mergeRemoteUsersList(prev: AppUser[], remoteUsers: any[]): AppUser[] {
+  return remoteUsers.map((remoteUser: any, idx: number) => {
+    const cleanUsername = String(remoteUser.username || '').trim();
+    const matchLocal = prev.find(
+      lu => lu.username.toLowerCase() === cleanUsername.toLowerCase()
+    );
+    return {
+      id: String(remoteUser.id || `U${String(idx + 1).padStart(3, '0')}`),
+      username: cleanUsername,
+      role: normalizeUserRole(remoteUser.role),
+      namaLengkap: String(remoteUser.namaLengkap || remoteUser.username || ''),
+      passwordHash: matchLocal?.passwordHash || '',
+      createdAt: matchLocal?.createdAt,
+      lastActive: typeof remoteUser.lastActive === 'string' ? remoteUser.lastActive : '',
+      lastOnlineLoginAt: matchLocal?.lastOnlineLoginAt
+    };
+  });
 }
 
 export interface PendingOptimisticPayment {
@@ -1198,17 +1925,65 @@ export default function App() {
     } catch { return []; }
   });
 
+  const sessionMetaRef = useRef<{ username: string; token: string; savedAt: number; expiresAt: number } | null>(null);
+  const latestSettingsOpRef = useRef<string | null>(null);
+  const latestBulkCustomerOpRef = useRef<string | null>(null);
+
   const [currentUser, setCurrentUser] = useState<AuthSessionUser | null>(() => {
     try {
-      const saved = sessionStorage.getItem(STORAGE_KEY_CURRENT_USER);
-      if (!saved) return null;
-      const parsed = JSON.parse(saved);
-      if (!parsed || typeof parsed !== 'object' || !parsed.username) return null;
-      return {
-        id: String(parsed.id || 'U001'), username: String(parsed.username),
-        role: normalizeUserRole(parsed.role), namaLengkap: String(parsed.namaLengkap || parsed.username),
-        token: typeof parsed.token === 'string' ? parsed.token : ''
-      };
+      const nowMs = Date.now();
+      const fromLocal = parsePersistedSession(localStorage.getItem(STORAGE_KEY_CURRENT_USER), nowMs);
+      if (fromLocal) {
+        if (fromLocal.expired) {
+          sessionMetaRef.current = null;
+          localStorage.removeItem(STORAGE_KEY_CURRENT_USER);
+          sessionStorage.removeItem(STORAGE_KEY_CURRENT_USER);
+          return null;
+        }
+        const expiresAt = Number.isFinite(Number(fromLocal.expiresAt))
+          ? Number(fromLocal.expiresAt)
+          : nowMs + PERSISTED_SESSION_TTL_MS;
+        const savedAt = Number.isFinite(Number(fromLocal.savedAt))
+          ? Number(fromLocal.savedAt)
+          : expiresAt - PERSISTED_SESSION_TTL_MS;
+        sessionMetaRef.current = {
+          username: fromLocal.user.username.trim().toLowerCase(),
+          token: fromLocal.user.token || '',
+          savedAt,
+          expiresAt
+        };
+        if (!Number.isFinite(Number(fromLocal.expiresAt))) {
+          safeSetLocalStorage(
+            STORAGE_KEY_CURRENT_USER,
+            serializePersistedSession(fromLocal.user, nowMs, { savedAt, expiresAt })
+          );
+        }
+        return fromLocal.user;
+      }
+      const fromSession = parsePersistedSession(sessionStorage.getItem(STORAGE_KEY_CURRENT_USER), nowMs);
+      if (fromSession && !fromSession.expired) {
+        const expiresAt = Number.isFinite(Number(fromSession.expiresAt))
+          ? Number(fromSession.expiresAt)
+          : nowMs + PERSISTED_SESSION_TTL_MS;
+        const savedAt = Number.isFinite(Number(fromSession.savedAt))
+          ? Number(fromSession.savedAt)
+          : expiresAt - PERSISTED_SESSION_TTL_MS;
+        sessionMetaRef.current = {
+          username: fromSession.user.username.trim().toLowerCase(),
+          token: fromSession.user.token || '',
+          savedAt,
+          expiresAt
+        };
+        safeSetLocalStorage(
+          STORAGE_KEY_CURRENT_USER,
+          serializePersistedSession(fromSession.user, nowMs, { savedAt, expiresAt })
+        );
+        sessionStorage.removeItem(STORAGE_KEY_CURRENT_USER);
+        return fromSession.user;
+      }
+      sessionMetaRef.current = null;
+      sessionStorage.removeItem(STORAGE_KEY_CURRENT_USER);
+      return null;
     } catch { return null; }
   });
 
@@ -1262,10 +2037,12 @@ export default function App() {
     customerPaymentVersionRef.current.set(targetUpper, (customerPaymentVersionRef.current.get(targetUpper) || 0) + 1);
   };
   const appliedSyncSeqRef = useRef<number>(0);
+  const lastUsersFetchAtRef = useRef<number>(0);
   const latestMeterOpRef = useRef<Map<string, string>>(new Map());
   const inFlightPaymentsRef = useRef<Map<string, symbol>>(new Map());
   const pendingOptimisticPaymentsRef = useRef<Map<string, PendingOptimisticPayment>>(new Map());
   const rolledBackTxIdsRef = useRef<Set<string>>(new Set());
+  const pendingOrphanPhotoCleanupsRef = useRef<Map<string, { oldFotoRef?: string; status: OfflineActionResult['status'] }>>(new Map());
   if (pendingOptimisticPaymentsRef.current.size > 0) {
     pendingOptimisticPaymentsRef.current.forEach((entry, txNo) => {
       if (!entry.seenCommitted && transactions.some(t => t.noTransaksi === txNo)) {
@@ -1274,6 +2051,12 @@ export default function App() {
     });
   }
   const [isSubmittingPayment, setIsSubmittingPayment] = useState(false);
+  const [swUpdateAvailable, setSwUpdateAvailable] = useState(false);
+  useEffect(() => {
+    const onSwUpdate = () => setSwUpdateAvailable(true);
+    window.addEventListener('ams-sw-update-available', onSwUpdate);
+    return () => window.removeEventListener('ams-sw-update-available', onSwUpdate);
+  }, []);
   const [lastConfirmedPayment, setLastConfirmedPayment] = useState<PaymentTransaction | null>(null);
 
   const [centerPopup, setCenterPopup] = useState<{
@@ -1413,8 +2196,20 @@ export default function App() {
   const serverDataVersionRef = useRef<number | null>(null);
   const pendingVersionPullRef = useRef<boolean>(false);
   const lastPullTimestampRef = useRef<number>(0);
+  const lastStorageQuotaToastRef = useRef<number>(0);
   const applySyncedDataRef = useRef(handleApplySyncedData);
   applySyncedDataRef.current = handleApplySyncedData;
+
+  const notifyStorageQuotaFailure = useCallback((label: string) => {
+    const now = Date.now();
+    if (now - lastStorageQuotaToastRef.current < 60_000) return;
+    lastStorageQuotaToastRef.current = now;
+    showToast(
+      `Memori lokal browser penuh saat menyimpan ${label}. Segera lakukan sinkronisasi ke Google Sheets atau kosongkan ruang perangkat.`,
+      'warning',
+      'Penyimpanan Penuh'
+    );
+  }, [showToast]);
 
   const isBackendOutdated = Boolean((syncConfig.webAppUrl || '').trim()) &&
     backendApiVersion !== null &&
@@ -1430,14 +2225,18 @@ export default function App() {
 
   const checkBackendVersion = useCallback(async (targetUrl: string): Promise<number | null> => {
     const cleanUrl = (targetUrl || '').trim();
-    if (!cleanUrl || !/^https?:\/\//i.test(cleanUrl)) return null;
+    if (!isValidGasWebAppUrl(cleanUrl)) return null;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
     setIsCheckingApiVersion(true);
     try {
       const sep = cleanUrl.includes('?') ? '&' : '?';
-      const res = await fetch(`${cleanUrl}${sep}action=ping&_t=${Date.now()}`);
-      if (!res.ok) return null;
-      const data = await res.json();
+      const { ok, data } = await fetchJsonWithTimeout<any>(
+        `${cleanUrl}${sep}action=ping&_t=${Date.now()}`,
+        {},
+        FETCH_TIMEOUT_MS.short,
+        { requireOk: true }
+      );
+      if (!ok) return null;
       if (data && data.status === 'success') {
         return updateBackendApiVersion(data.apiVersion);
       }
@@ -1452,15 +2251,34 @@ export default function App() {
   const pullLatestDataFromCloud = useCallback(async (options?: { force?: boolean; silent?: boolean; urlOverride?: string }) => {
     const activeUrl = (options?.urlOverride ?? syncConfig.webAppUrl ?? '').trim();
     const activeToken = currentUser?.token || '';
-    if (!activeUrl || !/^https?:\/\//i.test(activeUrl) || !activeToken) return;
+    if (!isValidGasWebAppUrl(activeUrl) || !activeToken) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
     if (options?.silent && hasPendingLocalRestoreRef.current) return;
 
     const now = Date.now();
     if (!options?.force && now - lastPullTimestampRef.current < 10000) return;
-    if (options?.force && !options?.silent) {
-      setPendingLocalRestore(false);
-    }
+    const shouldClearRestoreOnSuccess = Boolean(options?.force && !options?.silent);
+    const sessionEpochBefore = sessionEpochRef.current;
+    const actionUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
+    const isSamePullSession = () =>
+      isSameActiveAsyncSession(
+        sessionEpochBefore,
+        actionUsername,
+        sessionEpochRef.current,
+        currentUserRef.current?.username
+      );
+    const canApplyPullResult = () =>
+      isPullApplySafe({
+        sessionEpochBefore,
+        currentSessionEpoch: sessionEpochRef.current,
+        actionUsername,
+        currentUsername: currentUserRef.current?.username,
+        hasPendingOffline: hasPendingOfflineActions(),
+        hasInflight: hasInflightActions(),
+        inFlightPaymentCount: inFlightPaymentsRef.current.size,
+        pendingOptimisticPaymentCount: pendingOptimisticPaymentsRef.current.size,
+        hasNewPendingDraft: pendingBalanceDraftRef.current !== null
+      });
     lastPullTimestampRef.current = now;
 
     setIsAutoSyncing(true);
@@ -1468,30 +2286,37 @@ export default function App() {
       let detectedVersion = backendApiVersionRef.current;
       if (detectedVersion === null || detectedVersion < REQUIRED_API_VERSION) {
         detectedVersion = await checkBackendVersion(activeUrl);
+        if (!isSamePullSession()) return;
       }
 
       if (detectedVersion === null || detectedVersion >= REQUIRED_API_VERSION) {
         const flushedCount = await flushOfflineActions(activeUrl, activeToken);
+        if (!isSamePullSession()) return;
         if (flushedCount > 0) {
           showToast(`${flushedCount} data offline berhasil disinkronkan ke Google Sheets.`, 'success', 'Sinkronisasi Otomatis');
         }
       }
 
-      if (hasPendingOfflineActions() || hasInflightActions()) return;
+      if (!canApplyPullResult()) return;
 
-      const res = await fetch(activeUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({
-          action: 'getAllData',
-          token: activeToken,
-          includeAllHistory: hasAllHistoryLoadedRef.current
-        })
-      });
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+      const { ok, status, data: d } = await fetchJsonWithTimeout<any>(
+        activeUrl,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'getAllData',
+            token: activeToken,
+            includeAllHistory: hasAllHistoryLoadedRef.current
+          })
+        },
+        FETCH_TIMEOUT_MS.long,
+        { requireOk: true }
+      );
+      if (!isSamePullSession()) return;
+      if (!ok) {
+        throw new Error(`HTTP ${status}`);
       }
-      const d = await res.json();
 
       if (d && d.authRequired) {
         window.dispatchEvent(new Event('auth-expired'));
@@ -1502,7 +2327,7 @@ export default function App() {
         updateBackendApiVersion(d.apiVersion);
       }
 
-      if (hasPendingOfflineActions() || hasInflightActions()) return;
+      if (!canApplyPullResult()) return;
 
       if (d && d.status === 'success') {
         if (
@@ -1517,6 +2342,9 @@ export default function App() {
           serverDataVersionRef.current = d.dataVersion;
         }
         pendingVersionPullRef.current = false;
+        if (shouldClearRestoreOnSuccess) {
+          setPendingLocalRestore(false);
+        }
         setHasOlderHistory(Boolean(d.hasOlderHistory));
         if (d.includeAllHistory === true) {
           setHasAllHistoryLoaded(true);
@@ -1539,7 +2367,7 @@ export default function App() {
         }
       }
     } catch {
-      if (!options?.silent) {
+      if (!options?.silent && isSamePullSession()) {
         showToast('Gagal mengambil data terbaru dari server.', 'error', 'Sinkronisasi Gagal');
       }
     } finally {
@@ -1551,7 +2379,7 @@ export default function App() {
     const prevUrl = (syncConfig.webAppUrl || '').trim();
     const nextUrl = (nextConfig.webAppUrl || '').trim();
     setSyncConfig(nextConfig);
-    if (nextUrl && nextUrl !== prevUrl && /^https?:\/\//i.test(nextUrl) && currentUser?.token) {
+    if (nextUrl && nextUrl !== prevUrl && isValidGasWebAppUrl(nextUrl) && currentUser?.token) {
       serverDataVersionRef.current = null;
       void pullLatestDataFromCloud({ force: true, silent: true, urlOverride: nextUrl });
     }
@@ -1560,7 +2388,7 @@ export default function App() {
   const handleLoadAllHistory = useCallback(async () => {
     const activeUrl = (syncConfig.webAppUrl || '').trim();
     const activeToken = currentUser?.token || '';
-    if (!activeUrl || !/^https?:\/\//i.test(activeUrl) || !activeToken) {
+    if (!isValidGasWebAppUrl(activeUrl) || !activeToken) {
       showToast('Hubungkan Google Sheets terlebih dahulu untuk memuat riwayat lama.', 'warning', 'Belum Terhubung');
       return;
     }
@@ -1568,11 +2396,21 @@ export default function App() {
       showToast('Tidak dapat memuat riwayat lama saat offline.', 'warning', 'Sedang Offline');
       return;
     }
+    const sessionEpochBefore = sessionEpochRef.current;
+    const actionUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
+    const isSameSession = () =>
+      isSameActiveAsyncSession(
+        sessionEpochBefore,
+        actionUsername,
+        sessionEpochRef.current,
+        currentUserRef.current?.username
+      );
     setIsLoadingAllHistory(true);
     try {
       const detectedVersion = backendApiVersionRef.current;
       if (detectedVersion === null || detectedVersion >= REQUIRED_API_VERSION) {
         await flushOfflineActions(activeUrl, activeToken);
+        if (!isSameSession()) return;
       }
       if (hasPendingOfflineActions() || hasInflightActions()) {
         showToast(
@@ -1582,23 +2420,36 @@ export default function App() {
         );
         return;
       }
-      const res = await fetch(activeUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({
-          action: 'getAllData',
-          token: activeToken,
-          includeAllHistory: true
-        })
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const d = await res.json();
+      const { ok, status, data: d } = await fetchJsonWithTimeout<any>(
+        activeUrl,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'getAllData',
+            token: activeToken,
+            includeAllHistory: true
+          })
+        },
+        FETCH_TIMEOUT_MS.long,
+        { requireOk: true }
+      );
+      if (!isSameSession()) return;
+      if (!ok) throw new Error(`HTTP ${status}`);
       if (d && d.authRequired) {
         window.dispatchEvent(new Event('auth-expired'));
         return;
       }
       if (!d || d.status !== 'success') {
         throw new Error((d && d.message) || 'Respons tidak valid.');
+      }
+      if (hasPendingOfflineActions() || hasInflightActions()) {
+        showToast(
+          'Ada perubahan offline baru saat memuat riwayat. Selesaikan sinkronisasi lalu coba lagi.',
+          'warning',
+          'Sinkronisasi Tertunda'
+        );
+        return;
       }
       updateBackendApiVersion(d.apiVersion);
       if (typeof d.dataVersion === 'number' && Number.isFinite(d.dataVersion)) {
@@ -1619,8 +2470,12 @@ export default function App() {
         'success',
         'Riwayat Lengkap Dimuat'
       );
-    } catch {
-      showToast('Gagal memuat semua riwayat dari Google Sheets.', 'error', 'Gagal Memuat Riwayat');
+    } catch (err: any) {
+      if (!isSameSession()) return;
+      const msg = err?.name === 'AbortError'
+        ? 'Waktu tunggu habis saat memuat semua riwayat (30 detik). Silakan coba lagi.'
+        : 'Gagal memuat semua riwayat dari Google Sheets.';
+      showToast(msg, 'error', 'Gagal Memuat Riwayat');
     } finally {
       setIsLoadingAllHistory(false);
     }
@@ -1641,23 +2496,37 @@ export default function App() {
   const loadArchivedReportsFromCloud = useCallback(async () => {
     const activeUrl = (syncConfig.webAppUrl || '').trim();
     const activeToken = currentUser?.token || '';
-    if (!isAdmin || !activeUrl || !/^https?:\/\//i.test(activeUrl) || !activeToken) return;
+    if (!isAdmin || !isValidGasWebAppUrl(activeUrl) || !activeToken) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
     if (isFetchingArchivesRef.current) return;
 
+    const sessionEpochBefore = sessionEpochRef.current;
+    const actionUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
+    const isSameSession = () =>
+      isSameActiveAsyncSession(
+        sessionEpochBefore,
+        actionUsername,
+        sessionEpochRef.current,
+        currentUserRef.current?.username
+      );
     isFetchingArchivesRef.current = true;
     setIsLoadingArchives(true);
     try {
-      const res = await fetch(activeUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({
-          action: 'getArchivedReports',
-          token: activeToken
-        })
-      });
-      if (!res.ok) return;
-      const d = await res.json();
+      const { ok, data: d } = await fetchJsonWithTimeout<any>(
+        activeUrl,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'getArchivedReports',
+            token: activeToken
+          })
+        },
+        FETCH_TIMEOUT_MS.long,
+        { requireOk: true }
+      );
+      if (!isSameSession()) return;
+      if (!ok) return;
       if (d && d.authRequired) {
         window.dispatchEvent(new Event('auth-expired'));
         return;
@@ -1701,6 +2570,19 @@ export default function App() {
       token: typeof sessionUser.token === 'string' ? sessionUser.token : '',
       lastActive: sessionUser.lastActive || new Date().toISOString()
     };
+    const loginNowMs = Date.now();
+    const loginExpiresAt = loginNowMs + PERSISTED_SESSION_TTL_MS;
+    sessionMetaRef.current = {
+      username: cleanUser.username.toLowerCase(),
+      token: cleanUser.token || '',
+      savedAt: loginNowMs,
+      expiresAt: loginExpiresAt
+    };
+    safeSetLocalStorage(
+      STORAGE_KEY_CURRENT_USER,
+      serializePersistedSession(cleanUser, loginNowMs, { savedAt: loginNowMs, expiresAt: loginExpiresAt })
+    );
+    try { sessionStorage.removeItem(STORAGE_KEY_CURRENT_USER); } catch {}
     sessionEpochRef.current += 1;
     setOfflineContext({ username: cleanUser.username, periode: settings.periodeAktif });
     setCurrentUser(cleanUser);
@@ -1737,40 +2619,6 @@ export default function App() {
     });
     setActiveTab('dashboard');
     showToast(`Selamat datang, ${cleanUser.namaLengkap}!`, 'success', 'Login Berhasil');
-
-    if (cleanUser.token && syncConfig.webAppUrl && cleanUser.role === 'admin') {
-      const activeToken = cleanUser.token;
-      const activeUrl = syncConfig.webAppUrl.trim();
-      setTimeout(() => {
-        fetch(activeUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({ action: 'getUsers', token: activeToken })
-        })
-          .then(r => r.json())
-          .then(d => {
-            if (d && d.authRequired) {
-              window.dispatchEvent(new Event('auth-expired'));
-              return;
-            }
-            if (d && d.success && Array.isArray(d.users)) {
-              setUsers(prev => d.users.map((remoteUser: any, idx: number) => {
-                const matchLocal = prev.find(u => u.username.toLowerCase() === String(remoteUser.username || '').trim().toLowerCase());
-                return {
-                  id: String(remoteUser.id || `U${String(idx + 1).padStart(3, '0')}`),
-                  username: String(remoteUser.username || '').trim(),
-                  role: normalizeUserRole(remoteUser.role),
-                  namaLengkap: String(remoteUser.namaLengkap || remoteUser.username || ''),
-                  passwordHash: matchLocal?.passwordHash || '',
-                  createdAt: matchLocal?.createdAt,
-                  lastActive: typeof remoteUser.lastActive === 'string' ? remoteUser.lastActive : '',
-                  lastOnlineLoginAt: matchLocal?.lastOnlineLoginAt
-                };
-              }));
-            }
-          }).catch(() => {});
-      }, 1500);
-    }
   };
 
   const handleServerDataVersion = useCallback((version: number) => {
@@ -1796,6 +2644,32 @@ export default function App() {
     setUnownedQueueCount(getUnownedOfflineQueueCount());
     if (!currentUser?.token) clearPrivatePhotoCache();
   }, [currentUser?.username, currentUser?.token, settings.periodeAktif, handleServerDataVersion]);
+
+  useEffect(() => {
+    const pending = pendingOrphanPhotoCleanupsRef.current;
+    if (pending.size === 0) return;
+    if (hasInflightActions()) return;
+    const refRead = readQueueAndDeadLetterPhotoRefsSafe();
+    if (!refRead) return;
+    const entries = Array.from(pending.entries());
+    pending.clear();
+    for (const [candidateRef, meta] of entries) {
+      if (
+        shouldDeleteOrphanPhotoAfterRollback({
+          candidateRef,
+          oldFotoRef: meta.oldFotoRef,
+          status: meta.status,
+          postRollbackMeters: meterRecords,
+          queueFotoRefs: refRead.queueFotoRefs,
+          deadLetterFotoRefs: refRead.deadLetterFotoRefs,
+          hasInflight: false,
+          queueReadOk: true
+        })
+      ) {
+        void deleteOfflineMeterPhoto(candidateRef);
+      }
+    }
+  }, [meterRecords]);
 
   useEffect(() => {
     const handleQueueChanged = () => {
@@ -1827,7 +2701,7 @@ export default function App() {
     backendApiVersionRef.current = null;
     setBackendApiVersion(null);
     setWritesBlockedByApiVersion(false);
-    if (!cleanUrl || !/^https?:\/\//i.test(cleanUrl)) return;
+    if (!isValidGasWebAppUrl(cleanUrl)) return;
     void checkBackendVersion(cleanUrl);
   }, [syncConfig.webAppUrl, checkBackendVersion]);
 
@@ -1841,13 +2715,45 @@ export default function App() {
         detail.payload.konfirmasiLonjakan !== true &&
         (detail.action === 'saveMeter' || detail.action === 'reviseMeter')
       ) {
+        const lonjakanUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
+        const lonjakanEpochBefore = sessionEpochRef.current;
         requestConfirmRef.current(
           'Konfirmasi Lonjakan Pemakaian',
           `${detail.message || 'Pemakaian melebihi batas wajar.'}\n\nJika angka meter sudah dipastikan benar, klik konfirmasi untuk mengirim ulang ke server.`,
           () => {
-            void sendOrQueueAction(syncConfigRef.current.webAppUrl, currentUserRef.current?.token, {
+            if (
+              !isSameActiveAsyncSession(
+                lonjakanEpochBefore,
+                lonjakanUsername,
+                sessionEpochRef.current,
+                currentUserRef.current?.username
+              )
+            ) {
+              return;
+            }
+            const sendUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
+            const sendEpochBefore = sessionEpochRef.current;
+            void sendOrQueueActionWithResult(syncConfigRef.current.webAppUrl, currentUserRef.current?.token, {
               ...detail.payload,
               konfirmasiLonjakan: true
+            }).then((result) => {
+              if (
+                !isSameActiveAsyncSession(
+                  sendEpochBefore,
+                  sendUsername,
+                  sessionEpochRef.current,
+                  currentUserRef.current?.username
+                )
+              ) {
+                return;
+              }
+              const feedback = resolveAdminWriteFeedback(result, {
+                syncedTitle: 'Data Terkirim',
+                syncedMessage: 'Konfirmasi lonjakan pemakaian berhasil disimpan ke server.',
+                queuedMessage: 'Konfirmasi lonjakan pemakaian menunggu sinkronisasi ke server.'
+              });
+              if (feedback.popup) showCenterPopup(feedback.popup.title, feedback.popup.message, feedback.popup.variant);
+              if (feedback.toast) showToast(feedback.toast.message, feedback.toast.type, feedback.toast.title);
             });
           },
           'Ya, Konfirmasi & Kirim',
@@ -1899,9 +2805,9 @@ export default function App() {
   useEffect(() => {
     const activeUrl = (syncConfig.webAppUrl || '').trim();
     const activeToken = currentUser?.token || '';
-    if (!activeToken || !activeUrl || !/^https?:\/\//i.test(activeUrl)) return;
+    if (!activeToken || !isValidGasWebAppUrl(activeUrl)) return;
 
-    const BASE_POLL_MS = 8_000;
+    const BASE_POLL_MS = 20_000;
     const MAX_BACKOFF_MS = 300_000;
     let cancelled = false;
     let timerId: number | null = null;
@@ -1941,20 +2847,26 @@ export default function App() {
 
       if (hasPendingOfflineActions() || hasInflightActions()) {
         pendingVersionPullRef.current = true;
+        if (!hasInflightActions() && hasPendingOfflineActions()) {
+          void flushOfflineActions(activeUrl, activeToken);
+        }
         scheduleNext(BASE_POLL_MS);
         return;
       }
 
       try {
-        const res = await fetch(activeUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({ action: 'getVersion', token: activeToken })
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const d = await res.json();
-
+        const { ok, status, data: d } = await fetchJsonWithTimeout<any>(
+          activeUrl,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({ action: 'getVersion', token: activeToken })
+          },
+          FETCH_TIMEOUT_MS.short,
+          { requireOk: true }
+        );
         if (cancelled) return;
+        if (!ok) throw new Error(`HTTP ${status}`);
         if (d && d.authRequired) {
           window.dispatchEvent(new Event('auth-expired'));
           return;
@@ -2052,8 +2964,16 @@ export default function App() {
   const performSessionExit = useCallback(() => {
     const activeUrl = (syncConfig.webAppUrl || '').trim();
     const activeToken = currentUser?.token || '';
-    if (activeUrl && /^https?:\/\//i.test(activeUrl) && activeToken) {
-      void fetch(activeUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'logout', token: activeToken }) }).catch(() => {});
+    if (isValidGasWebAppUrl(activeUrl) && activeToken) {
+      void fetchWithTimeout(
+        activeUrl,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ action: 'logout', token: activeToken })
+        },
+        FETCH_TIMEOUT_MS.logout
+      ).catch(() => {});
     }
     try {
       sessionStorage.removeItem(STORAGE_KEY_CURRENT_USER);
@@ -2082,6 +3002,10 @@ export default function App() {
     serverDataVersionRef.current = null;
     pendingVersionPullRef.current = false;
     lastPullTimestampRef.current = 0;
+    lastUsersFetchAtRef.current = 0;
+    sessionMetaRef.current = null;
+    latestSettingsOpRef.current = null;
+    latestBulkCustomerOpRef.current = null;
     setHasAllHistoryLoaded(false);
     setHasOlderHistory(false);
     setCurrentUser(null);
@@ -2104,6 +3028,7 @@ export default function App() {
     customerPaymentVersionRef.current.clear();
     inFlightPaymentsRef.current.clear();
     pendingOptimisticPaymentsRef.current.clear();
+    pendingOrphanPhotoCleanupsRef.current.clear();
     rolledBackTxIdsRef.current.clear();
     setIsSubmittingPayment(false);
     setIsReceiptModalOpen(false); setIsRolloverModalOpen(false); setIsGuideModalOpen(false); setIsReconciliationModalOpen(false); setIsSyncModalOpen(false);
@@ -2143,32 +3068,42 @@ export default function App() {
     if (activeTab !== 'setting') return;
     if (currentUser?.role !== 'admin' || !currentUser?.token || !syncConfig.webAppUrl) return;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    if (Date.now() - lastUsersFetchAtRef.current < USERS_FETCH_COOLDOWN_MS) return;
 
-    fetch(syncConfig.webAppUrl.trim(), {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ action: 'getUsers', token: currentUser.token })
-    })
-      .then(r => r.json())
-      .then(d => {
+    const activeUrl = (syncConfig.webAppUrl || '').trim();
+    if (!isValidGasWebAppUrl(activeUrl)) return;
+    const activeToken = currentUser.token;
+    const sessionEpochBefore = sessionEpochRef.current;
+    const actionUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
+    fetchJsonWithTimeout<any>(
+      activeUrl,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action: 'getUsers', token: activeToken })
+      },
+      FETCH_TIMEOUT_MS.short,
+      { requireOk: true }
+    )
+      .then(({ ok, data: d }) => {
+        if (!ok) return;
+        if (
+          !isSameActiveAsyncSession(
+            sessionEpochBefore,
+            actionUsername,
+            sessionEpochRef.current,
+            currentUserRef.current?.username
+          )
+        ) {
+          return;
+        }
         if (d && d.authRequired) {
           window.dispatchEvent(new Event('auth-expired'));
           return;
         }
         if (d && d.success && Array.isArray(d.users)) {
-          setUsers(prev => d.users.map((remoteUser: any, idx: number) => {
-            const matchLocal = prev.find(lu => lu.username.toLowerCase() === String(remoteUser.username || '').trim().toLowerCase());
-            return {
-              id: String(remoteUser.id || `U${String(idx + 1).padStart(3, '0')}`),
-              username: String(remoteUser.username || '').trim(),
-              role: normalizeUserRole(remoteUser.role),
-              namaLengkap: String(remoteUser.namaLengkap || remoteUser.username || ''),
-              passwordHash: matchLocal?.passwordHash || '',
-              createdAt: matchLocal?.createdAt,
-              lastActive: typeof remoteUser.lastActive === 'string' ? remoteUser.lastActive : '',
-              lastOnlineLoginAt: matchLocal?.lastOnlineLoginAt
-            };
-          }));
+          lastUsersFetchAtRef.current = Date.now();
+          setUsers(prev => mergeRemoteUsersList(prev, d.users));
         }
       })
       .catch(() => {});
@@ -2178,19 +3113,52 @@ export default function App() {
     if (!requireAdminAction('sinkronisasi daftar pengguna')) return;
     const activeUrl = (syncConfig.webAppUrl || '').trim();
     const activeToken = currentUser?.token || '';
-    if (!activeUrl || !/^https?:\/\//i.test(activeUrl)) { showToast('URL belum diatur.', 'warning', 'URL Kosong'); return; }
+    if (!isValidGasWebAppUrl(activeUrl)) { showToast('URL belum diatur atau tidak valid.', 'warning', 'URL Tidak Valid'); return; }
     if (!activeToken) { showToast('Sesi offline. Login ulang saat online.', 'warning', 'Butuh Token'); return; }
+    const actionUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
+    const sessionEpochBefore = sessionEpochRef.current;
     try {
-      const res = await fetch(activeUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'getUsers', token: activeToken }) });
-      const data = await res.json();
+      const { data } = await fetchJsonWithTimeout<any>(
+        activeUrl,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ action: 'getUsers', token: activeToken })
+        },
+        FETCH_TIMEOUT_MS.short
+      );
+      if (
+        !isSameActiveAsyncSession(
+          sessionEpochBefore,
+          actionUsername,
+          sessionEpochRef.current,
+          currentUserRef.current?.username
+        )
+      ) {
+        return;
+      }
+      if (data && data.authRequired) {
+        window.dispatchEvent(new Event('auth-expired'));
+        return;
+      }
       if (data && data.success && Array.isArray(data.users)) {
-        setUsers(prev => data.users.map((remoteUser: any, idx: number) => {
-          const matchLocal = prev.find(lu => lu.username.toLowerCase() === String(remoteUser.username || '').trim().toLowerCase());
-          return { id: String(remoteUser.id || `U${String(idx + 1).padStart(3, '0')}`), username: String(remoteUser.username || '').trim(), role: normalizeUserRole(remoteUser.role), namaLengkap: String(remoteUser.namaLengkap || remoteUser.username || ''), passwordHash: matchLocal?.passwordHash || '', createdAt: matchLocal?.createdAt, lastActive: typeof remoteUser.lastActive === 'string' ? remoteUser.lastActive : '', lastOnlineLoginAt: matchLocal?.lastOnlineLoginAt };
-        }));
+        lastUsersFetchAtRef.current = Date.now();
+        setUsers(prev => mergeRemoteUsersList(prev, data.users));
         showToast(`Daftar pengguna (${data.users.length} akun) disinkronkan.`, 'success', 'Users Disinkronkan');
       } else { showToast((data && data.message) || 'Gagal mengambil user.', 'error', 'Gagal'); }
-    } catch (err: any) { showToast(err?.message || 'Gagal koneksi.', 'error', 'Koneksi Gagal'); }
+    } catch (err: any) {
+      if (
+        !isSameActiveAsyncSession(
+          sessionEpochBefore,
+          actionUsername,
+          sessionEpochRef.current,
+          currentUserRef.current?.username
+        )
+      ) {
+        return;
+      }
+      showToast(err?.message || 'Gagal koneksi.', 'error', 'Koneksi Gagal');
+    }
   };
 
   const handleAddUser = async (payload: { username: string; password: string; namaLengkap: string; role: UserRole; }): Promise<{ success: boolean; message: string }> => {
@@ -2206,18 +3174,40 @@ export default function App() {
 
     const activeUrl = (syncConfig.webAppUrl || '').trim();
     const activeToken = currentUser?.token || '';
+    const sessionEpochBefore = sessionEpochRef.current;
+    const actionUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
+    const isSameSession = () =>
+      isSameActiveAsyncSession(
+        sessionEpochBefore,
+        actionUsername,
+        sessionEpochRef.current,
+        currentUserRef.current?.username
+      );
     let remoteAssignedId = '';
 
-    if (activeUrl && /^https?:\/\//i.test(activeUrl) && activeToken) {
+    if (isValidGasWebAppUrl(activeUrl) && activeToken) {
       try {
-        const res = await fetch(activeUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'addUser', token: activeToken, username: cleanUsername, password: payload.password, namaLengkap: cleanNama, role: cleanRole }) });
-        const resData = await res.json();
+        const { data: resData } = await fetchJsonWithTimeout<any>(
+          activeUrl,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({ action: 'addUser', token: activeToken, username: cleanUsername, password: payload.password, namaLengkap: cleanNama, role: cleanRole })
+          },
+          FETCH_TIMEOUT_MS.short
+        );
+        if (!isSameSession()) return { success: false, message: 'Sesi telah berubah. Silakan ulangi tindakan.' };
+        if (resData && resData.authRequired) {
+          window.dispatchEvent(new Event('auth-expired'));
+          return { success: false, message: resData.message || 'Sesi login telah berakhir.' };
+        }
         if (!resData || resData.success === false) return { success: false, message: (resData && resData.message) || 'Gagal simpan ke server.' };
         if (resData.user?.id) remoteAssignedId = String(resData.user.id);
-      } catch (err: any) { return { success: false, message: `Gagal koneksi: ${err?.message}` }; }
+      } catch (err: any) { return { success: false, message: err?.name === 'AbortError' ? 'Waktu tunggu habis (15 detik).' : `Gagal koneksi: ${err?.message}` }; }
     }
 
     const passwordHash = await hashPasswordLocal(payload.password);
+    if (!isSameSession()) return { success: false, message: 'Sesi telah berubah. Silakan ulangi tindakan.' };
     const maxNum = users.reduce((max, u) => { const m = String(u.id).match(/\d+/); const n = m ? parseInt(m[0], 10) : 0; return n > max ? n : max; }, 0);
     const newId = remoteAssignedId || `U${String(maxNum + 1).padStart(3, '0')}`;
 
@@ -2242,15 +3232,37 @@ export default function App() {
 
     const activeUrl = (syncConfig.webAppUrl || '').trim();
     const activeToken = currentUser?.token || '';
-    if (activeUrl && /^https?:\/\//i.test(activeUrl) && activeToken) {
+    const sessionEpochBefore = sessionEpochRef.current;
+    const actionUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
+    const isSameSession = () =>
+      isSameActiveAsyncSession(
+        sessionEpochBefore,
+        actionUsername,
+        sessionEpochRef.current,
+        currentUserRef.current?.username
+      );
+    if (isValidGasWebAppUrl(activeUrl) && activeToken) {
       try {
-        const res = await fetch(activeUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'updateUser', token: activeToken, userId: targetUser.id, id: targetUser.id, username: targetUser.username, newPassword: newPassword || '', role: cleanRole }) });
-        const resData = await res.json();
+        const { data: resData } = await fetchJsonWithTimeout<any>(
+          activeUrl,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({ action: 'updateUser', token: activeToken, userId: targetUser.id, id: targetUser.id, username: targetUser.username, newPassword: newPassword || '', role: cleanRole })
+          },
+          FETCH_TIMEOUT_MS.short
+        );
+        if (!isSameSession()) return { success: false, message: 'Sesi telah berubah. Silakan ulangi tindakan.' };
+        if (resData && resData.authRequired) {
+          window.dispatchEvent(new Event('auth-expired'));
+          return { success: false, message: resData.message || 'Sesi login telah berakhir.' };
+        }
         if (!resData || resData.success === false) return { success: false, message: (resData && resData.message) || 'Gagal update di server.' };
-      } catch (err: any) { return { success: false, message: `Gagal koneksi: ${err?.message}` }; }
+      } catch (err: any) { return { success: false, message: err?.name === 'AbortError' ? 'Waktu tunggu habis (15 detik).' : `Gagal koneksi: ${err?.message}` }; }
     }
 
     const updatedHash = newPassword ? await hashPasswordLocal(newPassword) : targetUser.passwordHash;
+    if (!isSameSession()) return { success: false, message: 'Sesi telah berubah. Silakan ulangi tindakan.' };
     setUsers(prev => prev.map(u => u.id === targetUser.id ? { ...u, role: cleanRole, passwordHash: updatedHash } : u));
     return { success: true, message: `User "${targetUser.namaLengkap}" diperbarui.` };
   };
@@ -2267,19 +3279,36 @@ export default function App() {
     const adminCount = users.filter(u => u.role === 'admin').length;
     if (targetUser.role === 'admin' && adminCount <= 1) return { success: false, message: 'Tidak bisa hapus admin terakhir.' };
 
+    const sessionEpochBefore = sessionEpochRef.current;
+    const actionUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
+    const isSameSession = () =>
+      isSameActiveAsyncSession(
+        sessionEpochBefore,
+        actionUsername,
+        sessionEpochRef.current,
+        currentUserRef.current?.username
+      );
     setDeletingUserIds(prev => new Set(prev).add(userId));
 
     try {
       const activeUrl = (syncConfig.webAppUrl || '').trim();
       const activeToken = currentUser?.token || '';
 
-      if (activeUrl && /^https?:\/\//i.test(activeUrl) && activeToken) {
-        const res = await fetch(activeUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({ action: 'deleteUser', token: activeToken, userId: targetUser.id, id: targetUser.id, username: targetUser.username })
-        });
-        const resData = await res.json();
+      if (isValidGasWebAppUrl(activeUrl) && activeToken) {
+        const { data: resData } = await fetchJsonWithTimeout<any>(
+          activeUrl,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({ action: 'deleteUser', token: activeToken, userId: targetUser.id, id: targetUser.id, username: targetUser.username })
+          },
+          FETCH_TIMEOUT_MS.short
+        );
+        if (!isSameSession()) return { success: false, message: 'Sesi telah berubah. Silakan ulangi tindakan.' };
+        if (resData && resData.authRequired) {
+          window.dispatchEvent(new Event('auth-expired'));
+          return { success: false, message: resData.message || 'Sesi login telah berakhir.' };
+        }
 
         if (!resData || resData.success === false) {
           if (resData?.message && resData.message.includes('tidak ditemukan')) {
@@ -2290,10 +3319,11 @@ export default function App() {
         }
       }
 
+      if (!isSameSession()) return { success: false, message: 'Sesi telah berubah. Silakan ulangi tindakan.' };
       setUsers(prev => prev.filter(u => u.id !== targetUser.id));
       return { success: true, message: `User "${targetUser.namaLengkap}" dihapus.` };
     } catch (err: any) {
-      return { success: false, message: `Gagal koneksi: ${err?.message}` };
+      return { success: false, message: err?.name === 'AbortError' ? 'Waktu tunggu habis (15 detik).' : `Gagal koneksi: ${err?.message}` };
     } finally {
       setDeletingUserIds(prev => {
         const next = new Set(prev);
@@ -2314,23 +3344,40 @@ export default function App() {
 
     const activeUrl = (syncConfig.webAppUrl || '').trim();
     const activeToken = currentUser?.token || '';
-    if (!activeUrl || !/^https?:\/\//i.test(activeUrl) || !activeToken) {
+    if (!isValidGasWebAppUrl(activeUrl) || !activeToken) {
       return { success: false, message: 'Perlu koneksi online dan URL Web App untuk logout paksa.' };
     }
 
+    const sessionEpochBefore = sessionEpochRef.current;
+    const actionUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
+    const isSameSession = () =>
+      isSameActiveAsyncSession(
+        sessionEpochBefore,
+        actionUsername,
+        sessionEpochRef.current,
+        currentUserRef.current?.username
+      );
     try {
-      const res = await fetch(activeUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({
-          action: 'forceLogoutUser',
-          token: activeToken,
-          userId: targetUser.id,
-          id: targetUser.id,
-          username: targetUser.username
-        })
-      });
-      const resData = await res.json();
+      const { data: resData } = await fetchJsonWithTimeout<any>(
+        activeUrl,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'forceLogoutUser',
+            token: activeToken,
+            userId: targetUser.id,
+            id: targetUser.id,
+            username: targetUser.username
+          })
+        },
+        FETCH_TIMEOUT_MS.short
+      );
+      if (!isSameSession()) return { success: false, message: 'Sesi telah berubah. Silakan ulangi tindakan.' };
+      if (resData && resData.authRequired) {
+        window.dispatchEvent(new Event('auth-expired'));
+        return { success: false, message: resData.message || 'Sesi login telah berakhir.' };
+      }
       if (!resData || resData.success === false) {
         return { success: false, message: (resData && resData.message) || 'Gagal memutus sesi user.' };
       }
@@ -2338,7 +3385,7 @@ export default function App() {
       setUsers(prev => prev.map(u => u.id === targetUser.id ? { ...u, lastActive: 'Offline' } : u));
       return { success: true, message: resData.message || `Sesi "${targetUser.namaLengkap}" diputus.` };
     } catch (err: any) {
-      return { success: false, message: `Gagal koneksi: ${err?.message}` };
+      return { success: false, message: err?.name === 'AbortError' ? 'Waktu tunggu habis (15 detik).' : `Gagal koneksi: ${err?.message}` };
     }
   };
 
@@ -2354,7 +3401,16 @@ export default function App() {
 
     const activeUrl = (syncConfig.webAppUrl || '').trim();
     const activeToken = currentUser.token || '';
-    const hasRemote = Boolean(activeUrl && /^https?:\/\//i.test(activeUrl));
+    const hasRemote = isValidGasWebAppUrl(activeUrl);
+    const sessionEpochBefore = sessionEpochRef.current;
+    const actionUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
+    const isSameSession = () =>
+      isSameActiveAsyncSession(
+        sessionEpochBefore,
+        actionUsername,
+        sessionEpochRef.current,
+        currentUserRef.current?.username
+      );
 
     if (hasRemote) {
       if (!requireWritableBackend('mengganti password')) {
@@ -2364,17 +3420,21 @@ export default function App() {
         return { success: false, message: 'Ganti password memerlukan koneksi online dan sesi aktif ke server.' };
       }
       try {
-        const res = await fetch(activeUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({
-            action: 'changeOwnPassword',
-            token: activeToken,
-            currentPassword,
-            newPassword
-          })
-        });
-        const resData = await res.json();
+        const { data: resData } = await fetchJsonWithTimeout<any>(
+          activeUrl,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({
+              action: 'changeOwnPassword',
+              token: activeToken,
+              currentPassword,
+              newPassword
+            })
+          },
+          FETCH_TIMEOUT_MS.short
+        );
+        if (!isSameSession()) return { success: false, message: 'Sesi telah berubah. Silakan ulangi tindakan.' };
         if (resData && resData.authRequired) {
           window.dispatchEvent(new Event('auth-expired'));
           return { success: false, message: resData.message || 'Sesi login telah berakhir.' };
@@ -2386,7 +3446,12 @@ export default function App() {
           setCurrentUser(prev => (prev ? { ...prev, token: resData.token } : prev));
         }
       } catch (err: any) {
-        return { success: false, message: `Gagal koneksi: ${err?.message || 'periksa internet Anda.'}` };
+        return {
+          success: false,
+          message: err?.name === 'AbortError'
+            ? 'Waktu tunggu habis saat mengganti password (15 detik).'
+            : `Gagal koneksi: ${err?.message || 'periksa internet Anda.'}`
+        };
       }
     } else {
       const localTarget = users.find(
@@ -2394,10 +3459,12 @@ export default function App() {
       );
       if (!localTarget) return { success: false, message: 'Akun pengguna tidak ditemukan.' };
       const isMatch = await verifyLocalUserPassword(currentPassword, localTarget);
+      if (!isSameSession()) return { success: false, message: 'Sesi telah berubah. Silakan ulangi tindakan.' };
       if (!isMatch) return { success: false, message: 'Password saat ini salah.' };
     }
 
     const updatedHash = await hashPasswordLocal(newPassword);
+    if (!isSameSession()) return { success: false, message: 'Sesi telah berubah. Silakan ulangi tindakan.' };
     const updatedOnlineTs = hasRemote ? new Date().toISOString() : undefined;
     setUsers(prev =>
       prev.map(u =>
@@ -2412,7 +3479,7 @@ export default function App() {
     );
     return { success: true, message: 'Password berhasil diperbarui.' };
   };
-  const handleUpdateSettings = (newSettings: SystemSettings, alasan: string) => {
+  const handleUpdateSettings = async (newSettings: SystemSettings, alasan: string) => {
     if (!requireAdminAction('perubahan pengaturan sistem')) return;
     if (!requireWritableBackend('menyimpan pengaturan sistem')) return;
     const cleanAlasan = String(alasan || '').trim();
@@ -2420,17 +3487,67 @@ export default function App() {
       showToast('Alasan perubahan pengaturan wajib diisi minimal 5 karakter.', 'error', 'Alasan Terlalu Singkat');
       return;
     }
-    const oldTarif = settings.tarifDefault;
+    const prevSettings = settings;
+    const oldTarif = prevSettings.tarifDefault;
     const normalizedSettings: SystemSettings = { ...newSettings, periodeAktif: formatPeriode(newSettings.periodeAktif) || newSettings.periodeAktif };
-    setSettings(normalizedSettings);
-    if (normalizedSettings.tarifDefault !== oldTarif) handleUpdateTarif(normalizedSettings.tarifDefault);
+    const tarifChanged = normalizedSettings.tarifDefault !== oldTarif;
+    const unrecordedTarifSnapshots = new Map<string, UnrecordedTariffSnapshot>();
+    if (tarifChanged) {
+      getBalanceDraft().meterRecords.forEach(m => {
+        if (!m.isRecorded) {
+          unrecordedTarifSnapshots.set(String(m.id || '').trim().toUpperCase(), {
+            tarif: m.tarif,
+            biayaAir: m.biayaAir,
+            totalTagihan: m.totalTagihan,
+            sisaTagihan: m.sisaTagihan,
+            status: m.status
+          });
+        }
+      });
+    }
+    const opId = `set-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const applySeqBefore = appliedSyncSeqRef.current;
+    latestSettingsOpRef.current = opId;
 
-    sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
+    setSettings(normalizedSettings);
+    if (tarifChanged) handleUpdateTarif(normalizedSettings.tarifDefault);
+
+    const actionUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
+    const sessionEpochBefore = sessionEpochRef.current;
+    const result = await sendOrQueueActionWithResult(syncConfig.webAppUrl, currentUser?.token, {
       action: 'updateSettings',
       settings: normalizedSettings,
       alasan: cleanAlasan
     });
-    showCenterPopup('Pengaturan Disimpan', `Periode: ${normalizedSettings.periodeAktif}`);
+    const sameSession = isSameActiveAsyncSession(
+      sessionEpochBefore,
+      actionUsername,
+      sessionEpochRef.current,
+      currentUserRef.current?.username
+    );
+    if (!sameSession) return;
+    if ((result.status === 'failed' || result.status === 'rejected') && !result.authRequired) {
+      const rollbackStatus = resolveTargetedRollbackStatus({
+        isSameSession: sameSession,
+        applySeqBefore,
+        currentApplySeq: appliedSyncSeqRef.current,
+        expectedOpId: opId,
+        currentOpId: latestSettingsOpRef.current ?? undefined
+      });
+      if (rollbackStatus === 'ok') {
+        setSettings(prevSettings);
+        if (tarifChanged) {
+          setMeterRecords(prev => restoreUnrecordedTariffSnapshots(prev, normalizedSettings.tarifDefault, unrecordedTarifSnapshots));
+        }
+      }
+    }
+    const feedback = resolveAdminWriteFeedback(result, {
+      syncedTitle: 'Pengaturan Disimpan',
+      syncedMessage: `Periode: ${normalizedSettings.periodeAktif}`,
+      queuedMessage: `Periode: ${normalizedSettings.periodeAktif} disimpan di antrean offline menunggu sinkronisasi.`
+    });
+    if (feedback.popup) showCenterPopup(feedback.popup.title, feedback.popup.message, feedback.popup.variant);
+    if (feedback.toast) showToast(feedback.toast.message, feedback.toast.type, feedback.toast.title);
   };
 
   useEffect(() => {
@@ -2449,7 +3566,15 @@ export default function App() {
     let cancelled = false;
     const prefetchViews = () => {
       if (cancelled) return;
-      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      if (typeof navigator !== 'undefined') {
+        if (!navigator.onLine) return;
+        const conn = (navigator as Navigator & {
+          connection?: { saveData?: boolean; effectiveType?: string };
+        }).connection;
+        if (conn?.saveData || conn?.effectiveType === '2g' || conn?.effectiveType === 'slow-2g') {
+          return;
+        }
+      }
       const loaders: Array<() => Promise<unknown>> = [
         () => import('./components/views/DashboardView'),
         () => import('./components/views/DataPelangganView'),
@@ -2493,7 +3618,6 @@ export default function App() {
   useEffect(() => {
     try {
       [
-        STORAGE_KEY_CURRENT_USER,
         'air_system_customers_v5',
         'air_system_meters_v5',
         'air_system_transactions_v5',
@@ -2504,33 +3628,71 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (currentUser) sessionStorage.setItem(STORAGE_KEY_CURRENT_USER, JSON.stringify({ id: currentUser.id, username: currentUser.username, role: currentUser.role, namaLengkap: currentUser.namaLengkap, token: currentUser.token || '' }));
-    else sessionStorage.removeItem(STORAGE_KEY_CURRENT_USER);
+    try {
+      if (currentUser) {
+        const metaMatches = Boolean(
+          sessionMetaRef.current &&
+          sessionMetaRef.current.username === currentUser.username.trim().toLowerCase() &&
+          sessionMetaRef.current.token === (currentUser.token || '')
+        );
+        const persisted = persistSessionEnvelopeForUser(
+          localStorage.getItem(STORAGE_KEY_CURRENT_USER),
+          currentUser,
+          Date.now(),
+          metaMatches ? sessionMetaRef.current ?? undefined : undefined
+        );
+        if (persisted.expired) {
+          sessionMetaRef.current = null;
+          localStorage.removeItem(STORAGE_KEY_CURRENT_USER);
+          sessionStorage.removeItem(STORAGE_KEY_CURRENT_USER);
+          window.dispatchEvent(new Event('auth-expired'));
+          return;
+        }
+        sessionMetaRef.current = {
+          username: currentUser.username.trim().toLowerCase(),
+          token: currentUser.token || '',
+          savedAt: persisted.savedAt,
+          expiresAt: persisted.expiresAt
+        };
+        safeSetLocalStorage(STORAGE_KEY_CURRENT_USER, persisted.serialized);
+        sessionStorage.removeItem(STORAGE_KEY_CURRENT_USER);
+      } else {
+        sessionMetaRef.current = null;
+        localStorage.removeItem(STORAGE_KEY_CURRENT_USER);
+        sessionStorage.removeItem(STORAGE_KEY_CURRENT_USER);
+      }
+    } catch {}
   }, [currentUser]);
   useEffect(() => {
     if (!currentUser) return;
     if (storageSyncedKeysRef.current.delete(STORAGE_KEY_USERS)) return;
     const timerId = window.setTimeout(() => {
-      safeSetLocalStorage(STORAGE_KEY_USERS, JSON.stringify(users));
+      if (!safeSetLocalStorage(STORAGE_KEY_USERS, JSON.stringify(users))) {
+        notifyStorageQuotaFailure('data pengguna');
+      }
     }, 250);
     return () => window.clearTimeout(timerId);
-  }, [users, currentUser]);
+  }, [users, currentUser, notifyStorageQuotaFailure]);
   useEffect(() => {
     if (!currentUser) return;
     if (storageSyncedKeysRef.current.delete(STORAGE_KEY_SETTINGS)) return;
     const timerId = window.setTimeout(() => {
-      safeSetLocalStorage(STORAGE_KEY_SETTINGS, JSON.stringify(settings));
+      if (!safeSetLocalStorage(STORAGE_KEY_SETTINGS, JSON.stringify(settings))) {
+        notifyStorageQuotaFailure('pengaturan');
+      }
     }, 250);
     return () => window.clearTimeout(timerId);
-  }, [settings, currentUser]);
+  }, [settings, currentUser, notifyStorageQuotaFailure]);
   useEffect(() => {
     if (!currentUser) return;
     if (storageSyncedKeysRef.current.delete(STORAGE_KEY_CUSTOMERS)) return;
     const timerId = window.setTimeout(() => {
-      safeSetLocalStorage(STORAGE_KEY_CUSTOMERS, JSON.stringify(customers));
+      if (!safeSetLocalStorage(STORAGE_KEY_CUSTOMERS, JSON.stringify(customers))) {
+        notifyStorageQuotaFailure('data pelanggan');
+      }
     }, 250);
     return () => window.clearTimeout(timerId);
-  }, [customers, currentUser]);
+  }, [customers, currentUser, notifyStorageQuotaFailure]);
   useEffect(() => {
     if (!currentUser) return;
     if (storageSyncedKeysRef.current.delete(STORAGE_KEY_METERS)) return;
@@ -2554,39 +3716,50 @@ export default function App() {
     if (!currentUser) return;
     if (storageSyncedKeysRef.current.delete(STORAGE_KEY_TRANSACTIONS)) return;
     const timerId = window.setTimeout(() => {
-      safeSetLocalStorage(STORAGE_KEY_TRANSACTIONS, JSON.stringify(transactions));
+      if (!safeSetLocalStorage(STORAGE_KEY_TRANSACTIONS, JSON.stringify(transactions))) {
+        notifyStorageQuotaFailure('riwayat transaksi');
+      }
     }, 250);
     return () => window.clearTimeout(timerId);
-  }, [transactions, currentUser]);
+  }, [transactions, currentUser, notifyStorageQuotaFailure]);
   useEffect(() => {
     if (!currentUser) return;
     if (storageSyncedKeysRef.current.delete(STORAGE_KEY_REVISION_REQUESTS)) return;
     const timerId = window.setTimeout(() => {
-      safeSetLocalStorage(STORAGE_KEY_REVISION_REQUESTS, JSON.stringify(revisionRequests));
+      if (!safeSetLocalStorage(STORAGE_KEY_REVISION_REQUESTS, JSON.stringify(revisionRequests))) {
+        notifyStorageQuotaFailure('pengajuan revisi');
+      }
     }, 250);
     return () => window.clearTimeout(timerId);
-  }, [revisionRequests, currentUser]);
+  }, [revisionRequests, currentUser, notifyStorageQuotaFailure]);
   useEffect(() => {
     if (storageSyncedKeysRef.current.delete(STORAGE_KEY_SYNC)) return;
-    safeSetLocalStorage(STORAGE_KEY_SYNC, JSON.stringify(syncConfig));
-  }, [syncConfig]);
+    if (!safeSetLocalStorage(STORAGE_KEY_SYNC, JSON.stringify(syncConfig))) {
+      notifyStorageQuotaFailure('konfigurasi sinkronisasi');
+    }
+  }, [syncConfig, notifyStorageQuotaFailure]);
   useEffect(() => {
     if (!currentUser) return;
     if (storageSyncedKeysRef.current.delete(STORAGE_KEY_PERIOD_REPORTS)) return;
     const timerId = window.setTimeout(() => {
-      safeSetLocalStorage(STORAGE_KEY_PERIOD_REPORTS, JSON.stringify(periodReports));
+      if (!safeSetLocalStorage(STORAGE_KEY_PERIOD_REPORTS, JSON.stringify(periodReports))) {
+        notifyStorageQuotaFailure('arsip laporan');
+      }
     }, 250);
     return () => window.clearTimeout(timerId);
-  }, [periodReports, currentUser]);
+  }, [periodReports, currentUser, notifyStorageQuotaFailure]);
   useEffect(() => {
     if (!currentUser) return;
     if (storageSyncedKeysRef.current.delete(STORAGE_KEY_CHECKPOINT)) return;
     const timerId = window.setTimeout(() => {
-      if (checkpoint) safeSetLocalStorage(STORAGE_KEY_CHECKPOINT, JSON.stringify(checkpoint));
-      else { try { localStorage.removeItem(STORAGE_KEY_CHECKPOINT); } catch {} }
+      if (checkpoint) {
+        if (!safeSetLocalStorage(STORAGE_KEY_CHECKPOINT, JSON.stringify(checkpoint))) {
+          notifyStorageQuotaFailure('checkpoint cadangan');
+        }
+      } else { try { localStorage.removeItem(STORAGE_KEY_CHECKPOINT); } catch {} }
     }, 250);
     return () => window.clearTimeout(timerId);
-  }, [checkpoint, currentUser]);
+  }, [checkpoint, currentUser, notifyStorageQuotaFailure]);
 
   useEffect(() => {
     const handleStorageSync = (event: StorageEvent) => {
@@ -2601,7 +3774,10 @@ export default function App() {
           setDeadLetterCount(getDeadLetterCountForCurrentUser());
           return;
         }
-        if (event.key === STORAGE_KEY_CUSTOMERS && event.newValue === null) {
+        if (
+          (event.key === STORAGE_KEY_CUSTOMERS || event.key === STORAGE_KEY_CURRENT_USER) &&
+          event.newValue === null
+        ) {
           if (currentUserRef.current) {
             showToast('Sesi Anda telah keluar dari tab browser lain.', 'info', 'Logout Antar-Tab');
           }
@@ -2610,7 +3786,13 @@ export default function App() {
           setDeadLetterCount(0);
           setUnownedQueueCount(getUnownedOfflineQueueCount());
           clearPrivatePhotoCache();
-          try { sessionStorage.removeItem(STORAGE_KEY_CURRENT_USER); } catch {}
+          lastUsersFetchAtRef.current = 0;
+          sessionMetaRef.current = null;
+          pendingOrphanPhotoCleanupsRef.current.clear();
+          try {
+            localStorage.removeItem(STORAGE_KEY_CURRENT_USER);
+            sessionStorage.removeItem(STORAGE_KEY_CURRENT_USER);
+          } catch {}
           setCurrentUser(null);
           setUsers([]);
           setCustomers(INITIAL_CUSTOMERS);
@@ -2637,6 +3819,68 @@ export default function App() {
           return;
         }
         if (event.newValue === null) return;
+        if (event.key === STORAGE_KEY_CURRENT_USER) {
+          const parsedSession = parsePersistedSession(event.newValue, Date.now());
+          if (!parsedSession) return;
+          if (parsedSession.expired) {
+            if (currentUserRef.current) {
+              showToast('Sesi Anda telah berakhir di tab browser lain.', 'info', 'Sesi Berakhir');
+            }
+            setOfflineContext({ username: undefined });
+            setPendingSyncCount(0);
+            setDeadLetterCount(0);
+            setUnownedQueueCount(getUnownedOfflineQueueCount());
+            clearPrivatePhotoCache();
+            lastUsersFetchAtRef.current = 0;
+            sessionMetaRef.current = null;
+            pendingOrphanPhotoCleanupsRef.current.clear();
+            sessionEpochRef.current += 1;
+            appliedSyncSeqRef.current += 1;
+            setCurrentUser(null);
+            setUsers([]);
+            setActiveTab('dashboard');
+            return;
+          }
+          const prevUser = currentUserRef.current;
+          const nextUsername = parsedSession.user.username.trim().toLowerCase();
+          const prevUsername = (prevUser?.username || '').trim().toLowerCase();
+          sessionMetaRef.current = {
+            username: parsedSession.user.username,
+            token: parsedSession.user.token || '',
+            savedAt: parsedSession.savedAt ?? Date.now(),
+            expiresAt: parsedSession.expiresAt ?? (Date.now() + PERSISTED_SESSION_TTL_MS)
+          };
+          if (prevUsername && prevUsername === nextUsername) {
+            setCurrentUser(parsedSession.user);
+            return;
+          }
+          // Pergantian akun atau login dari tab lain: reset state yang terikat akun lama.
+          sessionEpochRef.current += 1;
+          appliedSyncSeqRef.current += 1;
+          lastUsersFetchAtRef.current = 0;
+          clearPrivatePhotoCache();
+          pendingOrphanPhotoCleanupsRef.current.clear();
+          latestMeterOpRef.current.clear();
+          customerMeterVersionRef.current.clear();
+          customerPaymentVersionRef.current.clear();
+          inFlightPaymentsRef.current.clear();
+          pendingOptimisticPaymentsRef.current.clear();
+          rolledBackTxIdsRef.current.clear();
+          pendingBalanceDraftRef.current = null;
+          setIsSubmittingPayment(false);
+          setOfflineContext({ username: parsedSession.user.username });
+          setPendingSyncCount(getPendingOfflineCountForCurrentUser());
+          setDeadLetterCount(getDeadLetterCountForCurrentUser());
+          setUnownedQueueCount(getUnownedOfflineQueueCount());
+          setCurrentUser(parsedSession.user);
+          setTargetCustomerId('');
+          setLastConfirmedPayment(null);
+          setActiveTab('dashboard');
+          if (prevUsername) {
+            showToast(`Sesi beralih ke akun "${parsedSession.user.namaLengkap}" dari tab browser lain.`, 'info', 'Akun Sesi Berubah');
+          }
+          return;
+        }
         const parsed = JSON.parse(event.newValue);
         switch (event.key) {
           case STORAGE_KEY_SETTINGS:
@@ -2715,18 +3959,35 @@ export default function App() {
     return () => window.removeEventListener('storage', handleStorageSync);
   }, [showToast]);
 
-  const handleAddCustomer = (newCustomer: Customer) => {
+  const handleAddCustomer = async (newCustomer: Customer) => {
     if (!requireAdminAction('penambahan pelanggan')) return;
     if (!requireWritableBackend('menambah pelanggan')) return;
-    setCustomers(prev => [...prev, newCustomer]);
+    const targetUpper = String(newCustomer.id || '').trim().toUpperCase();
+    const applySeqBefore = appliedSyncSeqRef.current;
+    const workingDraft = getBalanceDraft();
+    const existedCustomer = workingDraft.customers.some(c => String(c.id || '').trim().toUpperCase() === targetUpper);
+    const existedMeter = workingDraft.meterRecords.some(m => String(m.id || '').trim().toUpperCase() === targetUpper);
     const newMeterRecord: MeterRecord = {
       id: newCustomer.id, nama: newCustomer.nama, meterLalu: newCustomer.meterAwal, meterKini: newCustomer.meterAwal, pemakaian: 0,
       tarif: settings.tarifDefault, biayaAir: 0, tunggakanLalu: newCustomer.tunggakan, totalTagihan: newCustomer.tunggakan,
       status: newCustomer.tunggakan > 0 ? 'BELUM LUNAS' : 'BELUM INPUT', terbayar: 0, sisaTagihan: newCustomer.tunggakan, tanggalInput: formatTanggal(new Date())
     };
+    const opId = `add-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    latestMeterOpRef.current.set(targetUpper, opId);
+    const paymentVersionBefore = customerPaymentVersionRef.current.get(targetUpper) || 0;
+    if (pendingBalanceDraftRef.current) {
+      pendingBalanceDraftRef.current = {
+        ...pendingBalanceDraftRef.current,
+        customers: [...pendingBalanceDraftRef.current.customers, newCustomer],
+        meterRecords: [...pendingBalanceDraftRef.current.meterRecords, newMeterRecord]
+      };
+    }
+    setCustomers(prev => [...prev, newCustomer]);
     setMeterRecords(prev => [...prev, newMeterRecord]);
 
-    sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
+    const actionUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
+    const sessionEpochBefore = sessionEpochRef.current;
+    const result = await sendOrQueueActionWithResult(syncConfig.webAppUrl, currentUser?.token, {
       action: 'addCustomer',
       id: newCustomer.id,
       nama: newCustomer.nama,
@@ -2734,10 +3995,55 @@ export default function App() {
       tunggakan: newCustomer.tunggakan,
       status: newCustomer.status
     });
-    showCenterPopup('Pelanggan Ditambahkan', `${newCustomer.id} - ${newCustomer.nama}`);
+    const sameSession = isSameActiveAsyncSession(
+      sessionEpochBefore,
+      actionUsername,
+      sessionEpochRef.current,
+      currentUserRef.current?.username
+    );
+    if (!sameSession) return;
+    if ((result.status === 'failed' || result.status === 'rejected') && !result.authRequired) {
+      const rollbackStatus = resolveTargetedRollbackStatus({
+        isSameSession: sameSession,
+        applySeqBefore,
+        currentApplySeq: appliedSyncSeqRef.current,
+        expectedOpId: opId,
+        currentOpId: latestMeterOpRef.current.get(targetUpper),
+        expectedPaymentVersion: paymentVersionBefore,
+        currentPaymentVersion: customerPaymentVersionRef.current.get(targetUpper) || 0
+      });
+      if (rollbackStatus === 'ok') {
+        latestMeterOpRef.current.delete(targetUpper);
+        const addedIdSet = new Set([targetUpper]);
+        if (pendingBalanceDraftRef.current) {
+          pendingBalanceDraftRef.current = {
+            ...pendingBalanceDraftRef.current,
+            customers: existedCustomer
+              ? pendingBalanceDraftRef.current.customers
+              : removeAddedRecordsById(pendingBalanceDraftRef.current.customers, addedIdSet),
+            meterRecords: existedMeter
+              ? pendingBalanceDraftRef.current.meterRecords
+              : removeAddedRecordsById(pendingBalanceDraftRef.current.meterRecords, addedIdSet, m => Boolean(m.isRecorded))
+          };
+        }
+        if (!existedCustomer) {
+          setCustomers(prev => removeAddedRecordsById(prev, addedIdSet));
+        }
+        if (!existedMeter) {
+          setMeterRecords(prev => removeAddedRecordsById(prev, addedIdSet, m => Boolean(m.isRecorded)));
+        }
+      }
+    }
+    const feedback = resolveAdminWriteFeedback(result, {
+      syncedTitle: 'Pelanggan Ditambahkan',
+      syncedMessage: `${newCustomer.id} - ${newCustomer.nama}`,
+      queuedMessage: `${newCustomer.id} - ${newCustomer.nama} disimpan di antrean offline menunggu sinkronisasi.`
+    });
+    if (feedback.popup) showCenterPopup(feedback.popup.title, feedback.popup.message, feedback.popup.variant);
+    if (feedback.toast) showToast(feedback.toast.message, feedback.toast.type, feedback.toast.title);
   };
 
-  const handleBulkAddCustomers = (newCustomers: Customer[], replaceAll = false, confirmPhrase = '') => {
+  const handleBulkAddCustomers = async (newCustomers: Customer[], replaceAll = false, confirmPhrase = '') => {
     if (!requireAdminAction('impor pelanggan massal')) return;
     if (!requireWritableBackend('mengimpor pelanggan massal')) return;
     const cleanConfirmPhrase = String(confirmPhrase || '').trim();
@@ -2745,9 +4051,14 @@ export default function App() {
       showToast('Ketik frasa persis GANTI DATA MASTER untuk menggantikan seluruh data pelanggan.', 'error', 'Konfirmasi Diperlukan');
       return;
     }
+    if (replaceAll && (inFlightPaymentsRef.current.size > 0 || pendingOptimisticPaymentsRef.current.size > 0)) {
+      showToast('Masih ada transaksi pembayaran yang sedang diproses. Tunggu selesai sebelum mengganti seluruh data master.', 'error', 'Transaksi Sedang Berjalan');
+      return;
+    }
     const todayFormatted = formatTanggal(new Date());
+    const workingDraft = getBalanceDraft();
     const existingCustomerIds = new Set(
-      replaceAll ? [] : customers.map(c => String(c.id || '').trim().toUpperCase()).filter(Boolean)
+      replaceAll ? [] : workingDraft.customers.map(c => String(c.id || '').trim().toUpperCase()).filter(Boolean)
     );
     const seenIncomingIds = new Set<string>();
     const uniqueIncoming: Customer[] = [];
@@ -2784,7 +4095,7 @@ export default function App() {
     }
 
     const existingMeterIds = new Set(
-      replaceAll ? [] : meterRecords.map(m => String(m.id || '').trim().toUpperCase()).filter(Boolean)
+      replaceAll ? [] : workingDraft.meterRecords.map(m => String(m.id || '').trim().toUpperCase()).filter(Boolean)
     );
     const newMeters: MeterRecord[] = uniqueIncoming
       .filter(c => !existingMeterIds.has(c.id.toUpperCase()))
@@ -2794,39 +4105,152 @@ export default function App() {
         status: (c.tunggakan > 0 ? 'BELUM LUNAS' : 'BELUM INPUT') as MeterRecord['status'], terbayar: 0, sisaTagihan: c.tunggakan, tanggalInput: todayFormatted
       }));
 
-    const nextCustomers = replaceAll ? uniqueIncoming : [...customers, ...uniqueIncoming];
-    const nextMeters = replaceAll ? newMeters : [...meterRecords, ...newMeters];
+    const prevCustomers = workingDraft.customers;
+    const prevMeters = workingDraft.meterRecords;
+    const draftWasPresent = pendingBalanceDraftRef.current !== null;
+    const prevDraftSnapshot = pendingBalanceDraftRef.current;
+    const mutationSigBefore = captureBalanceMutationSignature(
+      customerMeterVersionRef.current,
+      customerPaymentVersionRef.current,
+      latestMeterOpRef.current
+    );
+    const addedCustomerIds = new Set(uniqueIncoming.map(c => c.id.toUpperCase()));
+    const addedMeterIds = new Set(newMeters.map(m => m.id.toUpperCase()));
+    const bulkOpId = `bulk-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const applySeqBefore = appliedSyncSeqRef.current;
+    latestBulkCustomerOpRef.current = bulkOpId;
+
+    let nextCustomers: Customer[];
+    let nextMeters: MeterRecord[];
+    if (replaceAll) {
+      nextCustomers = uniqueIncoming;
+      nextMeters = newMeters;
+    } else {
+      const mergedDraft = mergeBulkAppendIntoDraft(
+        workingDraft,
+        uniqueIncoming,
+        newMeters
+      );
+      pendingBalanceDraftRef.current = mergedDraft;
+      nextCustomers = mergedDraft.customers;
+      nextMeters = mergedDraft.meterRecords;
+    }
     setCustomers(nextCustomers);
     setMeterRecords(nextMeters);
 
     const versionField = serverDataVersionRef.current !== null
       ? { expectedDataVersion: serverDataVersionRef.current }
       : {};
-    if (replaceAll) {
-      sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
-        action: 'syncAllData',
-        mode: 'replace-master',
-        confirmPhrase: cleanConfirmPhrase,
-        ...versionField,
-        customers: nextCustomers,
-        meterRecords: nextMeters,
-        transactions,
-        settings
-      });
-    } else {
-      void sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
-        action: 'syncAllData',
-        mode: 'append-missing',
-        ...versionField,
-        customers: uniqueIncoming,
-        meterRecords: newMeters
-      });
+    const actionUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
+    const sessionEpochBefore = sessionEpochRef.current;
+    const bulkPayload = replaceAll
+      ? {
+          action: 'syncAllData',
+          mode: 'replace-master',
+          confirmPhrase: cleanConfirmPhrase,
+          ...versionField,
+          customers: nextCustomers,
+          meterRecords: nextMeters,
+          transactions: workingDraft.transactions,
+          settings
+        }
+      : {
+          action: 'syncAllData',
+          mode: 'append-missing',
+          ...versionField,
+          customers: uniqueIncoming,
+          meterRecords: newMeters
+        };
+    const result = await sendOrQueueActionWithResult(syncConfig.webAppUrl, currentUser?.token, bulkPayload);
+    const sameSession = isSameActiveAsyncSession(
+      sessionEpochBefore,
+      actionUsername,
+      sessionEpochRef.current,
+      currentUserRef.current?.username
+    );
+    if (!sameSession) return;
+    if ((result.status === 'failed' || result.status === 'rejected') && !result.authRequired) {
+      if (replaceAll) {
+        const draftUnchanged = draftWasPresent
+          ? (pendingBalanceDraftRef.current === prevDraftSnapshot || pendingBalanceDraftRef.current === null)
+          : pendingBalanceDraftRef.current === null;
+        const replaceRollbackStatus = evaluateReplaceMasterRollbackAllowed({
+          isSameSession: sameSession,
+          applySeqBefore,
+          currentApplySeq: appliedSyncSeqRef.current,
+          expectedOpId: bulkOpId,
+          currentOpId: latestBulkCustomerOpRef.current ?? undefined,
+          mutationSigBefore,
+          currentMutationSig: captureBalanceMutationSignature(
+            customerMeterVersionRef.current,
+            customerPaymentVersionRef.current,
+            latestMeterOpRef.current
+          ),
+          inFlightPaymentCount: inFlightPaymentsRef.current.size,
+          pendingOptimisticPaymentCount: pendingOptimisticPaymentsRef.current.size,
+          draftUnchanged
+        });
+        if (replaceRollbackStatus === 'ok') {
+          if (draftWasPresent) {
+            pendingBalanceDraftRef.current = prevDraftSnapshot;
+          }
+          setCustomers(prevCustomers);
+          setMeterRecords(prevMeters);
+        } else if (
+          canSafePullAfterSkippedRollback({
+            sameSession,
+            hasPendingOffline: hasPendingOfflineActions(),
+            hasInflight: hasInflightActions(),
+            inFlightPaymentCount: inFlightPaymentsRef.current.size,
+            pendingOptimisticPaymentCount: pendingOptimisticPaymentsRef.current.size,
+            rollbackStatus: replaceRollbackStatus
+          })
+        ) {
+          void pullLatestDataRef.current({ force: true, silent: true });
+        }
+      } else {
+        const rollbackStatus = resolveTargetedRollbackStatus({
+          isSameSession: sameSession,
+          applySeqBefore,
+          currentApplySeq: appliedSyncSeqRef.current,
+          expectedOpId: bulkOpId,
+          currentOpId: latestBulkCustomerOpRef.current ?? undefined
+        });
+        if (rollbackStatus === 'ok') {
+          if (pendingBalanceDraftRef.current) {
+            pendingBalanceDraftRef.current = {
+              ...pendingBalanceDraftRef.current,
+              customers: removeAddedRecordsById(pendingBalanceDraftRef.current.customers, addedCustomerIds),
+              meterRecords: removeAddedRecordsById(pendingBalanceDraftRef.current.meterRecords, addedMeterIds, m => Boolean(m.isRecorded))
+            };
+          }
+          setCustomers(prev => removeAddedRecordsById(prev, addedCustomerIds));
+          setMeterRecords(prev => removeAddedRecordsById(prev, addedMeterIds, m => Boolean(m.isRecorded)));
+        } else if (
+          canSafePullAfterSkippedRollback({
+            sameSession,
+            hasPendingOffline: hasPendingOfflineActions(),
+            hasInflight: hasInflightActions(),
+            inFlightPaymentCount: inFlightPaymentsRef.current.size,
+            pendingOptimisticPaymentCount: pendingOptimisticPaymentsRef.current.size,
+            rollbackStatus
+          })
+        ) {
+          void pullLatestDataRef.current({ force: true, silent: true });
+        }
+      }
     }
     const skipNote = skippedCount > 0 ? ` (${skippedCount} duplikat/tidak valid dilewati)` : '';
-    showCenterPopup('Impor Pelanggan Berhasil', `${uniqueIncoming.length} pelanggan berhasil diproses${skipNote}`);
+    const feedback = resolveAdminWriteFeedback(result, {
+      syncedTitle: 'Impor Pelanggan Berhasil',
+      syncedMessage: `${uniqueIncoming.length} pelanggan berhasil diproses${skipNote}`,
+      queuedMessage: `${uniqueIncoming.length} pelanggan disimpan di antrean offline menunggu sinkronisasi${skipNote}`
+    });
+    if (feedback.popup) showCenterPopup(feedback.popup.title, feedback.popup.message, feedback.popup.variant);
+    if (feedback.toast) showToast(feedback.toast.message, feedback.toast.type, feedback.toast.title);
   };
 
-  const handleUpdateCustomer = (updated: Customer, alasan: string) => {
+  const handleUpdateCustomer = async (updated: Customer, alasan: string) => {
     if (!requireAdminAction('perubahan data pelanggan')) return;
     if (!requireWritableBackend('mengubah data pelanggan')) return;
     const cleanAlasan = String(alasan || '').trim();
@@ -2906,13 +4330,16 @@ export default function App() {
     const nextCustomersDraft = workingDraft.customers.map(c =>
       String(c.id || '').trim().toUpperCase() === targetUpper ? normalizedCustomer : c
     );
+    const opId = `cust-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const applySeqBefore = appliedSyncSeqRef.current;
+    const paymentVersionBefore = customerPaymentVersionRef.current.get(targetUpper) || 0;
     pendingBalanceDraftRef.current = {
       customers: nextCustomersDraft,
       meterRecords: nextMetersDraft,
       transactions: workingDraft.transactions
     };
     bumpCustomerMeterVersion(targetUpper);
-    latestMeterOpRef.current.set(targetUpper, `cust-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+    latestMeterOpRef.current.set(targetUpper, opId);
 
     setCustomers(prev => prev.map(c => String(c.id || '').trim().toUpperCase() === targetUpper ? normalizedCustomer : c));
     setMeterRecords(prev => prev.map(m => {
@@ -2947,15 +4374,53 @@ export default function App() {
       }
       return m;
     }));
-    sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
+    const actionUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
+    const sessionEpochBefore = sessionEpochRef.current;
+    const result = await sendOrQueueActionWithResult(syncConfig.webAppUrl, currentUser?.token, {
       action: 'updateCustomer', id: normalizedCustomer.id, nama: normalizedCustomer.nama,
       meterAwal: normalizedCustomer.meterAwal, tunggakan: normalizedCustomer.tunggakan, status: normalizedCustomer.status,
       alasan: cleanAlasan
     });
-    showCenterPopup('Pelanggan Diperbarui', `${normalizedCustomer.id} - ${normalizedCustomer.nama}`);
+    const sameSession = isSameActiveAsyncSession(
+      sessionEpochBefore,
+      actionUsername,
+      sessionEpochRef.current,
+      currentUserRef.current?.username
+    );
+    if (!sameSession) return;
+    if ((result.status === 'failed' || result.status === 'rejected') && !result.authRequired) {
+      const rollbackStatus = resolveTargetedRollbackStatus({
+        isSameSession: sameSession,
+        applySeqBefore,
+        currentApplySeq: appliedSyncSeqRef.current,
+        expectedOpId: opId,
+        currentOpId: latestMeterOpRef.current.get(targetUpper),
+        expectedPaymentVersion: paymentVersionBefore,
+        currentPaymentVersion: customerPaymentVersionRef.current.get(targetUpper) || 0
+      });
+      if (rollbackStatus === 'ok') {
+        bumpCustomerMeterVersion(targetUpper);
+        if (pendingBalanceDraftRef.current) {
+          pendingBalanceDraftRef.current = {
+            ...pendingBalanceDraftRef.current,
+            customers: restoreSingleEntityInList(pendingBalanceDraftRef.current.customers, targetUpper, existingCustomer),
+            meterRecords: restoreSingleEntityInList(pendingBalanceDraftRef.current.meterRecords, targetUpper, existingMeter)
+          };
+        }
+        setCustomers(prev => restoreSingleEntityInList(prev, targetUpper, existingCustomer));
+        setMeterRecords(prev => restoreSingleEntityInList(prev, targetUpper, existingMeter));
+      }
+    }
+    const feedback = resolveAdminWriteFeedback(result, {
+      syncedTitle: 'Pelanggan Diperbarui',
+      syncedMessage: `${normalizedCustomer.id} - ${normalizedCustomer.nama}`,
+      queuedMessage: `${normalizedCustomer.id} - ${normalizedCustomer.nama} disimpan di antrean offline menunggu sinkronisasi.`
+    });
+    if (feedback.popup) showCenterPopup(feedback.popup.title, feedback.popup.message, feedback.popup.variant);
+    if (feedback.toast) showToast(feedback.toast.message, feedback.toast.type, feedback.toast.title);
   };
 
-  const handleDeleteCustomer = (id: string, options?: { force?: boolean; alasan?: string }) => {
+  const handleDeleteCustomer = async (id: string, options?: { force?: boolean; alasan?: string }) => {
     if (!requireAdminAction('penghapusan pelanggan')) return;
     if (!requireWritableBackend('menghapus pelanggan')) return;
     const targetUpper = id.trim().toUpperCase();
@@ -2972,8 +4437,20 @@ export default function App() {
       showToast('Pelanggan masih memiliki tunggakan, meter tercatat, atau transaksi aktif bulan ini. Gunakan hapus paksa dengan alasan minimal 15 karakter.', 'error', 'Penghapusan Diblokir');
       return;
     }
+    const deleteDraftSnapshot = getBalanceDraft();
+    const prevCustomerSnapshot = deleteDraftSnapshot.customers.find(c => String(c.id || '').trim().toUpperCase() === targetUpper);
+    const prevMeterSnapshot = deleteDraftSnapshot.meterRecords.find(m => String(m.id || '').trim().toUpperCase() === targetUpper);
+    const autoRejectedRequestIds = new Set(
+      revisionRequests
+        .filter(r => r.status === 'PENDING' && r.targetId.trim().toUpperCase() === targetUpper)
+        .map(r => r.idAjuan)
+    );
+    const applySeqBefore = appliedSyncSeqRef.current;
+    const paymentVersionBefore = customerPaymentVersionRef.current.get(targetUpper) || 0;
+    const deleteOpId = `del-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
     bumpCustomerMeterVersion(targetUpper);
-    latestMeterOpRef.current.delete(targetUpper);
+    latestMeterOpRef.current.set(targetUpper, deleteOpId);
     if (pendingBalanceDraftRef.current) {
       pendingBalanceDraftRef.current = {
         ...pendingBalanceDraftRef.current,
@@ -2997,12 +4474,65 @@ export default function App() {
           : r
       )
     );
-    sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
+    const actionUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
+    const sessionEpochBefore = sessionEpochRef.current;
+    const result = await sendOrQueueActionWithResult(syncConfig.webAppUrl, currentUser?.token, {
       action: 'deleteCustomer',
       id,
       ...(isForce ? { force: true, alasan: cleanAlasan } : {})
     });
-    showCenterPopup('Pelanggan Dihapus', target ? `${target.id} - ${target.nama}` : id);
+    const sameSession = isSameActiveAsyncSession(
+      sessionEpochBefore,
+      actionUsername,
+      sessionEpochRef.current,
+      currentUserRef.current?.username
+    );
+    if (!sameSession) return;
+    if ((result.status === 'failed' || result.status === 'rejected') && !result.authRequired) {
+      const rollbackStatus = resolveTargetedRollbackStatus({
+        isSameSession: sameSession,
+        applySeqBefore,
+        currentApplySeq: appliedSyncSeqRef.current,
+        expectedOpId: deleteOpId,
+        currentOpId: latestMeterOpRef.current.get(targetUpper),
+        expectedPaymentVersion: paymentVersionBefore,
+        currentPaymentVersion: customerPaymentVersionRef.current.get(targetUpper) || 0
+      });
+      if (rollbackStatus === 'ok') {
+        latestMeterOpRef.current.delete(targetUpper);
+        bumpCustomerMeterVersion(targetUpper);
+        if (pendingBalanceDraftRef.current) {
+          pendingBalanceDraftRef.current = {
+            ...pendingBalanceDraftRef.current,
+            customers: restoreSingleEntityInList(pendingBalanceDraftRef.current.customers, targetUpper, prevCustomerSnapshot),
+            meterRecords: restoreSingleEntityInList(pendingBalanceDraftRef.current.meterRecords, targetUpper, prevMeterSnapshot)
+          };
+        }
+        setCustomers(prev => restoreSingleEntityInList(prev, targetUpper, prevCustomerSnapshot));
+        setMeterRecords(prev => restoreSingleEntityInList(prev, targetUpper, prevMeterSnapshot));
+        if (autoRejectedRequestIds.size > 0) {
+          setRevisionRequests(prev =>
+            prev.map(r =>
+              autoRejectedRequestIds.has(r.idAjuan) &&
+              r.status === 'REJECTED' &&
+              r.catatanAdmin === 'Ditolak otomatis karena data pelanggan telah dihapus'
+                ? { ...r, status: 'PENDING', adminNama: undefined, adminTimestamp: undefined, catatanAdmin: undefined }
+                : r
+            )
+          );
+        }
+      }
+    } else if (latestMeterOpRef.current.get(targetUpper) === deleteOpId) {
+      latestMeterOpRef.current.delete(targetUpper);
+    }
+    const custLabel = target ? `${target.id} - ${target.nama}` : id;
+    const feedback = resolveAdminWriteFeedback(result, {
+      syncedTitle: 'Pelanggan Dihapus',
+      syncedMessage: custLabel,
+      queuedMessage: `Penghapusan ${custLabel} disimpan di antrean offline menunggu sinkronisasi.`
+    });
+    if (feedback.popup) showCenterPopup(feedback.popup.title, feedback.popup.message, feedback.popup.variant);
+    if (feedback.toast) showToast(feedback.toast.message, feedback.toast.type, feedback.toast.title);
   };
 
   const executeSaveMeter = async (id: string, meterKini: number, fotoMeter?: string, konfirmasiLonjakan = false) => {
@@ -3110,8 +4640,12 @@ export default function App() {
       resolvedFotoMeter !== oldFotoRef
     );
 
+    const saveActionId = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     const result = await sendOrQueueActionWithResult(syncConfig.webAppUrl, currentUser?.token, {
       action: 'saveMeter',
+      actionId: saveActionId,
       id,
       meterKini,
       periode: settings.periodeAktif,
@@ -3197,6 +4731,20 @@ export default function App() {
           )
         );
       }
+    }
+
+    // Jadwalkan pembersihan foto offline BARU pasca-commit React saat status === 'failed'
+    // (jangan hapus saat 'rejected' karena dead-letter LONJAKAN masih membutuhkan foto, dan jangan hapus oldFotoRef).
+    if (
+      result.status === 'failed' &&
+      resolvedFotoMeter &&
+      resolvedFotoMeter !== oldFotoRef &&
+      isOfflinePhotoRef(resolvedFotoMeter)
+    ) {
+      pendingOrphanPhotoCleanupsRef.current.set(resolvedFotoMeter.trim(), {
+        oldFotoRef,
+        status: result.status
+      });
     }
 
     if (result.status === 'failed' && !result.authRequired && result.code !== 'QUEUE_FULL') {
@@ -3319,6 +4867,26 @@ export default function App() {
     bumpCustomerPaymentVersion(targetUpper);
     setIsSubmittingPayment(true);
 
+    // T-01: sinkronkan pendingBalanceDraftRef agar mutasi / rollback satu tick melihat transaksi optimistik
+    const paymentCommitDraft = getBalanceDraft();
+    pendingBalanceDraftRef.current = {
+      transactions: [normalizedTx, ...paymentCommitDraft.transactions],
+      customers: paymentCommitDraft.customers.map(c =>
+        String(c.id || '').trim().toUpperCase() === targetUpper
+          ? { ...c, tunggakan: computedSisa, status: computedStatus }
+          : c
+      ),
+      meterRecords: paymentCommitDraft.meterRecords.map(m => {
+        if (String(m.id || '').trim().toUpperCase() === targetUpper) {
+          const mTotalTagihan = Math.max(Number(m.totalTagihan) || 0, (Number(m.biayaAir) || 0) + (Number(m.tunggakanLalu) || 0));
+          const mTerbayar = (Number(m.terbayar) || 0) + bayar;
+          const mSisa = Math.max(0, mTotalTagihan - mTerbayar);
+          return { ...m, totalTagihan: mTotalTagihan, terbayar: mTerbayar, sisaTagihan: mSisa, status: mSisa > 0 ? 'BELUM LUNAS' : (m.isRecorded ? 'LUNAS' : 'BELUM INPUT') };
+        }
+        return m;
+      })
+    };
+
     setTransactions(prev => [normalizedTx, ...prev]);
     setCustomers(prev => prev.map(c => String(c.id || '').trim().toUpperCase() === targetUpper ? { ...c, tunggakan: computedSisa, status: computedStatus } : c));
     setMeterRecords(prev => prev.map(m => {
@@ -3418,11 +4986,25 @@ export default function App() {
     const targetUpper = String(id || '').trim().toUpperCase();
     const cust = customers.find(c => String(c.id || '').trim().toUpperCase() === targetUpper);
     if (!cust) return;
+    const actionUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
+    const sessionEpochBefore = sessionEpochRef.current;
+    const applySeqBefore = appliedSyncSeqRef.current;
+    const isSameActiveSession = () =>
+      Boolean(actionUsername) &&
+      sessionEpochRef.current === sessionEpochBefore &&
+      (currentUserRef.current?.username || '').trim().toLowerCase() === actionUsername;
     const existingRec = meterRecords.find(m => String(m.id || '').trim().toUpperCase() === targetUpper);
     const oldFotoRef = existingRec?.fotoMeter;
     let resolvedFotoMeter = fotoMeter;
     if (fotoMeter && fotoMeter.startsWith('data:image/')) {
       resolvedFotoMeter = await saveOfflineMeterPhoto(fotoMeter, targetUpper);
+      // T-03: batalkan jika sesi berganti atau sinkronisasi cloud baru masuk saat menyimpan foto
+      if (!isSameActiveSession() || appliedSyncSeqRef.current !== applySeqBefore) {
+        if (resolvedFotoMeter && isOfflinePhotoRef(resolvedFotoMeter) && !isOfflinePhotoRefReferenced(resolvedFotoMeter)) {
+          void deleteOfflineMeterPhoto(resolvedFotoMeter);
+        }
+        return;
+      }
     }
     const dateStr = formatTanggal(new Date());
 
@@ -3463,9 +5045,11 @@ export default function App() {
       dateStr,
       reason
     });
+    const paymentVersionBefore = customerPaymentVersionRef.current.get(targetUpper) || 0;
+    const revOpId = `rev-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     pendingBalanceDraftRef.current = revisionResult.nextDraft;
     bumpCustomerMeterVersion(targetUpper);
-    latestMeterOpRef.current.set(targetUpper, `rev-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+    latestMeterOpRef.current.set(targetUpper, revOpId);
 
     setMeterRecords(prev => prev.map(m => {
       if (String(m.id || '').trim().toUpperCase() === targetUpper) {
@@ -3516,11 +5100,58 @@ export default function App() {
         isOfflinePhotoRef(oldFotoRef) &&
         (fotoMeter === '' || (fotoMeter !== undefined && resolvedFotoMeter !== oldFotoRef))
       );
-      void sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, { action: 'reviseMeter', actionId: requestId, id, meterKiniBaru: newMeterKini, meterKini: newMeterKini, meterLalu: newMeterLalu, alasan: reason, reason, petugas: petugas || currentUser?.namaLengkap || 'Admin', fotoMeter: resolvedFotoMeter, konfirmasiLonjakan }).then((ok) => {
-        if (ok && shouldCleanOldPhoto && oldFotoRef && !isOfflinePhotoRefReferenced(oldFotoRef)) {
-          void deleteOfflineMeterPhoto(oldFotoRef);
+      const result = await sendOrQueueActionWithResult(syncConfig.webAppUrl, currentUser?.token, { action: 'reviseMeter', actionId: requestId, id, meterKiniBaru: newMeterKini, meterKini: newMeterKini, meterLalu: newMeterLalu, alasan: reason, reason, petugas: petugas || currentUser?.namaLengkap || 'Admin', fotoMeter: resolvedFotoMeter, konfirmasiLonjakan });
+      if (result.status === 'synced' && shouldCleanOldPhoto && oldFotoRef && !isOfflinePhotoRefReferenced(oldFotoRef)) {
+        void deleteOfflineMeterPhoto(oldFotoRef);
+      }
+      const sameSession = isSameActiveSession();
+      if (!sameSession) return;
+      if ((result.status === 'failed' || result.status === 'rejected') && !result.authRequired) {
+        const rollbackStatus = resolveTargetedRollbackStatus({
+          isSameSession: sameSession,
+          applySeqBefore,
+          currentApplySeq: appliedSyncSeqRef.current,
+          expectedOpId: revOpId,
+          currentOpId: latestMeterOpRef.current.get(targetUpper),
+          expectedPaymentVersion: paymentVersionBefore,
+          currentPaymentVersion: customerPaymentVersionRef.current.get(targetUpper) || 0
+        });
+        if (rollbackStatus === 'ok') {
+          bumpCustomerMeterVersion(targetUpper);
+          if (pendingBalanceDraftRef.current) {
+            pendingBalanceDraftRef.current = {
+              ...pendingBalanceDraftRef.current,
+              meterRecords: restoreSingleEntityInList(pendingBalanceDraftRef.current.meterRecords, targetUpper, latestMeterForRevision),
+              customers: restoreSingleEntityInList(pendingBalanceDraftRef.current.customers, targetUpper, latestCustomerForRevision)
+            };
+          }
+          setMeterRecords(prev => restoreSingleEntityInList(prev, targetUpper, latestMeterForRevision));
+          setCustomers(prev => restoreSingleEntityInList(prev, targetUpper, latestCustomerForRevision));
         }
-      });
+        // Jadwalkan pembersihan foto offline BARU pasca-commit React hanya saat status === 'failed'
+        // (bukan 'rejected' karena dead-letter LONJAKAN masih butuh foto, dan jangan hapus oldFotoRef).
+        if (
+          result.status === 'failed' &&
+          resolvedFotoMeter &&
+          resolvedFotoMeter !== oldFotoRef &&
+          isOfflinePhotoRef(resolvedFotoMeter)
+        ) {
+          pendingOrphanPhotoCleanupsRef.current.set(resolvedFotoMeter.trim(), {
+            oldFotoRef,
+            status: result.status
+          });
+        }
+      }
+      if (!options?.silent) {
+        const feedback = resolveAdminWriteFeedback(result, {
+          syncedTitle: 'Revisi Meter Berhasil',
+          syncedMessage: `${cust.nama} • Meter Kini menjadi ${formatNumber(newMeterKini)} m³`,
+          queuedMessage: `${cust.nama} • Revisi meter disimpan di antrean offline menunggu sinkronisasi.`
+        });
+        if (feedback.popup) showCenterPopup(feedback.popup.title, feedback.popup.message, feedback.popup.variant);
+        if (feedback.toast) showToast(feedback.toast.message, feedback.toast.type, feedback.toast.title);
+      }
+      return;
     }
 
     if (!options?.silent) {
@@ -3601,9 +5232,16 @@ export default function App() {
     });
     if (!resetResult.applied) return;
 
+    const prevMeterSnapshot = workingDraft.meterRecords.find(
+      m => String(m.id || '').trim().toUpperCase() === targetUpper
+    );
+    const applySeqBefore = appliedSyncSeqRef.current;
+    const paymentVersionBefore = customerPaymentVersionRef.current.get(targetUpper) || 0;
+    const resetOpId = `reset-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
     pendingBalanceDraftRef.current = resetResult.nextDraft;
     bumpCustomerMeterVersion(targetUpper);
-    latestMeterOpRef.current.set(targetUpper, `reset-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+    latestMeterOpRef.current.set(targetUpper, resetOpId);
 
     setMeterRecords(prev => prev.map(m => {
       if (String(m.id || '').trim().toUpperCase() === targetUpper) {
@@ -3623,7 +5261,50 @@ export default function App() {
     }));
 
     if (!options?.skipRemote) {
-      sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, { action: 'resetMeter', id, alasan: reason, reason });
+      const actionUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
+      const sessionEpochBefore = sessionEpochRef.current;
+      void sendOrQueueActionWithResult(syncConfig.webAppUrl, currentUser?.token, { action: 'resetMeter', id, alasan: reason, reason }).then((result) => {
+        const sameSession = isSameActiveAsyncSession(
+          sessionEpochBefore,
+          actionUsername,
+          sessionEpochRef.current,
+          currentUserRef.current?.username
+        );
+        if (!sameSession) return;
+        if ((result.status === 'failed' || result.status === 'rejected') && !result.authRequired) {
+          const rollbackStatus = resolveTargetedRollbackStatus({
+            isSameSession: sameSession,
+            applySeqBefore,
+            currentApplySeq: appliedSyncSeqRef.current,
+            expectedOpId: resetOpId,
+            currentOpId: latestMeterOpRef.current.get(targetUpper),
+            expectedPaymentVersion: paymentVersionBefore,
+            currentPaymentVersion: customerPaymentVersionRef.current.get(targetUpper) || 0
+          });
+          if (rollbackStatus === 'ok') {
+            bumpCustomerMeterVersion(targetUpper);
+            if (pendingBalanceDraftRef.current) {
+              pendingBalanceDraftRef.current = {
+                ...pendingBalanceDraftRef.current,
+                meterRecords: restoreSingleEntityInList(pendingBalanceDraftRef.current.meterRecords, targetUpper, prevMeterSnapshot),
+                customers: restoreSingleEntityInList(pendingBalanceDraftRef.current.customers, targetUpper, cust)
+              };
+            }
+            setMeterRecords(prev => restoreSingleEntityInList(prev, targetUpper, prevMeterSnapshot));
+            setCustomers(prev => restoreSingleEntityInList(prev, targetUpper, cust));
+          }
+        }
+        if (!options?.silent) {
+          const feedback = resolveAdminWriteFeedback(result, {
+            syncedTitle: 'Catatan Meter Direset',
+            syncedMessage: `${cust.nama} dikembalikan ke Belum Input`,
+            queuedMessage: `Reset meter ${cust.nama} disimpan di antrean offline menunggu sinkronisasi.`
+          });
+          if (feedback.popup) showCenterPopup(feedback.popup.title, feedback.popup.message, feedback.popup.variant);
+          if (feedback.toast) showToast(feedback.toast.message, feedback.toast.type, feedback.toast.title);
+        }
+      });
+      return;
     }
     if (!options?.silent) {
       showCenterPopup('Catatan Meter Direset', `${cust.nama} dikembalikan ke Belum Input`);
@@ -3719,8 +5400,17 @@ export default function App() {
       dateStr
     });
     if (!revisionResult.applied) return;
+    const prevCustomerSnapshot = workingDraft.customers.find(
+      c => String(c.id || '').trim().toUpperCase() === targetId
+    );
+    const prevMeterSnapshot = workingDraft.meterRecords.find(
+      m => String(m.id || '').trim().toUpperCase() === targetId
+    );
+    const applySeqBefore = appliedSyncSeqRef.current;
+    const meterVersionBefore = customerMeterVersionRef.current.get(targetId) || 0;
     pendingBalanceDraftRef.current = revisionResult.nextDraft;
     bumpCustomerPaymentVersion(targetId);
+    const paymentVersionAfter = customerPaymentVersionRef.current.get(targetId) || 0;
 
     setTransactions(prev => prev.map(t => {
       if (String(t.noTransaksi || '').trim() === txKey) {
@@ -3754,7 +5444,9 @@ export default function App() {
         typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
           ? crypto.randomUUID()
           : `rev-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-      sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
+      const actionUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
+      const sessionEpochBefore = sessionEpochRef.current;
+      void sendOrQueueActionWithResult(syncConfig.webAppUrl, currentUser?.token, {
         action: 'revisePayment',
         actionId,
         noTransaksi: txKey,
@@ -3764,7 +5456,69 @@ export default function App() {
         keterangan: newKeterangan,
         alasan: cleanReason,
         allowClosedPeriod: Boolean(allowClosedPeriod)
+      }).then((result) => {
+        const sameSession = isSameActiveAsyncSession(
+          sessionEpochBefore,
+          actionUsername,
+          sessionEpochRef.current,
+          currentUserRef.current?.username
+        );
+        if (!sameSession) return;
+        if ((result.status === 'failed' || result.status === 'rejected') && !result.authRequired) {
+          const rollbackStatus = resolveTargetedRollbackStatus({
+            isSameSession: sameSession,
+            applySeqBefore,
+            currentApplySeq: appliedSyncSeqRef.current,
+            expectedPaymentVersion: paymentVersionAfter,
+            currentPaymentVersion: customerPaymentVersionRef.current.get(targetId) || 0,
+            expectedMeterVersion: meterVersionBefore,
+            currentMeterVersion: customerMeterVersionRef.current.get(targetId) || 0
+          });
+          const atomicRollback = applyAtomicPaymentMutationRollback({
+            rollbackStatus,
+            draft: pendingBalanceDraftRef.current,
+            transactions: transactionsRef.current,
+            customers: customersRef.current,
+            meterRecords: meterRecordsRef.current,
+            txKey,
+            previousTx: tx,
+            expectedRevisionLogId: logEntry.id,
+            targetCustomerUpper: targetId,
+            previousCustomer: prevCustomerSnapshot,
+            previousMeter: prevMeterSnapshot
+          });
+          if (atomicRollback.applied) {
+            bumpCustomerPaymentVersion(targetId);
+            if (pendingBalanceDraftRef.current) {
+              pendingBalanceDraftRef.current = atomicRollback.draft;
+            }
+            setTransactions(prev => restoreTransactionSnapshotInList(prev, txKey, tx, logEntry.id));
+            setCustomers(prev => restoreSingleEntityInList(prev, targetId, prevCustomerSnapshot));
+            setMeterRecords(prev => restoreSingleEntityInList(prev, targetId, prevMeterSnapshot));
+          } else if (
+            canSafePullAfterSkippedRollback({
+              sameSession,
+              hasPendingOffline: hasPendingOfflineActions(),
+              hasInflight: hasInflightActions(),
+              inFlightPaymentCount: inFlightPaymentsRef.current.size,
+              pendingOptimisticPaymentCount: pendingOptimisticPaymentsRef.current.size,
+              rollbackStatus
+            })
+          ) {
+            void pullLatestDataRef.current({ force: true, silent: true });
+          }
+        }
+        if (!options?.silent) {
+          const feedback = resolveAdminWriteFeedback(result, {
+            syncedTitle: 'Revisi Pembayaran Berhasil',
+            syncedMessage: `${tx.namaPelanggan}: ${formatRupiah(oldBayar)} ➔ ${formatRupiah(cleanNewBayar)}`,
+            queuedMessage: `Revisi pembayaran ${tx.namaPelanggan} disimpan di antrean offline menunggu sinkronisasi.`
+          });
+          if (feedback.popup) showCenterPopup(feedback.popup.title, feedback.popup.message, feedback.popup.variant);
+          if (feedback.toast) showToast(feedback.toast.message, feedback.toast.type, feedback.toast.title);
+        }
       });
+      return;
     }
 
     if (!options?.silent) {
@@ -3877,8 +5631,17 @@ export default function App() {
       dateStr
     });
     if (!cancelResult.applied) return;
+    const prevCustomerSnapshot = workingDraft.customers.find(
+      c => String(c.id || '').trim().toUpperCase() === targetCustomerUpper
+    );
+    const prevMeterSnapshot = workingDraft.meterRecords.find(
+      m => String(m.id || '').trim().toUpperCase() === targetCustomerUpper
+    );
+    const applySeqBefore = appliedSyncSeqRef.current;
+    const meterVersionBefore = customerMeterVersionRef.current.get(targetCustomerUpper) || 0;
     pendingBalanceDraftRef.current = cancelResult.nextDraft;
     bumpCustomerPaymentVersion(targetCustomerUpper);
+    const paymentVersionAfter = customerPaymentVersionRef.current.get(targetCustomerUpper) || 0;
 
     setTransactions(prev => prev.map(t => {
       if (String(t.noTransaksi || '').trim() === txKey) {
@@ -3906,13 +5669,77 @@ export default function App() {
     }));
 
     if (!options?.skipRemote) {
-      sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
+      const actionUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
+      const sessionEpochBefore = sessionEpochRef.current;
+      void sendOrQueueActionWithResult(syncConfig.webAppUrl, currentUser?.token, {
         action: 'cancelPayment',
         noTransaksi: txKey,
         alasan: cleanReason,
         reason: cleanReason,
         allowClosedPeriod: Boolean(allowClosedPeriod)
+      }).then((result) => {
+        const sameSession = isSameActiveAsyncSession(
+          sessionEpochBefore,
+          actionUsername,
+          sessionEpochRef.current,
+          currentUserRef.current?.username
+        );
+        if (!sameSession) return;
+        if ((result.status === 'failed' || result.status === 'rejected') && !result.authRequired) {
+          const rollbackStatus = resolveTargetedRollbackStatus({
+            isSameSession: sameSession,
+            applySeqBefore,
+            currentApplySeq: appliedSyncSeqRef.current,
+            expectedPaymentVersion: paymentVersionAfter,
+            currentPaymentVersion: customerPaymentVersionRef.current.get(targetCustomerUpper) || 0,
+            expectedMeterVersion: meterVersionBefore,
+            currentMeterVersion: customerMeterVersionRef.current.get(targetCustomerUpper) || 0
+          });
+          const atomicRollback = applyAtomicPaymentMutationRollback({
+            rollbackStatus,
+            draft: pendingBalanceDraftRef.current,
+            transactions: transactionsRef.current,
+            customers: customersRef.current,
+            meterRecords: meterRecordsRef.current,
+            txKey,
+            previousTx: tx,
+            expectedRevisionLogId: logEntry.id,
+            targetCustomerUpper,
+            previousCustomer: prevCustomerSnapshot,
+            previousMeter: prevMeterSnapshot
+          });
+          if (atomicRollback.applied) {
+            bumpCustomerPaymentVersion(targetCustomerUpper);
+            if (pendingBalanceDraftRef.current) {
+              pendingBalanceDraftRef.current = atomicRollback.draft;
+            }
+            setTransactions(prev => restoreTransactionSnapshotInList(prev, txKey, tx, logEntry.id));
+            setCustomers(prev => restoreSingleEntityInList(prev, targetCustomerUpper, prevCustomerSnapshot));
+            setMeterRecords(prev => restoreSingleEntityInList(prev, targetCustomerUpper, prevMeterSnapshot));
+          } else if (
+            canSafePullAfterSkippedRollback({
+              sameSession,
+              hasPendingOffline: hasPendingOfflineActions(),
+              hasInflight: hasInflightActions(),
+              inFlightPaymentCount: inFlightPaymentsRef.current.size,
+              pendingOptimisticPaymentCount: pendingOptimisticPaymentsRef.current.size,
+              rollbackStatus
+            })
+          ) {
+            void pullLatestDataRef.current({ force: true, silent: true });
+          }
+        }
+        if (!options?.silent) {
+          const feedback = resolveAdminWriteFeedback(result, {
+            syncedTitle: 'Transaksi Dibatalkan',
+            syncedMessage: `${tx.namaPelanggan} • ${formatRupiah(cancelResult.bayarToRevert)} dikembalikan ke tagihan`,
+            queuedMessage: `Pembatalan transaksi ${tx.namaPelanggan} disimpan di antrean offline menunggu sinkronisasi.`
+          });
+          if (feedback.popup) showCenterPopup(feedback.popup.title, feedback.popup.message, feedback.popup.variant);
+          if (feedback.toast) showToast(feedback.toast.message, feedback.toast.type, feedback.toast.title);
+        }
       });
+      return;
     }
     if (!options?.silent) {
       showCenterPopup(
@@ -4010,8 +5837,11 @@ export default function App() {
       status: 'PENDING'
     };
 
+    const applySeqBefore = appliedSyncSeqRef.current;
     setRevisionRequests(prev => [newReq, ...prev]);
-    void sendOrQueueAction(syncConfig.webAppUrl, currentUser.token, {
+    const actionUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
+    const sessionEpochBefore = sessionEpochRef.current;
+    void sendOrQueueActionWithResult(syncConfig.webAppUrl, currentUser.token, {
       action: 'submitRevisionRequest',
       idAjuan,
       tipe: newReq.tipe,
@@ -4021,8 +5851,29 @@ export default function App() {
       dataLama: cleanLama,
       dataBaru: cleanBaru,
       alasan: cleanAlasan
+    }).then((result) => {
+      const sameSession = isSameActiveAsyncSession(
+        sessionEpochBefore,
+        actionUsername,
+        sessionEpochRef.current,
+        currentUserRef.current?.username
+      );
+      if (!sameSession) return;
+      if (
+        (result.status === 'failed' || result.status === 'rejected') &&
+        !result.authRequired &&
+        appliedSyncSeqRef.current === applySeqBefore
+      ) {
+        setRevisionRequests(prev => prev.filter(r => !(r.idAjuan === idAjuan && r.status === 'PENDING')));
+      }
+      const feedback = resolveAdminWriteFeedback(result, {
+        syncedTitle: 'Pengajuan Terkirim',
+        syncedMessage: `Menunggu persetujuan Admin untuk ${newReq.namaPelanggan} (${newReq.targetId}).`,
+        queuedMessage: `Pengajuan untuk ${newReq.namaPelanggan} (${newReq.targetId}) disimpan di antrean offline menunggu sinkronisasi.`
+      });
+      if (feedback.popup) showCenterPopup(feedback.popup.title, feedback.popup.message, feedback.popup.variant);
+      if (feedback.toast) showToast(feedback.toast.message, feedback.toast.type, feedback.toast.title);
     });
-    showCenterPopup('Pengajuan Terkirim', `Menunggu persetujuan Admin untuk ${newReq.namaPelanggan} (${newReq.targetId}).`);
   };
 
   const applyApprovedRevisionLocally = (req: RevisionRequest, adminNama: string, cleanNote: string) => {
@@ -4059,7 +5910,7 @@ export default function App() {
     if (!requireAdminAction('persetujuan pengajuan revisi')) return;
     if (!requireWritableBackend('menyetujui pengajuan revisi')) return;
     const activeUrl = (syncConfig.webAppUrl || '').trim();
-    const hasRemote = Boolean(activeUrl && /^https?:\/\//i.test(activeUrl));
+    const hasRemote = isValidGasWebAppUrl(activeUrl);
     if (hasRemote && typeof navigator !== 'undefined' && !navigator.onLine) {
       showToast('Persetujuan pengajuan revisi membutuhkan koneksi internet aktif.', 'error', 'Sedang Offline');
       return;
@@ -4080,23 +5931,24 @@ export default function App() {
       return;
     }
 
-    const ok = await sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
+    const result = await sendOrQueueActionWithResult(syncConfig.webAppUrl, currentUser?.token, {
       action: 'approveRevisionRequest',
       idAjuan,
       catatanAdmin: cleanNote
     });
-    if (!ok) {
-      const wasQueued = loadOfflineQueue().some(
-        item => item.payload?.action === 'approveRevisionRequest' && item.payload?.idAjuan === idAjuan
-      );
-      if (wasQueued) {
+    if (result.status !== 'synced') {
+      if (result.status === 'queued') {
+        if (result.authRequired) return;
         applyApprovedRevisionLocally(req, adminNama, cleanNote);
-        showCenterPopup('Pengajuan Diantrekan', `Perubahan untuk ${req.namaPelanggan} (${req.targetId}) diterapkan lokal & menunggu sinkronisasi.`);
+        showCenterPopup('Pengajuan Diantrekan', `Perubahan untuk ${req.namaPelanggan} (${req.targetId}) diterapkan lokal & menunggu sinkronisasi.`, 'queued');
         return;
       }
       setRevisionRequests(prev =>
         prev.map(r => r.idAjuan === idAjuan ? { ...r, status: 'PENDING', adminNama: undefined, adminTimestamp: undefined, catatanAdmin: undefined } : r)
       );
+      if (!result.authRequired) {
+        showToast(result.message || 'Persetujuan pengajuan gagal dikirim ke server.', 'error', 'Gagal Menyetujui');
+      }
       void pullLatestDataRef.current({ force: true, silent: true });
       return;
     }
@@ -4110,7 +5962,7 @@ export default function App() {
     if (!requireAdminAction('penolakan pengajuan revisi')) return;
     if (!requireWritableBackend('menolak pengajuan revisi')) return;
     const activeUrl = (syncConfig.webAppUrl || '').trim();
-    const hasRemote = Boolean(activeUrl && /^https?:\/\//i.test(activeUrl));
+    const hasRemote = isValidGasWebAppUrl(activeUrl);
     if (hasRemote && typeof navigator !== 'undefined' && !navigator.onLine) {
       showToast('Penolakan pengajuan revisi membutuhkan koneksi internet aktif.', 'error', 'Sedang Offline');
       return;
@@ -4130,51 +5982,66 @@ export default function App() {
       return;
     }
 
-    const ok = await sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
+    const result = await sendOrQueueActionWithResult(syncConfig.webAppUrl, currentUser?.token, {
       action: 'rejectRevisionRequest',
       idAjuan,
       catatanAdmin: cleanNote
     });
-    if (!ok) {
-      const wasQueued = loadOfflineQueue().some(
-        item => item.payload?.action === 'rejectRevisionRequest' && item.payload?.idAjuan === idAjuan
-      );
-      if (wasQueued) {
-        showCenterPopup('Penolakan Diantrekan', `Penolakan untuk ${req.namaPelanggan} (${req.targetId}) diterapkan lokal & menunggu sinkronisasi.`);
+    if (result.status !== 'synced') {
+      if (result.status === 'queued') {
+        if (result.authRequired) return;
+        showCenterPopup('Penolakan Diantrekan', `Penolakan untuk ${req.namaPelanggan} (${req.targetId}) diterapkan lokal & menunggu sinkronisasi.`, 'queued');
         return;
       }
       setRevisionRequests(prev =>
         prev.map(r => r.idAjuan === idAjuan ? { ...r, status: 'PENDING', adminNama: undefined, adminTimestamp: undefined, catatanAdmin: undefined } : r)
       );
+      if (!result.authRequired) {
+        showToast(result.message || 'Penolakan pengajuan gagal dikirim ke server.', 'error', 'Gagal Menolak');
+      }
       void pullLatestDataRef.current({ force: true, silent: true });
       return;
     }
     showCenterPopup('Pengajuan Ditolak', `Pengajuan untuk ${req.namaPelanggan} (${req.targetId}) telah ditolak.`);
   };
 
-  const handleReconcileCash = (targetAmount: number, kategori: string, alasan: string) => {
-    if (!requireAdminAction('rekonsiliasi kas')) return;
-    if (!requireWritableBackend('menjalankan rekonsiliasi kas')) return;
+  const handleReconcileCash = async (
+    targetAmount: number,
+    kategori: string,
+    alasan: string,
+    konfirmasiSelisihBesar = false
+  ): Promise<{ ok: boolean; status?: 'synced' | 'queued' | 'rejected' | 'failed'; message?: string }> => {
+    if (!requireAdminAction('rekonsiliasi kas')) {
+      return { ok: false, status: 'failed', message: 'Akses rekonsiliasi kas khusus Admin.' };
+    }
+    if (!requireWritableBackend('menjalankan rekonsiliasi kas')) {
+      return { ok: false, status: 'failed', message: 'Backend Apps Script belum siap untuk menyimpan perubahan.' };
+    }
     const cleanTarget = Number(targetAmount);
-    if (!Number.isFinite(cleanTarget) || cleanTarget < 0) {
-      showToast('Jumlah kas fisik harus berupa angka nol atau lebih.', 'error', 'Nominal Tidak Valid');
-      return;
+    if (!Number.isSafeInteger(cleanTarget) || cleanTarget < 0) {
+      const msg = 'Total kas aktual (Tunai + Transfer) harus berupa bilangan bulat nol atau lebih.';
+      showToast(msg, 'error', 'Nominal Tidak Valid');
+      return { ok: false, status: 'failed', message: msg };
     }
     const cleanKategori = String(kategori || '').trim();
     const cleanAlasan = String(alasan || '').trim();
     if (cleanKategori.length < 2) {
-      showToast('Kategori selisih kas wajib dipilih.', 'error', 'Kategori Wajib');
-      return;
+      const msg = 'Kategori selisih kas wajib dipilih.';
+      showToast(msg, 'error', 'Kategori Wajib');
+      return { ok: false, status: 'failed', message: msg };
     }
     if (cleanAlasan.length < 10) {
-      showToast('Alasan penyesuaian kas wajib diisi minimal 10 karakter.', 'error', 'Alasan Terlalu Singkat');
-      return;
+      const msg = 'Alasan penyesuaian kas wajib diisi minimal 10 karakter.';
+      showToast(msg, 'error', 'Alasan Terlalu Singkat');
+      return { ok: false, status: 'failed', message: msg };
     }
     const periodTxs = filterTransactionsByPeriod(transactions, settings.periodeAktif)
       .filter(t => !t.isCancelled && !['REVISI METER', 'REVISI PEMBAYARAN'].includes(String(t.metode || '').toUpperCase()));
     const activeTotal = periodTxs.reduce((acc, t) => acc + (t.jumlahBayar || 0), 0);
     const adjustment = cleanTarget - activeTotal;
-    if (!Number.isFinite(adjustment) || adjustment === 0) return;
+    if (!Number.isFinite(adjustment) || adjustment === 0) {
+      return { ok: false, status: 'failed', message: 'Tidak ada selisih kas untuk disesuaikan.' };
+    }
 
     const rawBatasSelisih = settings.batasSelisihRekonsiliasi;
     const batasSelisih = typeof rawBatasSelisih === 'number' && Number.isFinite(rawBatasSelisih) && rawBatasSelisih >= 0
@@ -4182,12 +6049,14 @@ export default function App() {
       : 50000;
     const isOverSelisihLimit = Math.abs(adjustment) > batasSelisih;
     if (isOverSelisihLimit && cleanAlasan.length < 15) {
-      showToast(
-        `Selisih melebihi batas toleransi (${formatRupiah(batasSelisih)}). Alasan wajib diisi minimal 15 karakter.`,
-        'error',
-        'Selisih Melebihi Batas'
-      );
-      return;
+      const msg = `Selisih melebihi batas toleransi (${formatRupiah(batasSelisih)}). Alasan wajib diisi minimal 15 karakter.`;
+      showToast(msg, 'error', 'Selisih Melebihi Batas');
+      return { ok: false, status: 'failed', message: msg };
+    }
+    if (isOverSelisihLimit && konfirmasiSelisihBesar !== true) {
+      const msg = 'Centang konfirmasi selisih besar terlebih dahulu sebelum menyimpan.';
+      showToast(msg, 'error', 'Konfirmasi Diperlukan');
+      return { ok: false, status: 'failed', message: msg };
     }
 
     const now = new Date();
@@ -4214,8 +6083,17 @@ export default function App() {
       metode: 'PENYESUAIAN',
       kasir: petugas
     };
+    const applySeqBefore = appliedSyncSeqRef.current;
+    if (pendingBalanceDraftRef.current) {
+      pendingBalanceDraftRef.current = {
+        ...pendingBalanceDraftRef.current,
+        transactions: [adjustmentTx, ...pendingBalanceDraftRef.current.transactions]
+      };
+    }
     setTransactions(prev => [adjustmentTx, ...prev]);
-    sendOrQueueAction(syncConfig.webAppUrl, currentUser?.token, {
+    const actionUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
+    const sessionEpochBefore = sessionEpochRef.current;
+    const result = await sendOrQueueActionWithResult(syncConfig.webAppUrl, currentUser?.token, {
       action: 'reconcileCash',
       noTransaksi,
       targetKas: cleanTarget,
@@ -4223,9 +6101,48 @@ export default function App() {
       alasan: cleanAlasan,
       keterangan,
       petugas,
-      konfirmasiSelisihBesar: isOverSelisihLimit && cleanAlasan.length >= 15
+      konfirmasiSelisihBesar: isOverSelisihLimit && konfirmasiSelisihBesar === true
     });
-    showCenterPopup('Rekonsiliasi Kas Tersimpan', `Kas disesuaikan menuju ${formatRupiah(cleanTarget)}`);
+    const sameSession = isSameActiveAsyncSession(
+      sessionEpochBefore,
+      actionUsername,
+      sessionEpochRef.current,
+      currentUserRef.current?.username
+    );
+    if (!sameSession) {
+      return { ok: false, status: 'failed', message: 'Sesi pengguna berubah saat menyimpan rekonsiliasi.' };
+    }
+    if (
+      (result.status === 'failed' || result.status === 'rejected') &&
+      !result.authRequired &&
+      appliedSyncSeqRef.current === applySeqBefore
+    ) {
+      if (pendingBalanceDraftRef.current) {
+        pendingBalanceDraftRef.current = {
+          ...pendingBalanceDraftRef.current,
+          transactions: removeOptimisticTransactionById(pendingBalanceDraftRef.current.transactions, noTransaksi)
+        };
+      }
+      setTransactions(prev => removeOptimisticTransactionById(prev, noTransaksi));
+    }
+    const feedback = resolveAdminWriteFeedback(result, {
+      syncedTitle: 'Rekonsiliasi Kas Tersimpan',
+      syncedMessage: `Kas disesuaikan menuju ${formatRupiah(cleanTarget)}`,
+      queuedMessage: `Penyesuaian kas menuju ${formatRupiah(cleanTarget)} disimpan di antrean offline menunggu sinkronisasi.`
+    });
+    if (feedback.popup) showCenterPopup(feedback.popup.title, feedback.popup.message, feedback.popup.variant);
+    if (feedback.toast) showToast(feedback.toast.message, feedback.toast.type, feedback.toast.title);
+    if (result.status === 'synced') {
+      return { ok: true, status: 'synced', message: `Penyesuaian kas berhasil disimpan menuju ${formatRupiah(cleanTarget)}.` };
+    }
+    if (result.status === 'queued' && !result.authRequired) {
+      return { ok: true, status: 'queued', message: `Penyesuaian kas menuju ${formatRupiah(cleanTarget)} disimpan ke antrean offline menunggu sinkronisasi.` };
+    }
+    return {
+      ok: false,
+      status: result.status === 'rejected' ? 'rejected' : 'failed',
+      message: result.message || 'Gagal mencatat penyesuaian rekonsiliasi kas.'
+    };
   };
 
   const handleArchiveCurrentPeriod = () => {
@@ -4273,13 +6190,24 @@ export default function App() {
         showToast('Sesi login server tidak tersedia. Silakan login ulang secara online sebagai Admin.', 'warning', 'Sesi Diperlukan');
         return;
       }
-      const ok = await sendOrQueueAction(syncConfig.webAppUrl, currentUser.token, {
-        action: 'rolloverPeriod',
-        periodeSebelum: settings.periodeAktif,
-        periodeBaru: cleanNewPeriod
-      });
-      if (!ok) {
-        showToast('Tutup periode di server belum selesai atau ditolak. Periode lokal belum dimajukan.', 'warning', 'Tutup Periode Tertunda');
+      const rolloverRes = await sendOrQueueActionWithResult(
+        syncConfig.webAppUrl,
+        currentUser.token,
+        {
+          action: 'rolloverPeriod',
+          periodeSebelum: settings.periodeAktif,
+          periodeBaru: cleanNewPeriod
+        },
+        { allowQueue: false }
+      );
+      if (rolloverRes.status !== 'synced') {
+        if (!rolloverRes.authRequired) {
+          showToast(
+            rolloverRes.message || 'Tutup periode di server belum selesai atau ditolak. Periode lokal belum dimajukan.',
+            'warning',
+            'Tutup Periode Tertunda'
+          );
+        }
         return;
       }
     }
@@ -4319,8 +6247,16 @@ export default function App() {
   const handleOpenMeterModal = (customerId?: string) => { if (customerId) setTargetCustomerId(customerId); setActiveTab('input_meter'); };
   const handlePrintReceipt = (tx: PaymentTransaction) => { setActiveReceiptTx(tx); setIsReceiptModalOpen(true); };
   const handleDownloadSheet = async () => {
-    const { downloadGoogleSheetsTemplate } = await import('./utils/sheetGenerator');
-    await downloadGoogleSheetsTemplate(settings, customers, meterRecords, transactions);
+    try {
+      const { downloadGoogleSheetsTemplate } = await import('./utils/sheetGenerator');
+      await downloadGoogleSheetsTemplate(settings, customers, meterRecords, transactions);
+    } catch {
+      showToast(
+        'Modul ekspor template Excel gagal dimuat atau diproses. Pastikan koneksi tersedia lalu coba lagi.',
+        'error',
+        'Export Template Gagal'
+      );
+    }
   };
 
   const buildLatestCheckpoint = (): CheckpointSnapshot => ({
@@ -4335,18 +6271,25 @@ export default function App() {
     return `BACKUP_SEBELUM_RESET_AMS_${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}_${pad(date.getHours())}-${pad(date.getMinutes())}.json`;
   };
 
-  const triggerJsonBackupDownload = (fileName?: string, updateCheckpoint = false): string => {
+  const triggerJsonBackupDownload = (fileName?: string, updateCheckpoint = false, includeSyncUrl = false): string => {
     const latestSnapshot = buildLatestCheckpoint();
     if (updateCheckpoint) {
       setCheckpoint(latestSnapshot);
     }
+    const backupSyncConfig = (() => {
+      const sc = latestSnapshot.syncConfig;
+      if (!sc) return undefined;
+      if (includeSyncUrl) return sc;
+      const { webAppUrl: _omittedWebAppUrl, ...safeSyncConfig } = sc;
+      return { ...safeSyncConfig, webAppUrl: '' };
+    })();
     const backupData = {
       settings: latestSnapshot.settings,
       customers: latestSnapshot.customers,
       meterRecords: latestSnapshot.meterRecords,
       transactions: latestSnapshot.transactions,
       periodReports: latestSnapshot.periodReports,
-      syncConfig: latestSnapshot.syncConfig,
+      syncConfig: backupSyncConfig,
       exportedAt: latestSnapshot.savedAt
     };
     const periodSlug = (latestSnapshot.settings.periodeAktif || 'Backup').replace(/\s+/g, '_');
@@ -4364,22 +6307,79 @@ export default function App() {
     return resolvedName;
   };
 
-  const handleExportJson = () => {
-    triggerJsonBackupDownload(undefined, true);
-    showToast('File JSON cadangan berhasil diunduh.', 'success', 'Export Sukses');
+  const handleExportJson = (includeSyncUrl = false) => {
+    triggerJsonBackupDownload(undefined, true, includeSyncUrl);
+    showToast(
+      includeSyncUrl
+        ? 'File JSON cadangan (termasuk URL koneksi Apps Script) berhasil diunduh.'
+        : 'File JSON cadangan berhasil diunduh tanpa URL koneksi Apps Script.',
+      'success',
+      'Export Sukses'
+    );
   };
 
   const handleImportJson = (rawInput: string) => {
     if (!requireAdminAction('impor data JSON')) return;
     if (!requireWritableBackend('mengimpor data JSON')) return;
+    const MAX_IMPORT_JSON_CHARS = 5_000_000;
+    if (rawInput.length > MAX_IMPORT_JSON_CHARS) {
+      showToast('Ukuran file JSON melebihi batas maksimal 5 MB.', 'error', 'Ukuran Terlalu Besar');
+      return;
+    }
+    const isNonNegFinite = (val: unknown): val is number =>
+      typeof val === 'number' && Number.isFinite(val) && val >= 0;
     try {
       const cleaned = rawInput.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
       const data = JSON.parse(cleaned);
       if (data && Array.isArray(data.customers) && data.settings && typeof data.settings === 'object') {
-        const normalizedSettings: SystemSettings = { ...INITIAL_SETTINGS, ...data.settings, periodeAktif: formatPeriode(data.settings.periodeAktif) || INITIAL_SETTINGS.periodeAktif };
-        const incomingMeters = Array.isArray(data.meterRecords) ? data.meterRecords : [];
+        const rawTarif = data.settings.tarifDefault;
+        if (rawTarif !== undefined && !(typeof rawTarif === 'number' && Number.isFinite(rawTarif) && rawTarif > 0)) {
+          showToast('Nilai tarifDefault pada file JSON tidak valid (harus angka positif).', 'error', 'Format Salah');
+          return;
+        }
+        const normalizedSettings: SystemSettings = {
+          ...INITIAL_SETTINGS,
+          ...data.settings,
+          tarifDefault: rawTarif !== undefined ? rawTarif : INITIAL_SETTINGS.tarifDefault,
+          periodeAktif: formatPeriode(data.settings.periodeAktif) || INITIAL_SETTINGS.periodeAktif
+        };
+        let invalidSkipped = 0;
+        const cleanCustomers: Customer[] = [];
+        for (const rawCust of data.customers as unknown[]) {
+          if (!rawCust || typeof rawCust !== 'object') {
+            invalidSkipped += 1;
+            continue;
+          }
+          const c = rawCust as Customer;
+          const id = String(c.id || '').trim();
+          const nama = String(c.nama || '').trim();
+          if (!id || !nama || !isNonNegFinite(c.meterAwal) || !isNonNegFinite(c.tunggakan)) {
+            invalidSkipped += 1;
+            continue;
+          }
+          cleanCustomers.push({ ...c, id, nama });
+        }
+        if (cleanCustomers.length === 0 && data.customers.length > 0) {
+          showToast('Tidak ada data pelanggan valid di dalam file JSON.', 'error', 'Format Salah');
+          return;
+        }
+        const rawMeters = Array.isArray(data.meterRecords) ? data.meterRecords : [];
+        const incomingMeters: MeterRecord[] = [];
+        for (const rawM of rawMeters as unknown[]) {
+          if (!rawM || typeof rawM !== 'object') {
+            invalidSkipped += 1;
+            continue;
+          }
+          const m = rawM as MeterRecord;
+          const id = String(m.id || '').trim();
+          if (!id || !isNonNegFinite(m.meterLalu) || (m.meterKini !== null && m.meterKini !== undefined && !isNonNegFinite(m.meterKini))) {
+            invalidSkipped += 1;
+            continue;
+          }
+          incomingMeters.push({ ...m, id });
+        }
         const reconciled = reconcileBalancesByCustomerAuthority({
-          customers: data.customers,
+          customers: cleanCustomers,
           meterRecords: incomingMeters,
           defaultTarif: normalizedSettings.tarifDefault,
           createMissingMeters: true
@@ -4403,10 +6403,16 @@ export default function App() {
           const seenTxNos = new Set<string>();
           const cleanTxs: PaymentTransaction[] = [];
           for (const rawTx of data.transactions as PaymentTransaction[]) {
-            if (!rawTx || typeof rawTx !== 'object') continue;
+            if (!rawTx || typeof rawTx !== 'object') {
+              invalidSkipped += 1;
+              continue;
+            }
             const txNo = String(rawTx.noTransaksi || '').trim();
             const txKey = txNo.toUpperCase();
-            if (!txNo || seenTxNos.has(txKey)) continue;
+            if (!txNo || seenTxNos.has(txKey) || !isNonNegFinite(rawTx.jumlahBayar)) {
+              invalidSkipped += 1;
+              continue;
+            }
             seenTxNos.add(txKey);
             cleanTxs.push({ ...rawTx, noTransaksi: txNo, tanggal: formatTanggal(rawTx.tanggal) || rawTx.tanggal });
           }
@@ -4428,18 +6434,21 @@ export default function App() {
         }
         if (data.syncConfig && typeof data.syncConfig === 'object') {
           const currentActiveUrl = (syncConfig.webAppUrl || '').trim();
+          const importedUrl = typeof data.syncConfig.webAppUrl === 'string' ? data.syncConfig.webAppUrl.trim() : '';
+          const safeImportedUrl = isValidGasWebAppUrl(importedUrl) ? importedUrl : '';
           const restoredSyncConfig = {
             ...data.syncConfig,
-            webAppUrl: currentActiveUrl ? syncConfig.webAppUrl : (data.syncConfig.webAppUrl || '')
+            webAppUrl: currentActiveUrl ? syncConfig.webAppUrl : safeImportedUrl
           };
           setSyncConfig(restoredSyncConfig);
           safeSetLocalStorage(STORAGE_KEY_SYNC, JSON.stringify(restoredSyncConfig));
         }
         setTargetCustomerId('');
         setPendingLocalRestore(true);
-        const dupNote = dupSkipped > 0 ? `, ${dupSkipped} duplikat/tidak valid dilewati` : '';
+        const totalSkipped = dupSkipped + invalidSkipped;
+        const skippedNote = totalSkipped > 0 ? `, ${totalSkipped} duplikat/tidak valid dilewati` : '';
         showToast(
-          `Data berhasil dipulihkan ke penyimpanan lokal (${reconciledCustomers.length} pelanggan${dupNote}). Sinkronisasi otomatis dijeda agar data lokal tidak tertimpa. Buka menu Sinkronisasi untuk memilih "Kirim ke Spreadsheet" atau "Tarik Data Server".`,
+          `Data berhasil dipulihkan ke penyimpanan lokal (${reconciledCustomers.length} pelanggan${skippedNote}). Sinkronisasi otomatis dijeda agar data lokal tidak tertimpa. Buka menu Sinkronisasi untuk memilih "Kirim ke Spreadsheet" atau "Tarik Data Server".`,
           'info',
           'Pemulihan Lokal Sukses'
         );
@@ -4457,7 +6466,16 @@ export default function App() {
     }
 
     const activeUrl = (syncConfig.webAppUrl || '').trim();
-    const hasRemote = Boolean(activeUrl && /^https?:\/\//i.test(activeUrl));
+    const hasRemote = isValidGasWebAppUrl(activeUrl);
+    const sessionEpochBefore = sessionEpochRef.current;
+    const actionUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
+    const isSameSession = () =>
+      isSameActiveAsyncSession(
+        sessionEpochBefore,
+        actionUsername,
+        sessionEpochRef.current,
+        currentUserRef.current?.username
+      );
 
     let backupFileName = '';
     if (!hasRemote) {
@@ -4482,12 +6500,15 @@ export default function App() {
             passwordHash: storedHash
           };
       const isLocalMatch = await verifyLocalUserPassword(adminPassword, candidateUser);
+      if (!isSameSession()) {
+        return { success: false, message: 'Sesi telah berubah. Reset lokal dibatalkan.' };
+      }
 
       if (!isLocalMatch) {
         return { success: false, message: deniedMsg };
       }
       // Unduh cadangan JSON sebelum data lokal dihapus
-      backupFileName = triggerJsonBackupDownload(formatResetBackupFilename(), false);
+      backupFileName = triggerJsonBackupDownload(formatResetBackupFilename(), false, true);
     } else {
       if (!requireWritableBackend('mereset data sistem')) {
         return { success: false, message: 'Backend Apps Script perlu diperbarui ke versi terbaru.' };
@@ -4500,22 +6521,29 @@ export default function App() {
         return { success: false, message: 'Sesi login tidak aktif. Silakan login ulang terlebih dahulu.' };
       }
       // Unduh cadangan JSON SEBELUM permintaan reset menghapus data di server & perangkat
-      backupFileName = triggerJsonBackupDownload(formatResetBackupFilename(), false);
+      backupFileName = triggerJsonBackupDownload(formatResetBackupFilename(), false, true);
       try {
-        const res = await fetch(activeUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({
-            action: 'resetAllData',
-            sessionToken,
-            adminUsername: currentUser.username,
-            adminPassword
-          })
-        });
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`);
+        const { ok, status, data: resData } = await fetchJsonWithTimeout<any>(
+          activeUrl,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({
+              action: 'resetAllData',
+              sessionToken,
+              adminUsername: currentUser.username,
+              adminPassword
+            })
+          },
+          FETCH_TIMEOUT_MS.long,
+          { requireOk: true }
+        );
+        if (!isSameSession()) {
+          return { success: false, message: 'Sesi telah berubah. Pembersihan data lokal dibatalkan.' };
         }
-        const resData = await res.json();
+        if (!ok) {
+          throw new Error(`HTTP ${status}`);
+        }
         if (resData && resData.authRequired) {
           window.dispatchEvent(new Event('auth-expired'));
           return { success: false, message: resData.message || 'Sesi login telah berakhir. Silakan login kembali.' };
@@ -4529,8 +6557,17 @@ export default function App() {
         pendingVersionPullRef.current = false;
         lastPullTimestampRef.current = Date.now();
       } catch (err: any) {
-        return { success: false, message: `Gagal koneksi ke server: ${err?.message || 'periksa internet Anda.'}` };
+        return {
+          success: false,
+          message: err?.name === 'AbortError'
+            ? 'Waktu tunggu habis saat mereset data (30 detik). Periksa status server sebelum mengulang.'
+            : `Gagal koneksi ke server: ${err?.message || 'periksa internet Anda.'}`
+        };
       }
+    }
+
+    if (!isSameSession()) {
+      return { success: false, message: 'Sesi telah berubah. Pembersihan data lokal dibatalkan.' };
     }
 
     try {
@@ -4622,9 +6659,41 @@ export default function App() {
     </div>
   ) : null;
 
+  const swUpdateBanner = swUpdateAvailable ? (
+    <div
+      role="status"
+      className="w-full bg-cyan-950/95 border-b border-cyan-500/60 text-cyan-100 px-4 sm:px-6 py-2.5"
+    >
+      <div className="w-full max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-2.5 text-xs">
+        <p className="leading-snug">
+          <strong className="font-bold text-cyan-200">Versi aplikasi baru tersedia.</strong>{' '}
+          Muat ulang saat pekerjaan Anda selesai untuk mengaktifkan pembaruan.
+        </p>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setSwUpdateAvailable(false)}
+            className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-semibold transition-colors"
+          >
+            Nanti
+          </button>
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new Event('ams-sw-apply-update'))}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-bold transition-colors"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Muat Ulang</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  ) : null;
+
   if (!currentUser) {
     return (
       <div className="min-h-screen flex flex-col bg-slate-950">
+        {swUpdateBanner}
         {outdatedBackendBanner}
         <div className="flex-1">
           <LoginView
@@ -4647,6 +6716,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans">
       <div className="sticky top-0 z-40">
+        {swUpdateBanner}
         {outdatedBackendBanner}
         {deadLetterCount > 0 && (
           <div
@@ -4664,9 +6734,19 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
-                  clearOfflineDeadLetters();
-                  setDeadLetterCount(getDeadLetterCountForCurrentUser());
-                  void pullLatestDataFromCloud({ force: true, silent: false });
+                  const deadItems = getDeadLettersForCurrentUser();
+                  const summary = formatDeadLetterSummary(deadItems);
+                  requestConfirm(
+                    'Konfirmasi Hapus Daftar Aksi Ditolak',
+                    `Tindakan ini akan menghapus ${deadItems.length || deadLetterCount} catatan aksi offline yang ditolak (beserta foto yatim terkait) lalu menarik ulang data terbaru dari server.\n\n${summary}`,
+                    () => {
+                      clearOfflineDeadLetters();
+                      setDeadLetterCount(getDeadLetterCountForCurrentUser());
+                      void pullLatestDataFromCloud({ force: true, silent: false });
+                    },
+                    'Hapus & Tarik Ulang',
+                    true
+                  );
                 }}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold shrink-0 transition-colors"
               >

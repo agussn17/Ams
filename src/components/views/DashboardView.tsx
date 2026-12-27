@@ -181,9 +181,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const lunasPercentage = totalPelanggan > 0 ? Math.round((lunasCount / totalPelanggan) * 100) : 0;
 
-  const overdueCustomers = [...customersWithSyncedDebt]
-    .filter(c => c.tunggakan > 0)
-    .sort((a, b) => b.tunggakan - a.tunggakan);
+  const overdueCustomers = useMemo(
+    () =>
+      [...customersWithSyncedDebt]
+        .filter(c => c.tunggakan > 0)
+        .sort((a, b) => b.tunggakan - a.tunggakan),
+    [customersWithSyncedDebt]
+  );
 
   const unrecordedCustomers = useMemo(
     () => customersWithSyncedDebt.filter(c => !meterMap.get(String(c.id || '').trim().toUpperCase())?.isRecorded),

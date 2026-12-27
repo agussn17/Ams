@@ -1,17 +1,13 @@
 import ExcelJS from 'exceljs';
 import { Customer, MeterRecord, PaymentTransaction, SystemSettings } from '../types';
-import { formatPeriode, formatTanggal, isRevisionLogMethod } from './formatters';
+import { formatPeriode, formatTanggal, isRevisionLogMethod, sanitizeSpreadsheetFormulaValue } from './formatters';
 import { filterTransactionsByPeriod } from './periodReports';
 
 function sanitizeExcelCell(value: unknown): string | number | boolean | null {
   if (value === null || value === undefined) return '';
   if (typeof value === 'number' || typeof value === 'boolean') return value;
   const str = String(value);
-  if (!str) return str;
-  if (/^[=+\-@\t\r]/.test(str)) {
-    return `'${str}`;
-  }
-  return str;
+  return sanitizeSpreadsheetFormulaValue(str);
 }
 
 function sanitizeExcelRows(rows: unknown[][]): (string | number | boolean | null)[][] {
@@ -23,7 +19,8 @@ function appendWorksheet(
   name: string,
   rows: unknown[][],
   colWidths?: number[],
-  colNumFormats?: Record<number, string>
+  colNumFormats?: Record<number, string>,
+  firstDataRow = 5
 ): ExcelJS.Worksheet {
   const ws = wb.addWorksheet(name);
   const safeRows = sanitizeExcelRows(rows);
@@ -35,7 +32,7 @@ function appendWorksheet(
   }
   if (colNumFormats) {
     ws.eachRow((row, rowNumber) => {
-      if (rowNumber < 5) return;
+      if (rowNumber < firstDataRow) return;
       Object.entries(colNumFormats).forEach(([colStr, fmt]) => {
         const colIdx = Number(colStr);
         if (Number.isInteger(colIdx) && colIdx >= 1) {
@@ -110,7 +107,7 @@ export async function downloadGoogleSheetsTemplate(
       c.status
     ]);
   });
-  appendWorksheet(wb, 'DATA PELANGGAN', pelangganRows);
+  appendWorksheet(wb, 'DATA PELANGGAN', pelangganRows, undefined, { 3: '#,##0', 4: '"Rp "#,##0' }, 2);
 
   // 3. INPUT METER (11 kolom: A:K termasuk LINK FOTO)
   const inputMeterRows: unknown[][] = [
@@ -131,7 +128,7 @@ export async function downloadGoogleSheetsTemplate(
       m.fotoUrl || ''
     ]);
   });
-  appendWorksheet(wb, 'INPUT METER', inputMeterRows);
+  appendWorksheet(wb, 'INPUT METER', inputMeterRows, undefined, { 3: '#,##0', 4: '#,##0', 5: '#,##0', 6: '"Rp "#,##0', 7: '"Rp "#,##0', 8: '"Rp "#,##0', 9: '"Rp "#,##0' }, 2);
 
   // 4. PEMBAYARAN
   // Kolom: No Transaksi, Tanggal, ID Pelanggan, Nama Pelanggan, Total Tagihan, Jumlah Bayar, Sisa Tunggakan, Status Pembayaran, Keterangan / Kasir
@@ -151,7 +148,7 @@ export async function downloadGoogleSheetsTemplate(
       t.isCancelled ? `Dibatalkan: ${t.cancelReason || t.keterangan}` : `${t.keterangan} (${t.kasir})`
     ]);
   });
-  appendWorksheet(wb, 'PEMBAYARAN', pembayaranRows);
+  appendWorksheet(wb, 'PEMBAYARAN', pembayaranRows, undefined, { 5: '"Rp "#,##0', 6: '"Rp "#,##0', 7: '"Rp "#,##0' }, 2);
 
   // 5. LAPORAN
   const laporanRows: unknown[][] = [
@@ -203,10 +200,10 @@ export async function downloadGoogleSheetsTemplate(
       formatTanggal(t.tanggal),
       '',
       t.isCancelled ? `Dibatalkan: ${t.cancelReason || t.keterangan}` : (t.keterangan || ''),
-      t.kasir || ''
+      ''
     ]);
   });
-  appendWorksheet(wb, 'RIWAYAT PEMBAYARAN', riwayatRows);
+  appendWorksheet(wb, 'RIWAYAT PEMBAYARAN', riwayatRows, undefined, { 5: '"Rp "#,##0', 6: '"Rp "#,##0' }, 2);
 
   // 7. SETTING (baris 1-9)
   const settingRows: unknown[][] = [

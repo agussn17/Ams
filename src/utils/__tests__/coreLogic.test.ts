@@ -1,25 +1,31 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { extractDriveFileId, formatPeriode, formatTanggal, isSafeMeterPhotoRef, isValidGasWebAppUrl } from '../formatters';
-import { hashPasswordLocal, hashPasswordSha256, validateNewPassword, verifyLocalUserPassword } from '../auth';
+import { extractDriveFileId, formatPeriode, formatTanggal, isSafeMeterPhotoRef, isValidGasWebAppUrl, sanitizeSpreadsheetFormulaValue } from '../formatters';
+import { hashPasswordLocal, hashPasswordSha256, normalizeUserRole, validateNewPassword, verifyLocalUserPassword } from '../auth';
+import { parseCashReconciliationInput, summarizeCashBreakdown } from '../../components/modals/CashReconciliationModal';
 import { periodNameToKey, reconstructReportForMonthKey, shiftMonthKey } from '../periodReports';
 import {
   classifyOfflineOwner,
   clearOfflineDeadLetters,
   clearOfflineQueue,
   flushOfflineActions,
+  formatDeadLetterSummary,
   getDeadLetterCountForCurrentUser,
+  getDeadLettersForCurrentUser,
   getPendingOfflineCountForCurrentUser,
   getReferencedOfflinePhotoRefs,
   getUnownedOfflineQueueCount,
   hasAnyPendingOfflineActions,
   hasPendingOfflineActions,
   isOfflinePhotoRefReferenced,
+  HTTP_RETRY_BACKOFF_MS,
   loadDeadLetters,
   loadOfflineQueue,
+  MAX_HTTP_4XX_ATTEMPTS,
   MAX_NON_JSON_ATTEMPTS,
   NON_JSON_BACKOFF_MS,
   OfflinePhotoWarningDetail,
   OfflineStorageFullDetail,
+  readQueueAndDeadLetterPhotoRefsSafe,
   saveOfflineQueue,
   sendOrQueueAction,
   sendOrQueueActionWithResult,
@@ -27,28 +33,47 @@ import {
   setWritesBlockedByApiVersion
 } from '../offlineSync';
 import { cleanupOrphanOfflineMeterPhotos } from '../offlinePhotoStore';
+import { clearPrivatePhotoCache, fetchPrivateMeterPhoto } from '../photoLoader';
 import { parseBulkCustomersText, parseIndonesianNumber } from '../bulkParser';
 import {
+  applyAtomicPaymentMutationRollback,
   applySafeSaveMeterRollback,
   applySequentialMeterReset,
   applySequentialMeterRevision,
   applySequentialPaymentCancel,
   applySequentialPaymentRevision,
   BalanceDraftState,
+  canSafePullAfterSkippedRollback,
+  captureBalanceMutationSignature,
   computeRevisedMeterBilling,
   computeRevisedPaymentBalances,
+  evaluateReplaceMasterRollbackAllowed,
   getUncommittedPaidDeltaForCustomer,
   isPaymentTxInFlight,
+  isPullApplySafe,
+  isSameActiveAsyncSession,
+  mergeBulkAppendIntoDraft,
+  parsePersistedSession,
   PendingOptimisticPayment,
+  PERSISTED_SESSION_TTL_MS,
+  persistSessionEnvelopeForUser,
   reconcileBalancesByCustomerAuthority,
   registerInFlightPayment,
   releaseInFlightPayment,
   releasePendingOptimisticPayment,
+  removeAddedRecordsById,
   removeOptimisticTransactionById,
+  resolveAdminWriteFeedback,
   resolveSaveMeterCommitAllowed,
+  resolveTargetedRollbackStatus,
+  restoreSingleEntityInList,
+  restoreTransactionSnapshotInList,
+  restoreUnrecordedTariffSnapshots,
   rollbackCustomerPaymentDelta,
   rollbackCustomerPaymentDeltaClamped,
   rollbackMeterRecordPaymentDelta,
+  serializePersistedSession,
+  shouldDeleteOrphanPhotoAfterRollback,
   shouldRollbackOptimisticPayment
 } from '../../App';
 import { resolveReportRecordRemainingBalance } from '../../components/views/LaporanView';
@@ -3177,3 +3202,1646 @@ describe('Integrated fix: B1-V02 safe rollback + authoritative reconciliation + 
     expect(rollback.nextCustomers[0].tunggakan).toBe(250000);
   });
 });
+
+describe('F-01 persistent PWA session helpers', () => {
+  const sampleUser = {
+    id: 'U001',
+    username: 'admin',
+    role: 'admin' as const,
+    namaLengkap: 'Administrator',
+    token: 'tok-abc-123'
+  };
+
+  it('round-trips a valid session envelope within 24h TTL', () => {
+    const t0 = 1_700_000_000_000;
+    const raw = serializePersistedSession(sampleUser, t0);
+    const parsed = parsePersistedSession(raw, t0 + PERSISTED_SESSION_TTL_MS - 1);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.expired).toBe(false);
+    expect(parsed?.user).toEqual(sampleUser);
+  });
+
+  it('marks session as expired once TTL passes', () => {
+    const t0 = 1_700_000_000_000;
+    const raw = serializePersistedSession(sampleUser, t0);
+    const parsed = parsePersistedSession(raw, t0 + PERSISTED_SESSION_TTL_MS);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.expired).toBe(true);
+  });
+
+  it('migrates legacy sessionStorage user objects safely and rejects invalid JSON', () => {
+    const legacy = JSON.stringify({
+      id: 'U002',
+      username: 'petugas1',
+      role: 'PETUGAS',
+      namaLengkap: 'Petugas Satu',
+      token: 'tok-leg'
+    });
+    const migrated = parsePersistedSession(legacy, 1_700_000_000_000);
+    expect(migrated).not.toBeNull();
+    expect(migrated?.expired).toBe(false);
+    expect(migrated?.user.role).toBe('petugas');
+    expect(parsePersistedSession('{broken-json')).toBeNull();
+    expect(parsePersistedSession(JSON.stringify({ id: 'U003' }))).toBeNull();
+  });
+});
+
+describe('F-04 / F-10 Admin write feedback resolver', () => {
+  const labels = {
+    syncedTitle: 'Revisi Meter Berhasil',
+    syncedMessage: 'Budi • Meter Kini menjadi 120 m³',
+    queuedMessage: 'Budi • Revisi meter disimpan di antrean offline menunggu sinkronisasi.'
+  };
+
+  it('returns green success popup only when status is synced', () => {
+    const fb = resolveAdminWriteFeedback({ status: 'synced', ok: true, queued: false }, labels);
+    expect(fb.popup?.variant).toBe('success');
+    expect(fb.popup?.title).toBe(labels.syncedTitle);
+    expect(fb.toast).toBeUndefined();
+  });
+
+  it('returns amber queued popup when queued (and appends note if photo dropped)', () => {
+    const fb = resolveAdminWriteFeedback(
+      { status: 'queued', ok: false, queued: true, photoDropped: true },
+      labels
+    );
+    expect(fb.popup?.variant).toBe('queued');
+    expect(fb.popup?.message).toContain('foto tidak ikut tersimpan');
+    expect(fb.toast).toBeUndefined();
+  });
+
+  it('returns empty feedback when authRequired so auth-expired flow takes over', () => {
+    const fb = resolveAdminWriteFeedback(
+      { status: 'queued', ok: false, queued: true, authRequired: true },
+      labels
+    );
+    expect(fb.popup).toBeUndefined();
+    expect(fb.toast).toBeUndefined();
+  });
+
+  it('returns error toast (and no success popup) on rejected or failed writes', () => {
+    const rej = resolveAdminWriteFeedback(
+      { status: 'rejected', ok: false, queued: false, message: 'Ditolak karena OVERPAYMENT' },
+      labels
+    );
+    expect(rej.popup).toBeUndefined();
+    expect(rej.toast?.type).toBe('error');
+    expect(rej.toast?.message).toContain('OVERPAYMENT');
+
+    const fail = resolveAdminWriteFeedback(
+      { status: 'failed', ok: false, queued: false, code: 'QUEUE_FULL', message: 'Antrean penuh.' },
+      labels
+    );
+    expect(fail.popup).toBeUndefined();
+    expect(fail.toast?.type).toBe('error');
+  });
+});
+
+describe('M-01 fixed 24h session TTL persistence', () => {
+  const adminUser = {
+    id: 'U001',
+    username: 'admin',
+    role: 'admin' as const,
+    namaLengkap: 'Administrator',
+    token: 'tok-fixed-1'
+  };
+
+  it('preserves original login expiresAt when PWA reopens before TTL ends', () => {
+    const tLogin = 1_700_000_000_000;
+    const initial = persistSessionEnvelopeForUser(null, adminUser, tLogin);
+    expect(initial.expired).toBe(false);
+    expect(initial.expiresAt).toBe(tLogin + PERSISTED_SESSION_TTL_MS);
+
+    // Reopen app 20 hours later — expiresAt MUST stay anchored to login time
+    const tReopen = tLogin + 20 * 60 * 60 * 1000;
+    const reopened = persistSessionEnvelopeForUser(initial.serialized, adminUser, tReopen);
+    expect(reopened.expired).toBe(false);
+    expect(reopened.savedAt).toBe(tLogin);
+    expect(reopened.expiresAt).toBe(tLogin + PERSISTED_SESSION_TTL_MS);
+
+    const parsed = parsePersistedSession(reopened.serialized, tReopen);
+    expect(parsed?.expired).toBe(false);
+    expect(parsed?.expiresAt).toBe(tLogin + PERSISTED_SESSION_TTL_MS);
+  });
+
+  it('does not resurrect session once fixed 24h TTL has elapsed', () => {
+    const tLogin = 1_700_000_000_000;
+    const initial = persistSessionEnvelopeForUser(null, adminUser, tLogin);
+    const tExpired = tLogin + PERSISTED_SESSION_TTL_MS + 1000;
+    const afterExpiry = persistSessionEnvelopeForUser(initial.serialized, adminUser, tExpired);
+    expect(afterExpiry.expired).toBe(true);
+    expect(afterExpiry.serialized).toBe('');
+  });
+
+  it('issues fresh 24h TTL on account switch or new token, and preserves fallback bounds if storage was cleared', () => {
+    const tLogin = 1_700_000_000_000;
+    const initial = persistSessionEnvelopeForUser(null, adminUser, tLogin);
+    const tLater = tLogin + 5 * 60 * 60 * 1000;
+
+    // Fallback bounds preserve expiresAt even when raw localStorage entry is temporarily absent
+    const fromFallback = persistSessionEnvelopeForUser(null, adminUser, tLater, {
+      savedAt: initial.savedAt,
+      expiresAt: initial.expiresAt
+    });
+    expect(fromFallback.expired).toBe(false);
+    expect(fromFallback.expiresAt).toBe(initial.expiresAt);
+
+    // New token starts a fresh session
+    const renewed = persistSessionEnvelopeForUser(initial.serialized, { ...adminUser, token: 'tok-fixed-2' }, tLater);
+    expect(renewed.expired).toBe(false);
+    expect(renewed.expiresAt).toBe(tLater + PERSISTED_SESSION_TTL_MS);
+
+    // Different account starts a fresh session
+    const switched = persistSessionEnvelopeForUser(
+      initial.serialized,
+      { ...adminUser, id: 'U002', username: 'petugas', role: 'petugas', token: 'tok-petugas' },
+      tLater
+    );
+    expect(switched.expired).toBe(false);
+    expect(switched.expiresAt).toBe(tLater + PERSISTED_SESSION_TTL_MS);
+  });
+
+  it('migrates legacy unversioned session with a single fixed 24h TTL from migration moment', () => {
+    const tMigrate = 1_700_000_000_000;
+    const legacyRaw = JSON.stringify({
+      id: 'U002',
+      username: 'petugas1',
+      role: 'petugas',
+      namaLengkap: 'Petugas Satu',
+      token: 'tok-leg'
+    });
+    const migrated = persistSessionEnvelopeForUser(legacyRaw, {
+      id: 'U002',
+      username: 'petugas1',
+      role: 'petugas',
+      namaLengkap: 'Petugas Satu',
+      token: 'tok-leg'
+    }, tMigrate);
+    expect(migrated.expired).toBe(false);
+    expect(migrated.expiresAt).toBe(tMigrate + PERSISTED_SESSION_TTL_MS);
+
+    const nextLaunch = persistSessionEnvelopeForUser(migrated.serialized, {
+      id: 'U002',
+      username: 'petugas1',
+      role: 'petugas',
+      namaLengkap: 'Petugas Satu',
+      token: 'tok-leg'
+    }, tMigrate + 10 * 60 * 60 * 1000);
+    expect(nextLaunch.expiresAt).toBe(tMigrate + PERSISTED_SESSION_TTL_MS);
+  });
+});
+
+describe('M-02 targeted rollback helpers on failed writes', () => {
+  it('blocks rollback when session, sync seq, opId, paymentVersion, or meterVersion changed', () => {
+    const base = {
+      isSameSession: true,
+      applySeqBefore: 3,
+      currentApplySeq: 3,
+      expectedOpId: 'op-1',
+      currentOpId: 'op-1',
+      expectedPaymentVersion: 2,
+      currentPaymentVersion: 2,
+      expectedMeterVersion: 5,
+      currentMeterVersion: 5
+    };
+    expect(resolveTargetedRollbackStatus(base)).toBe('ok');
+    expect(resolveTargetedRollbackStatus({ ...base, isSameSession: false })).toBe('skipped_stale_session');
+    expect(resolveTargetedRollbackStatus({ ...base, currentApplySeq: 4 })).toBe('skipped_stale_sync');
+    expect(resolveTargetedRollbackStatus({ ...base, currentOpId: 'op-2' })).toBe('skipped_newer_op');
+    expect(resolveTargetedRollbackStatus({ ...base, currentPaymentVersion: 3 })).toBe('skipped_newer_payment');
+    expect(resolveTargetedRollbackStatus({ ...base, currentMeterVersion: 6 })).toBe('skipped_newer_meter');
+  });
+
+  it('restores unrecorded tariff snapshots without overwriting recorded meters', () => {
+    const meters: MeterRecord[] = [
+      { id: 'P001', nama: 'A', meterLalu: 10, meterKini: 10, pemakaian: 0, tarif: 4000, biayaAir: 0, tunggakanLalu: 5000, totalTagihan: 5000, terbayar: 0, sisaTagihan: 5000, status: 'BELUM LUNAS', isRecorded: false, tanggalInput: '2026-12-01' },
+      { id: 'P002', nama: 'B', meterLalu: 10, meterKini: 15, pemakaian: 5, tarif: 3000, biayaAir: 15000, tunggakanLalu: 0, totalTagihan: 15000, terbayar: 0, sisaTagihan: 15000, status: 'BELUM LUNAS', isRecorded: true, tanggalInput: '2026-12-01' }
+    ];
+    const snaps = new Map([
+      ['P001', { tarif: 3000, biayaAir: 0, totalTagihan: 5000, sisaTagihan: 5000, status: 'BELUM LUNAS' as const }],
+      ['P002', { tarif: 2500, biayaAir: 12500, totalTagihan: 12500, sisaTagihan: 12500, status: 'BELUM LUNAS' as const }]
+    ]);
+    const restored = restoreUnrecordedTariffSnapshots(meters, 4000, snaps);
+    expect(restored[0].tarif).toBe(3000);
+    expect(restored[1].tarif).toBe(3000); // recorded row untouched
+  });
+
+  it('restores deleted/updated entities and removes only added unrecorded rows', () => {
+    const prevCust: Customer = { id: 'P001', nama: 'Budi', meterAwal: 10, tunggakan: 50000, status: 'BELUM LUNAS' };
+    const otherCust: Customer = { id: 'P002', nama: 'Siti', meterAwal: 5, tunggakan: 0, status: 'LUNAS' };
+    expect(restoreSingleEntityInList([otherCust], 'P001', prevCust)).toHaveLength(2);
+    expect(restoreSingleEntityInList([{ ...prevCust, nama: 'Budi Edit' }, otherCust], 'P001', prevCust)[0].nama).toBe('Budi');
+
+    const addedIds = new Set(['P003', 'P004']);
+    const meters: MeterRecord[] = [
+      { id: 'P002', nama: 'Siti', meterLalu: 5, meterKini: 5, pemakaian: 0, tarif: 3000, biayaAir: 0, tunggakanLalu: 0, totalTagihan: 0, terbayar: 0, sisaTagihan: 0, status: 'BELUM INPUT', isRecorded: false, tanggalInput: '2026-12-01' },
+      { id: 'P003', nama: 'Baru', meterLalu: 0, meterKini: 0, pemakaian: 0, tarif: 3000, biayaAir: 0, tunggakanLalu: 0, totalTagihan: 0, terbayar: 0, sisaTagihan: 0, status: 'BELUM INPUT', isRecorded: false, tanggalInput: '2026-12-01' },
+      { id: 'P004', nama: 'Sudah Catat', meterLalu: 0, meterKini: 5, pemakaian: 5, tarif: 3000, biayaAir: 15000, tunggakanLalu: 0, totalTagihan: 15000, terbayar: 0, sisaTagihan: 15000, status: 'BELUM LUNAS', isRecorded: true, tanggalInput: '2026-12-01' }
+    ];
+    const cleaned = removeAddedRecordsById(meters, addedIds, m => Boolean(m.isRecorded));
+    expect(cleaned.map(m => m.id)).toEqual(['P002', 'P004']);
+  });
+
+  it('restores transaction snapshot only when latest revision log matches the failed action', () => {
+    const prevTx: PaymentTransaction = {
+      noTransaksi: 'TX-100',
+      tanggal: '2026-12-10 10:00:00',
+      idPelanggan: 'P001',
+      namaPelanggan: 'Budi',
+      totalTagihan: 50000,
+      jumlahBayar: 20000,
+      sisaTunggakan: 30000,
+      statusPembayaran: 'CICILAN',
+      keterangan: 'Bayar',
+      metode: 'Tunai',
+      kasir: 'Admin',
+      revisionHistory: []
+    };
+    const revisedFailedTx: PaymentTransaction = {
+      ...prevTx,
+      jumlahBayar: 30000,
+      revisionHistory: [{ id: 'REV-TX-1', timestamp: '2026-12-10 10:05:00', jumlahBayarSebelum: 20000, jumlahBayarSesudah: 30000, metodeSebelum: 'Tunai', metodeSesudah: 'Tunai', alasan: 'Ubah', petugas: 'Admin', tipe: 'REVISI_NOMINAL' }]
+    };
+    const supersededTx: PaymentTransaction = {
+      ...prevTx,
+      jumlahBayar: 40000,
+      revisionHistory: [{ id: 'REV-TX-2', timestamp: '2026-12-10 10:06:00', jumlahBayarSebelum: 30000, jumlahBayarSesudah: 40000, metodeSebelum: 'Tunai', metodeSesudah: 'Tunai', alasan: 'Baru', petugas: 'Admin', tipe: 'REVISI_NOMINAL' }]
+    };
+    expect(restoreTransactionSnapshotInList([revisedFailedTx], 'TX-100', prevTx, 'REV-TX-1')[0].jumlahBayar).toBe(20000);
+    expect(restoreTransactionSnapshotInList([supersededTx], 'TX-100', prevTx, 'REV-TX-1')[0].jumlahBayar).toBe(40000);
+  });
+});
+
+describe('L-01 cross-account async callback guard', () => {
+  it('allows callback only when sessionEpoch and username match case-insensitively', () => {
+    expect(isSameActiveAsyncSession(3, 'admin', 3, 'Admin')).toBe(true);
+    expect(isSameActiveAsyncSession(3, 'admin', 4, 'admin')).toBe(false);
+    expect(isSameActiveAsyncSession(3, 'admin', 3, 'petugas1')).toBe(false);
+    expect(isSameActiveAsyncSession(3, 'admin', 3, undefined)).toBe(false);
+    expect(isSameActiveAsyncSession(3, '', 3, '')).toBe(false);
+  });
+});
+
+describe('R-01 atomic payment rollback and safe pull guard', () => {
+  const prevCustomer: Customer = {
+    id: 'P001',
+    nama: 'Budi',
+    meterAwal: 10,
+    tunggakan: 30000,
+    status: 'BELUM LUNAS'
+  };
+  const optimisticCustomer: Customer = {
+    ...prevCustomer,
+    tunggakan: 20000
+  };
+  const prevMeter: MeterRecord = {
+    id: 'P001',
+    nama: 'Budi',
+    meterLalu: 10,
+    meterKini: 20,
+    pemakaian: 10,
+    tarif: 5000,
+    biayaAir: 50000,
+    tunggakanLalu: 0,
+    totalTagihan: 50000,
+    status: 'BELUM LUNAS',
+    terbayar: 20000,
+    sisaTagihan: 30000,
+    tanggalInput: '10 Des 2026',
+    isRecorded: true
+  };
+  const optimisticMeter: MeterRecord = {
+    ...prevMeter,
+    terbayar: 30000,
+    sisaTagihan: 20000
+  };
+  const prevTx: PaymentTransaction = {
+    noTransaksi: 'TX-200',
+    tanggal: '2026-12-10 10:00:00',
+    idPelanggan: 'P001',
+    namaPelanggan: 'Budi',
+    totalTagihan: 50000,
+    jumlahBayar: 20000,
+    sisaTunggakan: 30000,
+    statusPembayaran: 'CICILAN',
+    keterangan: 'Bayar awal',
+    metode: 'Tunai',
+    kasir: 'Admin',
+    revisionHistory: []
+  };
+  const optimisticTx: PaymentTransaction = {
+    ...prevTx,
+    jumlahBayar: 30000,
+    sisaTunggakan: 20000,
+    revisionHistory: [
+      {
+        id: 'REV-TX-200',
+        timestamp: '2026-12-10 10:05:00',
+        jumlahBayarSebelum: 20000,
+        jumlahBayarSesudah: 30000,
+        metodeSebelum: 'Tunai',
+        metodeSesudah: 'Tunai',
+        alasan: 'Koreksi',
+        petugas: 'Admin',
+        tipe: 'REVISI_NOMINAL'
+      }
+    ]
+  };
+
+  it('restores transaction, customer, meter, and draft atomically only when rollbackStatus is ok', () => {
+    const draft: BalanceDraftState = {
+      transactions: [optimisticTx],
+      customers: [optimisticCustomer],
+      meterRecords: [optimisticMeter]
+    };
+    const res = applyAtomicPaymentMutationRollback({
+      rollbackStatus: 'ok',
+      draft,
+      transactions: [optimisticTx],
+      customers: [optimisticCustomer],
+      meterRecords: [optimisticMeter],
+      txKey: 'TX-200',
+      previousTx: prevTx,
+      expectedRevisionLogId: 'REV-TX-200',
+      targetCustomerUpper: 'P001',
+      previousCustomer: prevCustomer,
+      previousMeter: prevMeter
+    });
+    expect(res.applied).toBe(true);
+    expect(res.transactions[0].jumlahBayar).toBe(20000);
+    expect(res.customers[0].tunggakan).toBe(30000);
+    expect(res.meterRecords[0].terbayar).toBe(20000);
+    expect(res.draft?.transactions[0].jumlahBayar).toBe(20000);
+    expect(res.draft?.customers[0].tunggakan).toBe(30000);
+    expect(res.draft?.meterRecords[0].terbayar).toBe(20000);
+  });
+
+  it('skips transaction, customer, meter, and draft rollback on skipped_newer_payment without partial revert', () => {
+    const draft: BalanceDraftState = {
+      transactions: [optimisticTx],
+      customers: [optimisticCustomer],
+      meterRecords: [optimisticMeter]
+    };
+    const res = applyAtomicPaymentMutationRollback({
+      rollbackStatus: 'skipped_newer_payment',
+      draft,
+      transactions: [optimisticTx],
+      customers: [optimisticCustomer],
+      meterRecords: [optimisticMeter],
+      txKey: 'TX-200',
+      previousTx: prevTx,
+      expectedRevisionLogId: 'REV-TX-200',
+      targetCustomerUpper: 'P001',
+      previousCustomer: prevCustomer,
+      previousMeter: prevMeter
+    });
+    expect(res.applied).toBe(false);
+    expect(res.transactions).toEqual([optimisticTx]);
+    expect(res.customers).toEqual([optimisticCustomer]);
+    expect(res.meterRecords).toEqual([optimisticMeter]);
+    expect(res.draft).toEqual(draft);
+  });
+
+  it('skips rollback on skipped_newer_meter and blocks safe pull when queue, inflight, or optimistic payments are active', () => {
+    const draft: BalanceDraftState = {
+      transactions: [optimisticTx],
+      customers: [optimisticCustomer],
+      meterRecords: [optimisticMeter]
+    };
+    const res = applyAtomicPaymentMutationRollback({
+      rollbackStatus: 'skipped_newer_meter',
+      draft,
+      transactions: [optimisticTx],
+      customers: [optimisticCustomer],
+      meterRecords: [optimisticMeter],
+      txKey: 'TX-200',
+      previousTx: prevTx,
+      expectedRevisionLogId: 'REV-TX-200',
+      targetCustomerUpper: 'P001',
+      previousCustomer: prevCustomer,
+      previousMeter: prevMeter
+    });
+    expect(res.applied).toBe(false);
+    expect(res.transactions[0].jumlahBayar).toBe(30000);
+    expect(res.customers[0].tunggakan).toBe(20000);
+    expect(res.meterRecords[0].terbayar).toBe(30000);
+
+    expect(
+      canSafePullAfterSkippedRollback({
+        sameSession: true,
+        hasPendingOffline: false,
+        hasInflight: false,
+        inFlightPaymentCount: 0,
+        pendingOptimisticPaymentCount: 0,
+        rollbackStatus: 'skipped_newer_meter'
+      })
+    ).toBe(true);
+    expect(
+      canSafePullAfterSkippedRollback({
+        sameSession: true,
+        hasPendingOffline: true,
+        hasInflight: false,
+        inFlightPaymentCount: 0,
+        pendingOptimisticPaymentCount: 0,
+        rollbackStatus: 'skipped_newer_meter'
+      })
+    ).toBe(false);
+    expect(
+      canSafePullAfterSkippedRollback({
+        sameSession: true,
+        hasPendingOffline: false,
+        hasInflight: true,
+        inFlightPaymentCount: 0,
+        pendingOptimisticPaymentCount: 0,
+        rollbackStatus: 'skipped_newer_payment'
+      })
+    ).toBe(false);
+    expect(
+      canSafePullAfterSkippedRollback({
+        sameSession: true,
+        hasPendingOffline: false,
+        hasInflight: false,
+        inFlightPaymentCount: 1,
+        pendingOptimisticPaymentCount: 0,
+        rollbackStatus: 'skipped_newer_payment'
+      })
+    ).toBe(false);
+    expect(
+      canSafePullAfterSkippedRollback({
+        sameSession: true,
+        hasPendingOffline: false,
+        hasInflight: false,
+        inFlightPaymentCount: 0,
+        pendingOptimisticPaymentCount: 1,
+        rollbackStatus: 'skipped_newer_payment'
+      })
+    ).toBe(false);
+    expect(
+      canSafePullAfterSkippedRollback({
+        sameSession: true,
+        hasPendingOffline: false,
+        hasInflight: false,
+        inFlightPaymentCount: 0,
+        pendingOptimisticPaymentCount: 0,
+        rollbackStatus: 'skipped_stale_sync'
+      })
+    ).toBe(false);
+  });
+});
+
+describe('R-02 safe bulk replace-master and append-missing rollback', () => {
+  const existingCustomer: Customer = {
+    id: 'P001',
+    nama: 'Lama',
+    meterAwal: 10,
+    tunggakan: 10000,
+    status: 'BELUM LUNAS'
+  };
+  const existingMeter: MeterRecord = {
+    id: 'P001',
+    nama: 'Lama',
+    meterLalu: 10,
+    meterKini: 12,
+    pemakaian: 2,
+    tarif: 5000,
+    biayaAir: 10000,
+    tunggakanLalu: 0,
+    totalTagihan: 10000,
+    status: 'BELUM LUNAS',
+    terbayar: 0,
+    sisaTagihan: 10000,
+    tanggalInput: '10 Des 2026',
+    isRecorded: true
+  };
+
+  it('blocks replace-master rollback when mutation signature changes or active payments exist', () => {
+    const sigBefore = captureBalanceMutationSignature(
+      new Map([['P001', 1]]),
+      new Map([['P001', 2]])
+    );
+    const sigAfterMeter = captureBalanceMutationSignature(
+      new Map([['P001', 2]]),
+      new Map([['P001', 2]])
+    );
+    expect(
+      evaluateReplaceMasterRollbackAllowed({
+        isSameSession: true,
+        applySeqBefore: 5,
+        currentApplySeq: 5,
+        expectedOpId: 'bulk-1',
+        currentOpId: 'bulk-1',
+        mutationSigBefore: sigBefore,
+        currentMutationSig: sigBefore,
+        inFlightPaymentCount: 0,
+        pendingOptimisticPaymentCount: 0
+      })
+    ).toBe('ok');
+    expect(
+      evaluateReplaceMasterRollbackAllowed({
+        isSameSession: true,
+        applySeqBefore: 5,
+        currentApplySeq: 5,
+        expectedOpId: 'bulk-1',
+        currentOpId: 'bulk-1',
+        mutationSigBefore: sigBefore,
+        currentMutationSig: sigAfterMeter,
+        inFlightPaymentCount: 0,
+        pendingOptimisticPaymentCount: 0
+      })
+    ).toBe('skipped_mutation_changed');
+    expect(
+      evaluateReplaceMasterRollbackAllowed({
+        isSameSession: true,
+        applySeqBefore: 5,
+        currentApplySeq: 5,
+        expectedOpId: 'bulk-1',
+        currentOpId: 'bulk-1',
+        mutationSigBefore: sigBefore,
+        currentMutationSig: sigBefore,
+        inFlightPaymentCount: 1,
+        pendingOptimisticPaymentCount: 0
+      })
+    ).toBe('skipped_active_payment');
+    expect(
+      evaluateReplaceMasterRollbackAllowed({
+        isSameSession: true,
+        applySeqBefore: 5,
+        currentApplySeq: 5,
+        expectedOpId: 'bulk-1',
+        currentOpId: 'bulk-1',
+        mutationSigBefore: sigBefore,
+        currentMutationSig: sigBefore,
+        inFlightPaymentCount: 0,
+        pendingOptimisticPaymentCount: 1
+      })
+    ).toBe('skipped_active_payment');
+  });
+
+  it('prevents replace-master rollback from clearing a draft that received newer mutations', () => {
+    const sigBefore = captureBalanceMutationSignature(new Map(), new Map());
+    expect(
+      evaluateReplaceMasterRollbackAllowed({
+        isSameSession: true,
+        applySeqBefore: 1,
+        currentApplySeq: 1,
+        expectedOpId: 'bulk-2',
+        currentOpId: 'bulk-2',
+        mutationSigBefore: sigBefore,
+        currentMutationSig: sigBefore,
+        inFlightPaymentCount: 0,
+        pendingOptimisticPaymentCount: 0,
+        draftUnchanged: false
+      })
+    ).toBe('skipped_mutation_changed');
+    expect(
+      evaluateReplaceMasterRollbackAllowed({
+        isSameSession: true,
+        applySeqBefore: 1,
+        currentApplySeq: 1,
+        expectedOpId: 'bulk-2',
+        currentOpId: 'bulk-3',
+        mutationSigBefore: sigBefore,
+        currentMutationSig: sigBefore,
+        inFlightPaymentCount: 0,
+        pendingOptimisticPaymentCount: 0,
+        draftUnchanged: true
+      })
+    ).toBe('skipped_newer_op');
+  });
+
+  it('merges append-missing records into an active draft without duplicating IDs case-insensitively', () => {
+    const draft: BalanceDraftState = {
+      customers: [existingCustomer],
+      meterRecords: [existingMeter],
+      transactions: []
+    };
+    const duplicateCustomer: Customer = { ...existingCustomer, id: 'p001', nama: 'Duplikat' };
+    const newCustomer: Customer = { ...existingCustomer, id: 'P002', nama: 'Baru' };
+    const duplicateMeter: MeterRecord = { ...existingMeter, id: 'p001', isRecorded: false };
+    const newMeter: MeterRecord = { ...existingMeter, id: 'P002', nama: 'Baru', isRecorded: false };
+
+    const merged = mergeBulkAppendIntoDraft(
+      draft,
+      [duplicateCustomer, newCustomer],
+      [duplicateMeter, newMeter]
+    );
+    expect(merged.customers.map(c => c.id)).toEqual(['P001', 'P002']);
+    expect(merged.meterRecords.map(m => m.id)).toEqual(['P001', 'P002']);
+  });
+
+  it('removes only added IDs on append-missing failure while preserving existing and isRecorded rows', () => {
+    const addedCustomer: Customer = { ...existingCustomer, id: 'P002', nama: 'Baru' };
+    const addedRecordedCustomer: Customer = { ...existingCustomer, id: 'P003', nama: 'Tercatat' };
+    const addedUnrecordedMeter: MeterRecord = { ...existingMeter, id: 'P002', isRecorded: false };
+    const addedRecordedMeter: MeterRecord = { ...existingMeter, id: 'P003', isRecorded: true };
+    const addedIds = new Set(['P002', 'P003']);
+
+    const remainingCustomers = removeAddedRecordsById(
+      [existingCustomer, addedCustomer, addedRecordedCustomer],
+      addedIds
+    );
+    const remainingMeters = removeAddedRecordsById(
+      [existingMeter, addedUnrecordedMeter, addedRecordedMeter],
+      addedIds,
+      m => Boolean(m.isRecorded)
+    );
+    expect(remainingCustomers.map(c => c.id)).toEqual(['P001']);
+    expect(remainingMeters.map(m => m.id)).toEqual(['P001', 'P003']);
+  });
+});
+
+describe('R-03 post-commit orphan offline photo cleanup', () => {
+  it('deletes a newly created unreferenced offline photo when status is failed', () => {
+    expect(
+      shouldDeleteOrphanPhotoAfterRollback({
+        candidateRef: 'idb:new-photo-1',
+        oldFotoRef: 'idb:old-photo-1',
+        status: 'failed',
+        postRollbackMeters: [{ fotoMeter: 'idb:old-photo-1' }],
+        queueFotoRefs: [],
+        deadLetterFotoRefs: []
+      })
+    ).toBe(true);
+  });
+
+  it('protects oldFotoRef, rejected status, active post-rollback meters, queued items, and dead-letters', () => {
+    expect(
+      shouldDeleteOrphanPhotoAfterRollback({
+        candidateRef: 'idb:old-photo-1',
+        oldFotoRef: 'idb:old-photo-1',
+        status: 'failed',
+        postRollbackMeters: [],
+        queueFotoRefs: [],
+        deadLetterFotoRefs: []
+      })
+    ).toBe(false);
+    expect(
+      shouldDeleteOrphanPhotoAfterRollback({
+        candidateRef: 'idb:new-photo-1',
+        oldFotoRef: 'idb:old-photo-1',
+        status: 'rejected',
+        postRollbackMeters: [],
+        queueFotoRefs: [],
+        deadLetterFotoRefs: []
+      })
+    ).toBe(false);
+    expect(
+      shouldDeleteOrphanPhotoAfterRollback({
+        candidateRef: 'idb:new-photo-1',
+        oldFotoRef: 'idb:old-photo-1',
+        status: 'failed',
+        postRollbackMeters: [{ fotoMeter: 'idb:new-photo-1' }],
+        queueFotoRefs: [],
+        deadLetterFotoRefs: []
+      })
+    ).toBe(false);
+    expect(
+      shouldDeleteOrphanPhotoAfterRollback({
+        candidateRef: 'idb:new-photo-1',
+        oldFotoRef: 'idb:old-photo-1',
+        status: 'failed',
+        postRollbackMeters: [],
+        queueFotoRefs: ['idb:new-photo-1'],
+        deadLetterFotoRefs: []
+      })
+    ).toBe(false);
+    expect(
+      shouldDeleteOrphanPhotoAfterRollback({
+        candidateRef: 'idb:new-photo-1',
+        oldFotoRef: 'idb:old-photo-1',
+        status: 'failed',
+        postRollbackMeters: [],
+        queueFotoRefs: [],
+        deadLetterFotoRefs: ['idb:new-photo-1']
+      })
+    ).toBe(false);
+  });
+});
+
+describe('V-01 safe-pull post-await session and mutation guard', () => {
+  const baseSafeParams = {
+    sessionEpochBefore: 2,
+    currentSessionEpoch: 2,
+    actionUsername: 'admin',
+    currentUsername: 'Admin',
+    hasPendingOffline: false,
+    hasInflight: false,
+    inFlightPaymentCount: 0,
+    pendingOptimisticPaymentCount: 0,
+    hasNewPendingDraft: false
+  };
+
+  it('cancels safe-pull apply when sessionEpoch changes after await', () => {
+    expect(isPullApplySafe({ ...baseSafeParams, currentSessionEpoch: 3 })).toBe(false);
+  });
+
+  it('cancels safe-pull apply when username changes after await', () => {
+    expect(isPullApplySafe({ ...baseSafeParams, currentUsername: 'petugas1' })).toBe(false);
+  });
+
+  it('cancels safe-pull apply when a new payment or pending draft appears after await', () => {
+    expect(isPullApplySafe({ ...baseSafeParams, inFlightPaymentCount: 1 })).toBe(false);
+    expect(isPullApplySafe({ ...baseSafeParams, pendingOptimisticPaymentCount: 1 })).toBe(false);
+    expect(isPullApplySafe({ ...baseSafeParams, hasNewPendingDraft: true })).toBe(false);
+  });
+
+  it('allows safe-pull apply when session, queue, inflight, and payment guards are all clean', () => {
+    expect(isPullApplySafe(baseSafeParams)).toBe(true);
+  });
+});
+
+describe('V-02 replace-master mutation signature covers addCustomer and saveMeter', () => {
+  it('detects addCustomer and saveMeter operations via latestMeterOpRef in signature', () => {
+    const baseSig = captureBalanceMutationSignature(new Map(), new Map(), new Map());
+    const afterAddCustomer = captureBalanceMutationSignature(
+      new Map(),
+      new Map(),
+      new Map([['P010', 'add-123']])
+    );
+    const afterSaveMeter = captureBalanceMutationSignature(
+      new Map(),
+      new Map(),
+      new Map([['P001', 'm-456']])
+    );
+    expect(afterAddCustomer).not.toBe(baseSig);
+    expect(afterSaveMeter).not.toBe(baseSig);
+    expect(afterSaveMeter).not.toBe(afterAddCustomer);
+  });
+
+  it('blocks replace-master rollback when signature changes due to addCustomer or saveMeter', () => {
+    const sigBefore = captureBalanceMutationSignature(new Map(), new Map(), new Map());
+    const sigAfterSave = captureBalanceMutationSignature(
+      new Map(),
+      new Map(),
+      new Map([['P001', 'm-456']])
+    );
+    expect(
+      evaluateReplaceMasterRollbackAllowed({
+        isSameSession: true,
+        applySeqBefore: 3,
+        currentApplySeq: 3,
+        expectedOpId: 'bulk-10',
+        currentOpId: 'bulk-10',
+        mutationSigBefore: sigBefore,
+        currentMutationSig: sigAfterSave,
+        inFlightPaymentCount: 0,
+        pendingOptimisticPaymentCount: 0,
+        draftUnchanged: true
+      })
+    ).toBe('skipped_mutation_changed');
+  });
+});
+
+describe('V-03 append-missing initializes draft from null and deduplicates sequential appends', () => {
+  const baseCustomer: Customer = {
+    id: 'P001',
+    nama: 'Lama',
+    meterAwal: 10,
+    tunggakan: 0,
+    status: 'LUNAS'
+  };
+  const baseMeter: MeterRecord = {
+    id: 'P001',
+    nama: 'Lama',
+    meterLalu: 10,
+    meterKini: 10,
+    pemakaian: 0,
+    tarif: 5000,
+    biayaAir: 0,
+    tunggakanLalu: 0,
+    totalTagihan: 0,
+    status: 'BELUM INPUT',
+    terbayar: 0,
+    sisaTagihan: 0,
+    tanggalInput: '10 Des 2026',
+    isRecorded: false
+  };
+
+  it('initializes a fresh draft from committed base state when pending draft was null', () => {
+    const draftFromNull: BalanceDraftState = {
+      customers: [baseCustomer],
+      meterRecords: [baseMeter],
+      transactions: []
+    };
+    const nextDraft = mergeBulkAppendIntoDraft(
+      draftFromNull,
+      [{ ...baseCustomer, id: 'P002', nama: 'Baru' }],
+      [{ ...baseMeter, id: 'P002', nama: 'Baru' }]
+    );
+    expect(nextDraft).not.toBe(draftFromNull);
+    expect(nextDraft.customers.map(c => c.id)).toEqual(['P001', 'P002']);
+    expect(nextDraft.meterRecords.map(m => m.id)).toEqual(['P001', 'P002']);
+  });
+
+  it('does not produce duplicate IDs across two back-to-back append-missing merges', () => {
+    const initialDraft: BalanceDraftState = {
+      customers: [baseCustomer],
+      meterRecords: [baseMeter],
+      transactions: []
+    };
+    const afterFirst = mergeBulkAppendIntoDraft(
+      initialDraft,
+      [{ ...baseCustomer, id: 'P002', nama: 'Dua' }],
+      [{ ...baseMeter, id: 'P002', nama: 'Dua' }]
+    );
+    const afterSecond = mergeBulkAppendIntoDraft(
+      afterFirst,
+      [
+        { ...baseCustomer, id: 'p002', nama: 'Duplikat Dua' },
+        { ...baseCustomer, id: 'P003', nama: 'Tiga' }
+      ],
+      [
+        { ...baseMeter, id: 'p002', nama: 'Duplikat Dua' },
+        { ...baseMeter, id: 'P003', nama: 'Tiga' }
+      ]
+    );
+    expect(afterSecond.customers.map(c => c.id)).toEqual(['P001', 'P002', 'P003']);
+    expect(afterSecond.meterRecords.map(m => m.id)).toEqual(['P001', 'P002', 'P003']);
+  });
+});
+
+describe('V-04 fail-safe offline queue/dead-letter reading and inflight guard for photo cleanup', () => {
+  it('cancels photo cleanup when queue or dead-letter storage is corrupted or unreadable', () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => { store.set(key, value); },
+      removeItem: (key: string) => { store.delete(key); },
+      clear: () => { store.clear(); },
+      key: () => null,
+      get length() { return store.size; }
+    });
+    try {
+      store.set('air_system_offline_queue_v1', '{invalid-json');
+      expect(readQueueAndDeadLetterPhotoRefsSafe()).toBeNull();
+      store.delete('air_system_offline_queue_v1');
+
+      store.set('air_system_offline_dead_v1', '{invalid-json');
+      expect(readQueueAndDeadLetterPhotoRefsSafe()).toBeNull();
+      store.delete('air_system_offline_dead_v1');
+
+      vi.stubGlobal('localStorage', {
+        getItem: () => { throw new Error('storage read failed'); },
+        setItem: () => {},
+        removeItem: () => {},
+        clear: () => {},
+        key: () => null,
+        length: 0
+      });
+      expect(readQueueAndDeadLetterPhotoRefsSafe()).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(
+      shouldDeleteOrphanPhotoAfterRollback({
+        candidateRef: 'idb:new-photo-1',
+        oldFotoRef: 'idb:old-photo-1',
+        status: 'failed',
+        postRollbackMeters: [],
+        queueFotoRefs: [],
+        deadLetterFotoRefs: [],
+        queueReadOk: false
+      })
+    ).toBe(false);
+  });
+
+  it('does not delete orphan photo when an inflight action is still running', () => {
+    expect(
+      shouldDeleteOrphanPhotoAfterRollback({
+        candidateRef: 'idb:new-photo-1',
+        oldFotoRef: 'idb:old-photo-1',
+        status: 'failed',
+        postRollbackMeters: [],
+        queueFotoRefs: [],
+        deadLetterFotoRefs: [],
+        hasInflight: true,
+        queueReadOk: true
+      })
+    ).toBe(false);
+  });
+});
+
+describe('Wave 1 hardening regressions', () => {
+  const GAS_URL = 'https://script.google.com/macros/s/AKfycbWave1Test/exec';
+
+  beforeEach(() => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, String(v)); },
+      removeItem: (k: string) => { store.delete(k); },
+      clear: () => { store.clear(); }
+    });
+    vi.stubGlobal('window', {
+      dispatchEvent: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn()
+    });
+    vi.stubGlobal('navigator', { onLine: true });
+    setWritesBlockedByApiVersion(false);
+    clearOfflineQueue();
+    clearOfflineDeadLetters();
+    setOfflineContext({ username: 'admin1', periode: 'Desember 2026' });
+  });
+
+  afterEach(() => {
+    clearOfflineQueue();
+    clearOfflineDeadLetters();
+    vi.unstubAllGlobals();
+  });
+
+  it('normalizeUserRole defaults unknown or empty roles to least-privilege pencatat', () => {
+    expect(normalizeUserRole('admin')).toBe('admin');
+    expect(normalizeUserRole('petugas')).toBe('petugas');
+    expect(normalizeUserRole('pencatat')).toBe('pencatat');
+    expect(normalizeUserRole('')).toBe('pencatat');
+    expect(normalizeUserRole('unknown-role')).toBe('pencatat');
+    expect(normalizeUserRole(null)).toBe('pencatat');
+  });
+
+  it('rejects non-GAS URLs in sendOrQueueActionWithResult', async () => {
+    const res = await sendOrQueueActionWithResult('https://example.com/macros/s/abc/exec', 'tok-1', {
+      action: 'saveMeter',
+      id: 'A001'
+    });
+    expect(res.status).toBe('failed');
+    expect(res.code).toBe('INVALID_URL');
+    expect(loadOfflineQueue()).toHaveLength(0);
+  });
+
+  it('does not queue actions when allowQueue is false (e.g. rolloverPeriod)', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      status: 503,
+      json: async () => { throw new SyntaxError('Unexpected token <'); }
+    }));
+
+    const res = await sendOrQueueActionWithResult(
+      GAS_URL,
+      'tok-1',
+      { action: 'rolloverPeriod', periodeSebelum: 'November 2026', periodeBaru: 'Desember 2026' },
+      { allowQueue: false }
+    );
+    expect(res.status).toBe('failed');
+    expect(res.queued).toBe(false);
+    expect(res.code).toBe('QUEUE_DISALLOWED');
+    expect(loadOfflineQueue()).toHaveLength(0);
+  });
+
+  it('treats HTTP 502/429 responses as retryable during flushOfflineActions without dead-lettering', async () => {
+    vi.useFakeTimers();
+    try {
+      const baseTime = new Date('2026-12-25T10:00:00Z').getTime();
+      vi.setSystemTime(baseTime);
+
+      saveOfflineQueue([
+        {
+          id: 'q-http-err',
+          createdAt: '2026-12-25T00:00:00Z',
+          username: 'admin1',
+          payload: { action: 'saveMeter', id: 'A001', meterKini: 120 },
+          attempts: 0
+        }
+      ]);
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 502,
+        json: async () => { throw new SyntaxError('Unexpected token <'); }
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const synced = await flushOfflineActions(GAS_URL, 'tok-1');
+      expect(synced).toBe(0);
+      const remaining = loadOfflineQueue();
+      expect(remaining).toHaveLength(1);
+      expect(remaining[0].attempts || 0).toBe(0);
+      expect(remaining[0].nextRetryAt).toBe(baseTime + HTTP_RETRY_BACKOFF_MS[0]);
+      expect(loadDeadLetters()).toHaveLength(0);
+
+      // Panggilan ulang sebelum nextRetryAt tidak boleh memicu fetch
+      await flushOfflineActions(GAS_URL, 'tok-1');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('applies escalating exponential backoff for HTTP 429 and never dead-letters valid items', async () => {
+    vi.useFakeTimers();
+    try {
+      let now = new Date('2026-12-25T11:00:00Z').getTime();
+      vi.setSystemTime(now);
+
+      saveOfflineQueue([
+        {
+          id: 'q-429',
+          createdAt: '2026-12-25T00:00:00Z',
+          username: 'admin1',
+          payload: { action: 'processPayment', idPelanggan: 'A001', jumlahBayar: 50000 },
+          attempts: 0
+        }
+      ]);
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 429,
+        json: async () => ({ message: 'Too Many Requests' })
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      for (let i = 0; i < 6; i++) {
+        await flushOfflineActions(GAS_URL, 'tok-1');
+        const expectedDelay = HTTP_RETRY_BACKOFF_MS[Math.min(i, HTTP_RETRY_BACKOFF_MS.length - 1)];
+        const remaining = loadOfflineQueue();
+        expect(remaining).toHaveLength(1);
+        expect(remaining[0].attempts || 0).toBe(0);
+        expect(remaining[0].nextRetryAt).toBe(now + expectedDelay);
+        expect(loadDeadLetters()).toHaveLength(0);
+
+        const callsBefore = fetchMock.mock.calls.length;
+        await flushOfflineActions(GAS_URL, 'tok-1');
+        expect(fetchMock.mock.calls.length).toBe(callsBefore);
+
+        now += expectedDelay + 1000;
+        vi.setSystemTime(now);
+      }
+      expect(fetchMock).toHaveBeenCalledTimes(6);
+      expect(loadDeadLetters()).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('applies backoff to HTTP 503 and does not poison permanent 4xx attempt budget', async () => {
+    vi.useFakeTimers();
+    try {
+      let now = new Date('2026-12-25T12:00:00Z').getTime();
+      vi.setSystemTime(now);
+
+      saveOfflineQueue([
+        {
+          id: 'q-503-then-400',
+          createdAt: '2026-12-25T00:00:00Z',
+          username: 'admin1',
+          payload: { action: 'saveMeter', id: 'A002', meterKini: 130 },
+          attempts: 0
+        }
+      ]);
+      let statusCode = 503;
+      vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => ({
+        ok: false,
+        status: statusCode,
+        json: async () => ({ message: statusCode === 503 ? 'Service Unavailable' : 'Bad Request' })
+      })));
+
+      // 4x gangguan 503 tidak boleh menghabiskan kuota 5 percobaan HTTP 4xx permanen
+      for (let i = 0; i < 4; i++) {
+        await flushOfflineActions(GAS_URL, 'tok-1');
+        const item = loadOfflineQueue()[0];
+        expect(item.attempts || 0).toBe(0);
+        expect(loadDeadLetters()).toHaveLength(0);
+        now += HTTP_RETRY_BACKOFF_MS[Math.min(i, HTTP_RETRY_BACKOFF_MS.length - 1)] + 1000;
+        vi.setSystemTime(now);
+      }
+
+      // Setelah itu HTTP 400 tetap mendapatkan kuota penuh 5 percobaan sebelum masuk dead-letter
+      statusCode = 400;
+      for (let attempt = 1; attempt < MAX_HTTP_4XX_ATTEMPTS; attempt++) {
+        await flushOfflineActions(GAS_URL, 'tok-1');
+        const item = loadOfflineQueue()[0];
+        expect(item.attempts).toBe(attempt);
+        expect(loadDeadLetters()).toHaveLength(0);
+        now += HTTP_RETRY_BACKOFF_MS[Math.min(attempt - 1, HTTP_RETRY_BACKOFF_MS.length - 1)] + 1000;
+        vi.setSystemTime(now);
+      }
+
+      await flushOfflineActions(GAS_URL, 'tok-1');
+      expect(loadOfflineQueue()).toHaveLength(0);
+      const dead = loadDeadLetters();
+      expect(dead).toHaveLength(1);
+      expect(dead[0].code).toBe('HTTP_4XX_REJECTED');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([400, 404, 413, 422])(
+    'moves permanent HTTP %i items to dead-letter with HTTP_4XX_REJECTED after 5 attempts and unblocks FIFO',
+    async (status) => {
+      vi.useFakeTimers();
+      try {
+        let now = new Date('2026-12-25T13:00:00Z').getTime();
+        vi.setSystemTime(now);
+
+        saveOfflineQueue([
+          {
+            id: `q-perm-${status}`,
+            createdAt: '2026-12-25T00:00:00Z',
+            username: 'petugas1',
+            payload: { action: 'saveMeter', id: 'BAD-4XX', meterKini: 10 },
+            attempts: 0
+          },
+          {
+            id: `q-after-${status}`,
+            createdAt: '2026-12-25T00:01:00Z',
+            username: 'petugas1',
+            payload: { action: 'saveMeter', id: 'GOOD-NEXT', meterKini: 20 },
+            attempts: 0
+          }
+        ]);
+        setOfflineContext({ username: 'petugas1', periode: 'Desember 2026' });
+
+        const callOrder: string[] = [];
+        vi.stubGlobal('fetch', vi.fn().mockImplementation(async (_url: string, init: RequestInit) => {
+          const body = JSON.parse(String(init.body));
+          callOrder.push(body.id);
+          if (body.id === 'BAD-4XX') {
+            return {
+              ok: false,
+              status,
+              json: async () => ({ message: `Rejected ${status}` })
+            };
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ success: true })
+          };
+        }));
+
+        for (let attempt = 1; attempt < MAX_HTTP_4XX_ATTEMPTS; attempt++) {
+          const synced = await flushOfflineActions(GAS_URL, 'tok-p1');
+          expect(synced).toBe(0);
+          const q = loadOfflineQueue();
+          expect(q).toHaveLength(2);
+          expect(q[0].attempts).toBe(attempt);
+          expect(q[0].nextRetryAt).toBe(now + HTTP_RETRY_BACKOFF_MS[attempt - 1]);
+          expect(loadDeadLetters()).toHaveLength(0);
+
+          // Pastikan item kedua tidak melompati FIFO saat item pertama gagal
+          expect(callOrder.every((id) => id === 'BAD-4XX')).toBe(true);
+
+          now += HTTP_RETRY_BACKOFF_MS[attempt - 1] + 1000;
+          vi.setSystemTime(now);
+        }
+
+        const finalSynced = await flushOfflineActions(GAS_URL, 'tok-p1');
+        expect(finalSynced).toBe(1);
+        expect(callOrder[callOrder.length - 1]).toBe('GOOD-NEXT');
+        expect(loadOfflineQueue()).toHaveLength(0);
+        const dead = loadDeadLetters();
+        expect(dead).toHaveLength(1);
+        expect(dead[0].code).toBe('HTTP_4XX_REJECTED');
+        expect(dead[0].username).toBe('petugas1');
+        expect(dead[0].message).toContain(`HTTP ${status}`);
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  );
+
+  it('handles HTTP 401/403 with authRequired by firing auth-expired without dead-lettering', async () => {
+    const dispatchEvent = vi.fn();
+    vi.stubGlobal('window', {
+      dispatchEvent,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn()
+    });
+
+    for (const status of [401, 403]) {
+      dispatchEvent.mockClear();
+      clearOfflineQueue(false);
+      clearOfflineDeadLetters(false);
+      saveOfflineQueue([
+        {
+          id: `q-auth-${status}`,
+          createdAt: '2026-12-25T00:00:00Z',
+          username: 'admin1',
+          payload: { action: 'saveMeter', id: 'A003', meterKini: 99 },
+          attempts: 0
+        }
+      ]);
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+        ok: false,
+        status,
+        json: async () => ({ success: false, authRequired: true, message: 'Sesi habis' })
+      }));
+
+      const synced = await flushOfflineActions(GAS_URL, 'tok-exp');
+      expect(synced).toBe(0);
+      const authExpiredCalls = dispatchEvent.mock.calls.filter(
+        (call) => (call[0] as Event)?.type === 'auth-expired'
+      );
+      expect(authExpiredCalls).toHaveLength(1);
+      expect(loadOfflineQueue()).toHaveLength(1);
+      expect(loadOfflineQueue()[0].attempts || 0).toBe(0);
+      expect(loadDeadLetters()).toHaveLength(0);
+    }
+  });
+
+  it('treats HTML/non-JSON HTTP 401/403 proxy errors as retryable with backoff and never drops queue', async () => {
+    vi.useFakeTimers();
+    try {
+      const dispatchEvent = vi.fn();
+      vi.stubGlobal('window', {
+        dispatchEvent,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn()
+      });
+
+      for (const status of [401, 403]) {
+        const baseTime = new Date('2026-12-25T14:00:00Z').getTime();
+        vi.setSystemTime(baseTime);
+        dispatchEvent.mockClear();
+        clearOfflineQueue(false);
+        clearOfflineDeadLetters(false);
+
+        saveOfflineQueue([
+          {
+            id: `q-proxy-${status}`,
+            createdAt: '2026-12-25T00:00:00Z',
+            username: 'admin1',
+            payload: { action: 'processPayment', idPelanggan: 'A004', jumlahBayar: 25000 },
+            attempts: 0
+          }
+        ]);
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+          ok: false,
+          status,
+          json: async () => { throw new SyntaxError('Unexpected token <'); }
+        }));
+
+        const synced = await flushOfflineActions(GAS_URL, 'tok-1');
+        expect(synced).toBe(0);
+        expect(dispatchEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'auth-expired' }));
+        const remaining = loadOfflineQueue();
+        expect(remaining).toHaveLength(1);
+        expect(remaining[0].attempts || 0).toBe(0);
+        expect(remaining[0].nextRetryAt).toBe(baseTime + HTTP_RETRY_BACKOFF_MS[0]);
+        expect(loadDeadLetters()).toHaveLength(0);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('treats AbortError timeout as retryable with backoff without dead-lettering', async () => {
+    vi.useFakeTimers();
+    try {
+      const baseTime = new Date('2026-12-25T15:00:00Z').getTime();
+      vi.setSystemTime(baseTime);
+
+      const abortErr = new Error('The operation was aborted.');
+      abortErr.name = 'AbortError';
+      const fetchMock = vi.fn().mockRejectedValue(abortErr);
+      vi.stubGlobal('fetch', fetchMock);
+
+      saveOfflineQueue([
+        {
+          id: 'q-timeout',
+          createdAt: '2026-12-25T00:00:00Z',
+          username: 'admin1',
+          payload: { action: 'saveMeter', id: 'A005', meterKini: 50 },
+          attempts: 0
+        }
+      ]);
+
+      const synced = await flushOfflineActions(GAS_URL, 'tok-1');
+      expect(synced).toBe(0);
+      expect(loadDeadLetters()).toHaveLength(0);
+      const remaining = loadOfflineQueue();
+      expect(remaining).toHaveLength(1);
+      expect(remaining[0].attempts || 0).toBe(0);
+      expect(remaining[0].nextRetryAt).toBe(baseTime + HTTP_RETRY_BACKOFF_MS[0]);
+
+      // Tidak memanggil fetch ulang selama masih dalam jendela backoff
+      await flushOfflineActions(GAS_URL, 'tok-1');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves ownership isolation during HTTP 4xx rejection and backoff', async () => {
+    vi.useFakeTimers();
+    try {
+      let now = new Date('2026-12-25T16:00:00Z').getTime();
+      vi.setSystemTime(now);
+
+      saveOfflineQueue([
+        {
+          id: 'q-other-user',
+          createdAt: '2026-12-25T00:00:00Z',
+          username: 'petugas1',
+          payload: { action: 'saveMeter', id: 'P1', meterKini: 11 },
+          attempts: 0
+        },
+        {
+          id: 'q-admin-422',
+          createdAt: '2026-12-25T00:01:00Z',
+          username: 'admin1',
+          payload: { action: 'saveMeter', id: 'AD1', meterKini: 22 },
+          attempts: 4
+        }
+      ]);
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+        ok: false,
+        status: 422,
+        json: async () => ({ message: 'Invalid payload' })
+      }));
+
+      setOfflineContext({ username: 'admin1', periode: 'Desember 2026' });
+      await flushOfflineActions(GAS_URL, 'tok-admin');
+
+      const remaining = loadOfflineQueue();
+      expect(remaining).toHaveLength(1);
+      expect(remaining[0].id).toBe('q-other-user');
+      expect(remaining[0].username).toBe('petugas1');
+
+      const dead = loadDeadLetters();
+      expect(dead).toHaveLength(1);
+      expect(dead[0].code).toBe('HTTP_4XX_REJECTED');
+      expect(dead[0].username).toBe('admin1');
+      now += 1000;
+      vi.setSystemTime(now);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('NW-10: skips auth-expired when active session changes while reading HTTP 401 authRequired body', async () => {
+    const dispatchEvent = vi.fn();
+    vi.stubGlobal('window', {
+      dispatchEvent,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn()
+    });
+
+    setOfflineContext({ username: 'admin1', periode: 'Desember 2026' });
+    saveOfflineQueue([
+      {
+        id: 'q-401-switch',
+        createdAt: '2026-12-25T00:00:00Z',
+        username: 'admin1',
+        payload: { action: 'saveMeter', id: 'A001', meterKini: 12 },
+        attempts: 0
+      }
+    ]);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      status: 401,
+      json: async () => {
+        setOfflineContext({ username: 'petugas1', periode: 'Desember 2026' });
+        return { authRequired: true };
+      }
+    }));
+
+    const synced = await flushOfflineActions(GAS_URL, 'tok-admin');
+    expect(synced).toBe(0);
+    expect(dispatchEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'auth-expired' }));
+    expect(loadOfflineQueue()).toHaveLength(1);
+    expect(loadDeadLetters()).toHaveLength(0);
+  });
+
+  it('NW-10: breaks instead of continuing when active session changes while reading HTTP 422 body on final attempt', async () => {
+    setOfflineContext({ username: 'admin1', periode: 'Desember 2026' });
+    saveOfflineQueue([
+      {
+        id: 'q-422-switch-1',
+        createdAt: '2026-12-25T00:00:00Z',
+        username: 'admin1',
+        payload: { action: 'saveMeter', id: 'A001', meterKini: 12 },
+        attempts: 4
+      },
+      {
+        id: 'q-422-switch-2',
+        createdAt: '2026-12-25T00:01:00Z',
+        username: 'admin1',
+        payload: { action: 'saveMeter', id: 'A002', meterKini: 15 },
+        attempts: 0
+      }
+    ]);
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 422,
+      json: async () => {
+        setOfflineContext({ username: 'petugas1', periode: 'Desember 2026' });
+        return { message: 'Validation failed' };
+      }
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await flushOfflineActions(GAS_URL, 'tok-admin');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(loadDeadLetters()).toHaveLength(1);
+    expect(loadDeadLetters()[0].code).toBe('HTTP_4XX_REJECTED');
+    expect(loadOfflineQueue().map(i => i.id)).toEqual(['q-422-switch-2']);
+  });
+
+  it('treats HTTP 408, HTTP 500, and TimeoutError as retryable with backoff and zero dead-letters', async () => {
+    vi.useFakeTimers();
+    try {
+      for (const status of [408, 500]) {
+        const baseTime = new Date('2026-12-25T17:00:00Z').getTime();
+        vi.setSystemTime(baseTime);
+        clearOfflineQueue(false);
+        clearOfflineDeadLetters(false);
+        saveOfflineQueue([
+          {
+            id: `q-retry-${status}`,
+            createdAt: '2026-12-25T00:00:00Z',
+            username: 'admin1',
+            payload: { action: 'saveMeter', id: 'A009', meterKini: 99 },
+            attempts: 0
+          }
+        ]);
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+          ok: false,
+          status,
+          json: async () => ({ message: 'Temporary error' })
+        }));
+
+        await flushOfflineActions(GAS_URL, 'tok-1');
+        expect(loadDeadLetters()).toHaveLength(0);
+        const remaining = loadOfflineQueue();
+        expect(remaining).toHaveLength(1);
+        expect(remaining[0].nextRetryAt).toBe(baseTime + HTTP_RETRY_BACKOFF_MS[0]);
+      }
+
+      const baseTime = new Date('2026-12-25T17:05:00Z').getTime();
+      vi.setSystemTime(baseTime);
+      clearOfflineQueue(false);
+      clearOfflineDeadLetters(false);
+      const timeoutErr = new Error('The operation timed out.');
+      timeoutErr.name = 'TimeoutError';
+      vi.stubGlobal('fetch', vi.fn().mockRejectedValue(timeoutErr));
+      saveOfflineQueue([
+        {
+          id: 'q-timeout-err',
+          createdAt: '2026-12-25T00:00:00Z',
+          username: 'admin1',
+          payload: { action: 'saveMeter', id: 'A010', meterKini: 100 },
+          attempts: 0
+        }
+      ]);
+
+      await flushOfflineActions(GAS_URL, 'tok-1');
+      expect(loadDeadLetters()).toHaveLength(0);
+      const remaining = loadOfflineQueue();
+      expect(remaining).toHaveLength(1);
+      expect(remaining[0].nextRetryAt).toBe(baseTime + HTTP_RETRY_BACKOFF_MS[0]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('Wave 2A — Formula Sanitization, Dead-Letter Summary & Storage Lock', () => {
+  let store: Map<string, string>;
+
+  beforeEach(() => {
+    store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, String(v)); },
+      removeItem: (k: string) => { store.delete(k); },
+      clear: () => { store.clear(); }
+    });
+    clearOfflineQueue(false);
+    clearOfflineDeadLetters(false);
+    setOfflineContext({ username: 'admin1', periode: 'Desember 2026' });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('sanitizeSpreadsheetFormulaValue neutralizes leading whitespace/newline formula prefixes', () => {
+    expect(sanitizeSpreadsheetFormulaValue('=SUM(A1:A2)')).toBe("'=SUM(A1:A2)");
+    expect(sanitizeSpreadsheetFormulaValue('  =cmd|"/C calc"!A0')).toBe("'  =cmd|\"/C calc\"!A0");
+    expect(sanitizeSpreadsheetFormulaValue('\t+1+1')).toBe("'\t+1+1");
+    expect(sanitizeSpreadsheetFormulaValue('\r\n@evil')).toBe("'\r\n@evil");
+    expect(sanitizeSpreadsheetFormulaValue('  -500')).toBe("'  -500");
+    expect(sanitizeSpreadsheetFormulaValue('Pelanggan Normal')).toBe('Pelanggan Normal');
+    expect(sanitizeSpreadsheetFormulaValue('')).toBe('');
+  });
+
+  it('getDeadLettersForCurrentUser and formatDeadLetterSummary filter by active account and truncate preview', () => {
+    const entries = [
+      { id: 'd1', action: 'saveMeter', username: 'admin1', payload: { action: 'saveMeter', id: 'A001' }, message: 'Lonjakan belum dikonfirmasi', at: '2026-12-26T00:00:00Z' },
+      { id: 'd2', action: 'saveMeter', username: 'otherUser', payload: { action: 'saveMeter', id: 'B001' }, message: 'Should not appear', at: '2026-12-26T00:01:00Z' },
+      { id: 'd3', action: 'processPayment', username: 'admin1', payload: { action: 'processPayment', id: 'A002' }, message: 'Saldo tidak mencukupi', at: '2026-12-26T00:02:00Z' }
+    ];
+    localStorage.setItem('air_system_offline_dead_v1', JSON.stringify(entries));
+    const mine = getDeadLettersForCurrentUser();
+    expect(mine).toHaveLength(2);
+    const summary = formatDeadLetterSummary(mine, 1);
+    expect(summary).toContain('1. saveMeter (A001) — Lonjakan belum dikonfirmasi');
+    expect(summary).toContain('...dan 1 aksi lainnya.');
+    expect(summary).not.toContain('B001');
+  });
+
+  it('concurrent offline enqueue serializes under navigator.locks without losing items', async () => {
+    const originalLocks = (navigator as unknown as { locks?: unknown }).locks;
+    let chain = Promise.resolve();
+    let lockCalls = 0;
+    Object.defineProperty(navigator, 'locks', {
+      configurable: true,
+      value: {
+        request: (name: string, cb: () => Promise<unknown>) => {
+          expect(name).toBe('air-offline-storage');
+          lockCalls += 1;
+          const run = chain.then(() => cb());
+          chain = run.then(() => undefined, () => undefined);
+          return run;
+        }
+      }
+    });
+    const originalOnLine = navigator.onLine;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    try {
+      const GAS_URL = 'https://script.google.com/macros/s/AKfycbTestWave2A/exec';
+      await Promise.all([
+        sendOrQueueActionWithResult(GAS_URL, 'tok-1', { action: 'saveMeter', actionId: 'id-1', id: 'A001', meterKini: 10 }),
+        sendOrQueueActionWithResult(GAS_URL, 'tok-1', { action: 'saveMeter', actionId: 'id-2', id: 'A002', meterKini: 20 })
+      ]);
+      const queue = loadOfflineQueue();
+      expect(queue).toHaveLength(2);
+      expect(lockCalls).toBe(2);
+      expect(queue.map(q => q.payload.actionId).sort()).toEqual(['id-1', 'id-2']);
+    } finally {
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: originalOnLine });
+      Object.defineProperty(navigator, 'locks', { configurable: true, value: originalLocks });
+    }
+  });
+});
+
+describe('Wave 2B — Cash Reconciliation Breakdown & Strict Integer Input', () => {
+  it('summarizeCashBreakdown sums Tunai + Transfer + Penyesuaian while tracking method breakdown', () => {
+    const txs = [
+      { noTransaksi: 'T1', tanggal: '2026-12-01', idPelanggan: 'A001', namaPelanggan: 'A', totalTagihan: 50000, jumlahBayar: 50000, sisaTunggakan: 0, statusPembayaran: 'LUNAS' as const, keterangan: '', metode: 'Tunai', kasir: 'admin' },
+      { noTransaksi: 'T2', tanggal: '2026-12-02', idPelanggan: 'A002', namaPelanggan: 'B', totalTagihan: 75000, jumlahBayar: 75000, sisaTunggakan: 0, statusPembayaran: 'LUNAS' as const, keterangan: '', metode: 'Transfer', kasir: 'admin' },
+      { noTransaksi: 'T3', tanggal: '2026-12-03', idPelanggan: 'SYS', namaPelanggan: 'Sistem', totalTagihan: 0, jumlahBayar: -5000, sisaTunggakan: 0, statusPembayaran: 'LUNAS' as const, keterangan: '', metode: 'PENYESUAIAN', kasir: 'admin' }
+    ];
+    const summary = summarizeCashBreakdown(txs);
+    expect(summary.totalKasSistem).toBe(120000);
+    expect(summary.totalTunai).toBe(50000);
+    expect(summary.totalTransfer).toBe(75000);
+    expect(summary.totalPenyesuaian).toBe(-5000);
+    expect(summary.totalLainnya).toBe(0);
+    expect(summary.activeCount).toBe(3);
+  });
+
+  it('parseCashReconciliationInput rejects empty, negative, decimal, and non-numeric strings', () => {
+    expect(parseCashReconciliationInput('')).toMatchObject({ valid: false });
+    expect(parseCashReconciliationInput('   ')).toMatchObject({ valid: false });
+    expect(parseCashReconciliationInput('-1000')).toMatchObject({ valid: false });
+    expect(parseCashReconciliationInput('1000.5')).toMatchObject({ valid: false });
+    expect(parseCashReconciliationInput('1.000')).toMatchObject({ valid: false });
+    expect(parseCashReconciliationInput('abc')).toMatchObject({ valid: false });
+    expect(parseCashReconciliationInput('0')).toMatchObject({ valid: true, value: 0 });
+    expect(parseCashReconciliationInput('1754000')).toMatchObject({ valid: true, value: 1754000 });
+  });
+});
+
+describe('Wave 3 — Private Photo Cache LRU Eviction', () => {
+  it('evicts the least-recently-used photo beyond 24 entries', async () => {
+    clearPrivatePhotoCache();
+    const GAS_URL = 'https://script.google.com/macros/s/AKfycbTestWave3/exec';
+    const sampleDataUrl = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
+    const fetchedIds: string[] = [];
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const parsed = JSON.parse(String(init?.body || '{}'));
+      fetchedIds.push(parsed.fileId);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true, dataUrl: `${sampleDataUrl}` })
+      } as unknown as Response;
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      for (let i = 1; i <= 24; i++) {
+        await fetchPrivateMeterPhoto(`https://drive.google.com/file/d/FILE_ID_${String(i).padStart(4, '0')}/view`, GAS_URL, 'tok');
+      }
+      expect(fetchedIds).toHaveLength(24);
+      // Access entry 1 so it becomes most recently used; entry 2 becomes oldest.
+      await fetchPrivateMeterPhoto('https://drive.google.com/file/d/FILE_ID_0001/view', GAS_URL, 'tok');
+      expect(fetchedIds).toHaveLength(24);
+      // Adding entry 25 should evict entry 2, not entry 1.
+      await fetchPrivateMeterPhoto('https://drive.google.com/file/d/FILE_ID_0025/view', GAS_URL, 'tok');
+      expect(fetchedIds).toHaveLength(25);
+      // Re-fetching entry 1 should be a cache hit.
+      await fetchPrivateMeterPhoto('https://drive.google.com/file/d/FILE_ID_0001/view', GAS_URL, 'tok');
+      expect(fetchedIds).toHaveLength(25);
+      // Re-fetching entry 2 should be a cache miss (it was evicted).
+      await fetchPrivateMeterPhoto('https://drive.google.com/file/d/FILE_ID_0002/view', GAS_URL, 'tok');
+      expect(fetchedIds).toHaveLength(26);
+      expect(fetchedIds[25]).toBe('FILE_ID_0002');
+    } finally {
+      clearPrivatePhotoCache();
+      vi.unstubAllGlobals();
+    }
+  });
+});
+

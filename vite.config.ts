@@ -1,11 +1,210 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import fs from 'fs';
 import path from 'path';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
+
+const EXCLUDED_PRECACHE_PATTERNS = [
+  'vendor-excel',
+  'vendor-pdf',
+  'html2canvas',
+  'index.es',
+  'purify.es',
+];
+
+function isExternalAssetUrl(assetPath: string): boolean {
+  const lower = assetPath.toLowerCase();
+  return lower.startsWith('http://') || lower.startsWith('https://') || lower.startsWith('//');
+}
+
+function getPrecacheExclusionReason(assetPath: string): string | null {
+  const lower = assetPath.toLowerCase();
+  if (/\.gs([^a-z0-9]|$)/i.test(lower)) {
+    return 'cocok dengan pola eksklusi file Google Apps Script (/.gs/)';
+  }
+  const matchedPattern = EXCLUDED_PRECACHE_PATTERNS.find((pattern) => lower.includes(pattern));
+  if (matchedPattern) {
+    return `cocok dengan EXCLUDED_PRECACHE_PATTERNS ("${matchedPattern}")`;
+  }
+  return null;
+}
+
+interface MissingStaticDep {
+  entryChunk: string;
+  dependency: string;
+  importerChain: string[];
+  reason: string;
+}
+
+function precacheCoreShellPlugin(): Plugin {
+  let outDir = 'dist';
+  let coreShellAssets: string[] = [];
+  let requiredLocalAssets: Array<{ entryChunk: string; assetPath: string; importerChain: string[] }> = [];
+
+  return {
+    name: 'ams-precache-core-shell',
+    apply: 'build',
+    configResolved(config) {
+      outDir = path.resolve(config.root, config.build.outDir || 'dist');
+    },
+    generateBundle(_options, bundle) {
+      const collected = new Set<string>();
+      const requiredEntries: Array<{ entryChunk: string; assetPath: string; importerChain: string[] }> = [];
+      const missingDeps: MissingStaticDep[] = [];
+
+      const entryChunks = Object.entries(bundle).filter(
+        ([, item]) => item.type === 'chunk' && item.isEntry
+      );
+      if (entryChunks.length === 0) {
+        this.error('NW-01/NW-09: Tidak ditemukan entry chunk pada bundle produksi.');
+      }
+
+      for (const [entryFileName, entryItem] of entryChunks) {
+        if (entryItem.type !== 'chunk') continue;
+        const visited = new Set<string>();
+
+        const visitChunk = (fileName: string, chain: string[]) => {
+          if (!fileName || isExternalAssetUrl(fileName)) return;
+          if (visited.has(fileName)) return;
+          const item = bundle[fileName];
+          if (!item || item.type !== 'chunk') {
+            missingDeps.push({
+              entryChunk: entryItem.fileName,
+              dependency: fileName,
+              importerChain: chain,
+              reason: 'static import lokal tidak ditemukan di objek bundle',
+            });
+            return;
+          }
+          visited.add(fileName);
+
+          const chunkPath = `/${item.fileName.replace(/^\/+/, '')}`;
+          const nextChain = [...chain, item.fileName];
+          const exclusionReason = getPrecacheExclusionReason(chunkPath);
+          if (exclusionReason) {
+            missingDeps.push({
+              entryChunk: entryItem.fileName,
+              dependency: chunkPath,
+              importerChain: nextChain,
+              reason: exclusionReason,
+            });
+          } else {
+            collected.add(chunkPath);
+            requiredEntries.push({
+              entryChunk: entryItem.fileName,
+              assetPath: chunkPath,
+              importerChain: nextChain,
+            });
+          }
+
+          const importedCss = item.viteMetadata?.importedCss;
+          if (importedCss) {
+            for (const cssFile of importedCss) {
+              if (isExternalAssetUrl(cssFile)) continue;
+              const cssPath = `/${cssFile.replace(/^\/+/, '')}`;
+              if (!bundle[cssFile]) {
+                missingDeps.push({
+                  entryChunk: entryItem.fileName,
+                  dependency: cssPath,
+                  importerChain: [...nextChain, cssFile],
+                  reason: 'CSS yang direferensikan viteMetadata.importedCss tidak ditemukan di bundle',
+                });
+                continue;
+              }
+              const cssExclusionReason = getPrecacheExclusionReason(cssPath);
+              if (cssExclusionReason) {
+                missingDeps.push({
+                  entryChunk: entryItem.fileName,
+                  dependency: cssPath,
+                  importerChain: [...nextChain, cssFile],
+                  reason: cssExclusionReason,
+                });
+                continue;
+              }
+              collected.add(cssPath);
+              requiredEntries.push({
+                entryChunk: entryItem.fileName,
+                assetPath: cssPath,
+                importerChain: [...nextChain, cssFile],
+              });
+            }
+          }
+
+          // Hanya telusuri transitive static imports (bukan dynamicImports) agar lazy chunk berat tetap tidak masuk precache.
+          for (const importedFile of item.imports) {
+            visitChunk(importedFile, nextChain);
+          }
+        };
+
+        visitChunk(entryFileName, []);
+      }
+
+      if (missingDeps.length > 0) {
+        const details = missingDeps
+          .map(
+            (m) =>
+              `- Entry: ${m.entryChunk}\n  Dependency: ${m.dependency}\n  Rantai impor: ${m.importerChain.join(' -> ')}\n  Alasan: ${m.reason}`
+          )
+          .join('\n');
+        this.error(
+          `[precacheCoreShellPlugin] Build digagalkan: ditemukan ${missingDeps.length} static dependency lokal entrypoint yang tidak tercakup CORE_SHELL_ASSETS:\n${details}`
+        );
+      }
+
+      requiredLocalAssets = requiredEntries;
+      coreShellAssets = Array.from(collected).sort();
+    },
+    closeBundle() {
+      const swPath = path.join(outDir, 'sw.js');
+      if (!fs.existsSync(swPath)) {
+        this.error(`[precacheCoreShellPlugin] File Service Worker tidak ditemukan di ${swPath}`);
+      }
+
+      const swSource = fs.readFileSync(swPath, 'utf8');
+      const placeholder = '/*__PRECACHE_CORE__*/[]';
+      if (!swSource.includes(placeholder)) {
+        this.error(`[precacheCoreShellPlugin] Placeholder ${placeholder} tidak ditemukan di ${swPath}`);
+      }
+
+      const missingOnDisk = requiredLocalAssets.filter((entry) => {
+        const diskPath = path.join(outDir, entry.assetPath.replace(/^\/+/, ''));
+        return !fs.existsSync(diskPath);
+      });
+      if (missingOnDisk.length > 0) {
+        const details = missingOnDisk
+          .map(
+            (m) =>
+              `- Entry: ${m.entryChunk}\n  Dependency: ${m.assetPath}\n  Rantai impor: ${m.importerChain.join(' -> ')}\n  Alasan: file tidak ditemukan di outDir (${outDir})`
+          )
+          .join('\n');
+        this.error(
+          `[precacheCoreShellPlugin] Build digagalkan: static dependency tidak ditemukan di hasil build:\n${details}`
+        );
+      }
+
+      const injectedAssets = Array.from(new Set(coreShellAssets)).sort();
+      const missingInList = requiredLocalAssets.filter((e) => !injectedAssets.includes(e.assetPath));
+      if (missingInList.length > 0) {
+        const details = missingInList
+          .map(
+            (m) =>
+              `- Entry: ${m.entryChunk}\n  Dependency: ${m.assetPath}\n  Rantai impor: ${m.importerChain.join(' -> ')}\n  Alasan: tidak tercantum di CORE_SHELL_ASSETS`
+          )
+          .join('\n');
+        this.error(
+          `[precacheCoreShellPlugin] Build digagalkan: daftar CORE_SHELL_ASSETS tidak lengkap:\n${details}`
+        );
+      }
+
+      const injected = swSource.replace(placeholder, JSON.stringify(injectedAssets));
+      fs.writeFileSync(swPath, injected, 'utf8');
+    },
+  };
+}
 
 export default defineConfig(() => {
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), tailwindcss(), precacheCoreShellPlugin()],
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),
@@ -14,15 +213,37 @@ export default defineConfig(() => {
     build: {
       target: ['es2018', 'chrome69'],
       modulePreload: false,
-      rollupOptions: {
+      rolldownOptions: {
         output: {
-          manualChunks(id) {
-            if (id.includes('node_modules')) {
-              if (id.includes('exceljs')) return 'vendor-excel';
-              if (id.includes('jspdf')) return 'vendor-pdf';
-              if (id.includes('lucide-react')) return 'vendor-icons';
-              if (id.includes('react') || id.includes('react-dom')) return 'vendor-react';
-            }
+          codeSplitting: {
+            groups: [
+              {
+                // NW-09: Isolasi virtual helper preload Vite agar tidak ditempatkan di chunk lazy vendor-pdf.
+                name: 'vite-preload',
+                test: /vite\/preload-helper/,
+                priority: 100,
+              },
+              {
+                name: 'vendor-excel',
+                test: /node_modules[\\/].*exceljs/,
+                priority: 20,
+              },
+              {
+                name: 'vendor-pdf',
+                test: /node_modules[\\/].*jspdf/,
+                priority: 20,
+              },
+              {
+                name: 'vendor-icons',
+                test: /node_modules[\\/].*lucide-react/,
+                priority: 20,
+              },
+              {
+                name: 'vendor-react',
+                test: /node_modules[\\/](?:react|react-dom|scheduler)(?:[\\/]|$)/,
+                priority: 10,
+              },
+            ],
           },
         },
       },

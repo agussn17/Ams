@@ -60,18 +60,25 @@ export interface PaymentRevisionLog {
   tipe: 'REVISI_NOMINAL' | 'BATAL_TRANSAKSI';
 }
 
+/**
+ * Pemetaan kolom utama merujuk pada sheet `PEMBAYARAN` (A–I).
+ * Sheet `RIWAYAT PEMBAYARAN` menggunakan skema 12 kolom berbeda:
+ * A: No Transaksi, B: Tanggal, C: ID Pelanggan, D: Nama Pelanggan,
+ * E: Jumlah Bayar, F: Sisa Tunggakan, G: Metode/Status, H: Kasir,
+ * I: Server Timestamp, J: Reserved, K: Catatan, L: Kasir Username.
+ */
 export interface PaymentTransaction {
-  noTransaksi: string;     // Kolom A: No Transaksi (e.g. TRX-202610-001)
-  tanggal: string;         // Kolom B: Tanggal & Jam
-  idPelanggan: string;     // Kolom C: ID Pelanggan
-  namaPelanggan: string;   // Kolom D: Nama Pelanggan
-  totalTagihan: number;    // Kolom E: Total Tagihan
-  jumlahBayar: number;     // Kolom F: Jumlah Bayar
-  sisaTunggakan: number;   // Kolom G: Sisa Tunggakan
-  statusPembayaran: TransactionStatus | 'DIBATALKAN'; // Kolom H: LUNAS / CICILAN / DIBATALKAN
-  keterangan: string;      // Kolom I: Keterangan / Kasir
-  metode: string;          // Tunai / Transfer
-  kasir: string;
+  noTransaksi: string;     // PEMBAYARAN Kolom A / RIWAYAT Kolom A: No Transaksi (e.g. TRX-202610-001)
+  tanggal: string;         // PEMBAYARAN Kolom B / RIWAYAT Kolom B: Tanggal & Jam
+  idPelanggan: string;     // PEMBAYARAN Kolom C / RIWAYAT Kolom C: ID Pelanggan
+  namaPelanggan: string;   // PEMBAYARAN Kolom D / RIWAYAT Kolom D: Nama Pelanggan
+  totalTagihan: number;    // PEMBAYARAN Kolom E: Total Tagihan (tidak disimpan terpisah di RIWAYAT)
+  jumlahBayar: number;     // PEMBAYARAN Kolom F / RIWAYAT Kolom E: Jumlah Bayar
+  sisaTunggakan: number;   // PEMBAYARAN Kolom G / RIWAYAT Kolom F: Sisa Tunggakan
+  statusPembayaran: TransactionStatus | 'DIBATALKAN'; // PEMBAYARAN Kolom H: LUNAS / CICILAN / DIBATALKAN
+  keterangan: string;      // PEMBAYARAN Kolom I / RIWAYAT Kolom K (CATATAN): Keterangan / Catatan Revisi
+  metode: string;          // RIWAYAT Kolom G: Tunai / Transfer / DIBATALKAN / PENYESUAIAN / REVISI*
+  kasir: string;           // RIWAYAT Kolom H: Nama Kasir (username di Kolom L)
   // Fitur Revisi Pembayaran
   isRevised?: boolean;
   revisionCount?: number;

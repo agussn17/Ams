@@ -111,6 +111,18 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
     return isAdmin ? all : all.filter(p => p.isActive);
   }, [settings, customers, meterRecords, transactions, archivedReports, isAdmin]);
 
+  const periodKasById = useMemo(() => {
+    const map = new Map<string, number>();
+    periodOptions.forEach(opt => {
+      const cleanOptPeriode = formatPeriode(opt.periode) || opt.periode;
+      const optKas = filterTransactionsByPeriod(opt.transactions, cleanOptPeriode)
+        .filter(t => !t.isCancelled && !isRevisionLogMethod(t.metode))
+        .reduce((acc, t) => acc + (t.jumlahBayar || 0), 0);
+      map.set(opt.id, optKas);
+    });
+    return map;
+  }, [periodOptions]);
+
   const selectedReport = useMemo(() => {
     if (!isAdmin) return periodOptions[0];
     return periodOptions.find(p => p.id === selectedPeriodId) || periodOptions[0];
@@ -229,68 +241,92 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
   // Export Excel for selected period (includes Laporan Rekap + Transaksi Pembayaran sheets)
   const handleExportExcel = async () => {
     if (!isAdmin) return;
-    const { exportLaporanPeriodToExcel } = await import('../../utils/sheetGenerator');
-    await exportLaporanPeriodToExcel(
-      activeSettings,
-      activeCustomers,
-      recordsToExport,
-      activeTxs,
-      selectedReport.isActive ? undefined : sourceLabel
-    );
-    onShowToast?.(
-      `Laporan Excel periode ${displayPeriode} berhasil diunduh (.xlsx).`,
-      'success',
-      'Export Excel Sukses'
-    );
+    try {
+      const { exportLaporanPeriodToExcel } = await import('../../utils/sheetGenerator');
+      await exportLaporanPeriodToExcel(
+        activeSettings,
+        activeCustomers,
+        recordsToExport,
+        activeTxs,
+        selectedReport.isActive ? undefined : sourceLabel
+      );
+      onShowToast?.(
+        `Laporan Excel periode ${displayPeriode} berhasil diunduh (.xlsx).`,
+        'success',
+        'Export Excel Sukses'
+      );
+    } catch {
+      onShowToast?.(
+        'Modul ekspor Excel gagal dimuat atau diproses. Pastikan koneksi tersedia lalu coba lagi.',
+        'error',
+        'Export Excel Gagal'
+      );
+    }
   };
 
   // Export ALL periods into 1 consolidated multi-sheet Excel workbook
   const handleExportAllExcel = async () => {
     if (!isAdmin) return;
-    const { exportAllPeriodsToExcel } = await import('../../utils/sheetGenerator');
-    await exportAllPeriodsToExcel(
-      settings.namaUsaha,
-      periodOptions.map(p => {
-        const cleanPeriod = formatPeriode(p.periode) || p.periode;
-        return {
-          periode: cleanPeriod,
-          sourceLabel:
-            p.source === 'active'
-              ? 'Periode Aktif'
-              : p.source === 'rollover'
-              ? 'Arsip Tutup Bulan'
-              : p.source === 'manual'
-              ? 'Snapshot Tersimpan'
-              : 'Rekonstruksi Riwayat',
-          settings: p.settings,
-          customers: p.customers,
-          meterRecords: p.meterRecords,
-          transactions: filterTransactionsByPeriod(p.transactions, cleanPeriod)
-        };
-      })
-    );
-    onShowToast?.(
-      `Laporan Excel lengkap (${periodOptions.length} periode) berhasil diunduh.`,
-      'success',
-      'Export Semua Bulan Sukses'
-    );
+    try {
+      const { exportAllPeriodsToExcel } = await import('../../utils/sheetGenerator');
+      await exportAllPeriodsToExcel(
+        settings.namaUsaha,
+        periodOptions.map(p => {
+          const cleanPeriod = formatPeriode(p.periode) || p.periode;
+          return {
+            periode: cleanPeriod,
+            sourceLabel:
+              p.source === 'active'
+                ? 'Periode Aktif'
+                : p.source === 'rollover'
+                ? 'Arsip Tutup Bulan'
+                : p.source === 'manual'
+                ? 'Snapshot Tersimpan'
+                : 'Rekonstruksi Riwayat',
+            settings: p.settings,
+            customers: p.customers,
+            meterRecords: p.meterRecords,
+            transactions: filterTransactionsByPeriod(p.transactions, cleanPeriod)
+          };
+        })
+      );
+      onShowToast?.(
+        `Laporan Excel lengkap (${periodOptions.length} periode) berhasil diunduh.`,
+        'success',
+        'Export Semua Bulan Sukses'
+      );
+    } catch {
+      onShowToast?.(
+        'Modul ekspor Excel lengkap gagal dimuat atau diproses. Pastikan koneksi tersedia lalu coba lagi.',
+        'error',
+        'Export Excel Gagal'
+      );
+    }
   };
 
   const handleDownloadPDF = async () => {
     if (!isAdmin) return;
-    const { exportLaporanToPDF } = await import('../../utils/pdfGenerator');
-    exportLaporanToPDF(
-      activeSettings,
-      activeCustomers,
-      recordsToExport,
-      activeTxs,
-      selectedReport.isActive ? undefined : { subtitle: sourceLabel }
-    );
-    onShowToast?.(
-      `Laporan PDF periode ${displayPeriode} berhasil diunduh (.pdf).`,
-      'success',
-      'Download PDF Sukses'
-    );
+    try {
+      const { exportLaporanToPDF } = await import('../../utils/pdfGenerator');
+      exportLaporanToPDF(
+        activeSettings,
+        activeCustomers,
+        recordsToExport,
+        activeTxs,
+        selectedReport.isActive ? undefined : { subtitle: sourceLabel }
+      );
+      onShowToast?.(
+        `Laporan PDF periode ${displayPeriode} berhasil diunduh (.pdf).`,
+        'success',
+        'Download PDF Sukses'
+      );
+    } catch {
+      onShowToast?.(
+        'Modul ekspor PDF gagal dimuat atau diproses. Pastikan koneksi tersedia lalu coba lagi.',
+        'error',
+        'Download PDF Gagal'
+      );
+    }
   };
 
   const summaryCustomersForWA = useMemo(() => {
@@ -483,10 +519,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
         <div className="flex flex-wrap gap-2">
           {periodOptions.map(opt => {
             const isSelected = opt.id === selectedReport.id;
-            const cleanOptPeriode = formatPeriode(opt.periode) || opt.periode;
-            const optKas = filterTransactionsByPeriod(opt.transactions, cleanOptPeriode)
-              .filter(t => !t.isCancelled && !isRevisionLogMethod(t.metode))
-              .reduce((acc, t) => acc + (t.jumlahBayar || 0), 0);
+            const optKas = periodKasById.get(opt.id) ?? 0;
 
             return (
               <button

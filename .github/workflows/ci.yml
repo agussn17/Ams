@@ -20,8 +20,24 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Security audit
+      - name: Security audit (high, blocking)
         run: bun audit --audit-level=high
+
+      - name: Security audit (moderate, informational)
+        run: bun audit --audit-level=moderate || true
+
+      - name: Check Google Apps Script syntax
+        run: |
+          node -e "
+            const fs = require('fs');
+            const vm = require('vm');
+            const files = fs.readdirSync('.').filter(f => f.endsWith('.gs'));
+            if (files.length === 0) throw new Error('No .gs files found');
+            for (const f of files) {
+              new vm.Script(fs.readFileSync(f, 'utf8'), { filename: f });
+              console.log('OK:', f);
+            }
+          "
 
       - name: Type-check TypeScript
         run: bun run lint

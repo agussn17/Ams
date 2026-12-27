@@ -5,8 +5,57 @@ import {
   isOfflinePhotoRef,
   saveOfflineMeterPhoto
 } from './offlinePhotoStore';
+import { isValidGasWebAppUrl } from './formatters';
 
 export const REQUIRED_API_VERSION = 2;
+const OFFLINE_FETCH_TIMEOUT_MS = 20_000;
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = OFFLINE_FETCH_TIMEOUT_MS
+): Promise<Response> {
+  if (typeof AbortController === 'undefined') {
+    return fetch(url, init);
+  }
+  const controller = new AbortController();
+  const timeoutId = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    globalThis.clearTimeout(timeoutId);
+  }
+}
+
+function isHttpErrorResponse(res: Response): boolean {
+  const status = typeof res.status === 'number' ? res.status : 0;
+  return (typeof res.ok === 'boolean' && !res.ok) || status >= 400;
+}
+
+type HttpErrorClass = 'retryable' | 'auth' | 'permanent_4xx';
+
+const PERMANENT_HTTP_4XX_STATUSES = new Set([400, 404, 413, 422]);
+
+function classifyHttpErrorStatus(status: number): HttpErrorClass {
+  if (status === 401 || status === 403) return 'auth';
+  if (PERMANENT_HTTP_4XX_STATUSES.has(status)) return 'permanent_4xx';
+  return 'retryable';
+}
+
+function isTimeoutError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = (err as { name?: unknown }).name;
+  return name === 'AbortError' || name === 'TimeoutError';
+}
+
+async function readJsonSafely(res: Response): Promise<any | null> {
+  if (!res || typeof res.json !== 'function') return null;
+  try {
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
 
 const QUEUE_KEY = 'air_system_offline_queue_v1';
 const DEAD_KEY = 'air_system_offline_dead_v1';
@@ -15,8 +64,14 @@ const MAX_DEAD_LETTERS = 50;
 const MAX_QUEUE_SIZE = 200;
 export const MAX_NON_JSON_ATTEMPTS = 5;
 export const NON_JSON_BACKOFF_MS = [15_000, 60_000, 300_000, 900_000, 1_800_000];
+export const MAX_HTTP_4XX_ATTEMPTS = 5;
+export const HTTP_RETRY_BACKOFF_MS = [15_000, 60_000, 300_000, 900_000, 1_800_000];
 export const OFFLINE_QUEUE_CHANGED_EVENT = 'offline-queue-changed';
 export const OFFLINE_DEAD_LETTER_CHANGED_EVENT = 'offline-dead-letter-changed';
+
+// Penghitung retry in-memory khusus error sementara (429/5xx/408/timeout/proxy 401-403)
+// agar tidak mencemari item.attempts yang khusus untuk batas penolakan permanen (non-JSON & 4xx).
+const transientRetryCounts = new Map<string, number>();
 
 export type OfflineOwnerRelation = 'current' | 'other' | 'unowned';
 
@@ -242,6 +297,27 @@ function tryGetAllReferencedOfflinePhotoRefs(extraRefs?: Iterable<string>): Set<
   return refs;
 }
 
+/** Baca referensi foto idb: dari antrean offline dan dead-letter secara fail-safe (null bila storage korup/gagal dibaca). */
+export function readQueueAndDeadLetterPhotoRefsSafe(): { queueFotoRefs: string[]; deadLetterFotoRefs: string[] } | null {
+  const queueRes = readJsonArraySafe<OfflineActionItem>(QUEUE_KEY);
+  if (!queueRes.ok) return null;
+  const deadRes = readJsonArraySafe<OfflineRejection>(DEAD_KEY);
+  if (!deadRes.ok) return null;
+  const queueFotoRefs: string[] = [];
+  for (const item of queueRes.items) {
+    if (typeof item?.payload?.fotoMeter === 'string' && isOfflinePhotoRef(item.payload.fotoMeter)) {
+      queueFotoRefs.push(item.payload.fotoMeter.trim());
+    }
+  }
+  const deadLetterFotoRefs: string[] = [];
+  for (const dead of deadRes.items) {
+    if (typeof dead?.payload?.fotoMeter === 'string' && isOfflinePhotoRef(dead.payload.fotoMeter)) {
+      deadLetterFotoRefs.push(dead.payload.fotoMeter.trim());
+    }
+  }
+  return { queueFotoRefs, deadLetterFotoRefs };
+}
+
 /** Kumpulkan seluruh referensi idb: yang masih dipakai di antrean, dead-letter, data meter aktif, atau referensi tambahan. */
 export function getReferencedOfflinePhotoRefs(extraRefs?: Iterable<string>): Set<string> {
   const refs = new Set<string>();
@@ -405,11 +481,24 @@ function stamp(payload: Record<string, any>): Record<string, any> {
   };
 }
 
+function scheduleTransientBackoff(itemId: string, existingAttempts?: number): void {
+  const count = (transientRetryCounts.get(itemId) || 0) + 1;
+  transientRetryCounts.set(itemId, count);
+  const backoffMs = HTTP_RETRY_BACKOFF_MS[Math.min(count - 1, HTTP_RETRY_BACKOFF_MS.length - 1)];
+  updateQueue(
+    new Set(),
+    new Map([[itemId, { attempts: existingAttempts || 0, nextRetryAt: Date.now() + backoffMs }]])
+  );
+}
+
 function updateQueue(
   idsToRemove: Set<string>,
   metaUpdates?: Map<string, { attempts: number; nextRetryAt?: number }>
 ): void {
   if (idsToRemove.size === 0 && (!metaUpdates || metaUpdates.size === 0)) return;
+  for (const id of idsToRemove) {
+    transientRetryCounts.delete(id);
+  }
   const latest = loadOfflineQueue()
     .filter(item => !idsToRemove.has(item.id))
     .map(item => {
@@ -436,11 +525,22 @@ export interface OfflineActionResult {
   code?: string;
 }
 
+const OFFLINE_STORAGE_LOCK_NAME = 'air-offline-storage';
+
+async function withOfflineStorageLock<T>(fn: () => Promise<T>): Promise<T> {
+  if (typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function') {
+    return navigator.locks.request(OFFLINE_STORAGE_LOCK_NAME, fn);
+  }
+  return fn();
+}
+
 export async function sendOrQueueActionWithResult(
   webAppUrl: string | undefined,
   token: string | undefined,
-  payload: Record<string, any>
+  payload: Record<string, any>,
+  options?: { allowQueue?: boolean }
 ): Promise<OfflineActionResult> {
+  const allowQueue = options?.allowQueue !== false;
   if (writesBlockedByApiVersion) {
     return {
       status: 'failed',
@@ -451,7 +551,7 @@ export async function sendOrQueueActionWithResult(
     };
   }
   const url = (webAppUrl || '').trim();
-  if (!url || !/^https?:\/\//i.test(url)) {
+  if (!isValidGasWebAppUrl(url)) {
     return {
       status: 'failed',
       ok: false,
@@ -467,14 +567,24 @@ export async function sendOrQueueActionWithResult(
   const stamped = stamp(payload);
 
   const enqueue = async (): Promise<OfflineActionResult> => {
-    const current = loadOfflineQueue();
-    if (current.length >= MAX_QUEUE_SIZE) {
+    if (!allowQueue) {
+      return {
+        status: 'failed',
+        ok: false,
+        queued: false,
+        code: 'QUEUE_DISALLOWED',
+        message: 'Aksi ini memerlukan koneksi langsung ke server dan tidak dapat disimpan ke antrean offline.'
+      };
+    }
+    // Cek awal sebelum operasi IndexedDB agar tidak menyimpan foto sia-sia saat antrean sudah penuh.
+    const initialQueue = loadOfflineQueue();
+    if (initialQueue.length >= MAX_QUEUE_SIZE) {
       if (isOfflinePhotoRef(stamped.fotoMeter)) {
         deleteUnreferencedPhotos([String(stamped.fotoMeter).trim()]);
       }
       const message = `Antrean offline telah mencapai batas maksimal (${MAX_QUEUE_SIZE} aksi). Hubungkan internet dan lakukan sinkronisasi sebelum menambahkan aksi baru.`;
       dispatchStorageFull(
-        current.length,
+        initialQueue.length,
         message,
         { action: String(stamped.action || '') }
       );
@@ -493,68 +603,95 @@ export async function sendOrQueueActionWithResult(
       queuePayload = { ...stamped, fotoMeter: storedRef };
       if (isOfflinePhotoRef(storedRef)) {
         candidatePhotoRef = storedRef.trim();
+      } else if (storedRef.startsWith('data:image/')) {
+        dispatchPhotoWarning(
+          stamped,
+          'IndexedDB tidak tersedia/diblokir; foto disimpan sementara di penyimpanan utama yang berkapasitas terbatas. Segera sinkronkan data.'
+        );
       }
     } else if (isOfflinePhotoRef(stamped.fotoMeter)) {
       candidatePhotoRef = String(stamped.fotoMeter).trim();
     }
-    const item: OfflineActionItem = {
-      id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      createdAt: new Date().toISOString(),
-      payload: queuePayload,
-      username: requestOwner,
-      attempts: 0
-    };
-    current.push(item);
-    const hasPhoto = Boolean(queuePayload.fotoMeter);
-    if (saveOfflineQueue(current, !hasPhoto)) {
-      return {
-        status: 'queued',
-        ok: false,
-        queued: true
-      };
-    }
-    if (hasPhoto) {
-      const payloadWithoutPhoto = { ...queuePayload };
-      delete payloadWithoutPhoto.fotoMeter;
-      current[current.length - 1] = { ...item, payload: payloadWithoutPhoto };
-      if (saveOfflineQueue(current, true)) {
-        const actionName = String(queuePayload.action || '');
-        const droppedPhotoCustomerId =
-          actionName === 'saveMeter' || actionName === 'reviseMeter'
-            ? String(queuePayload.id || '').trim()
-            : '';
-        const droppedMessage = 'Penyimpanan browser penuh. Data tetap disimpan ke antrean offline tanpa foto meter; segera hubungkan internet untuk sinkronisasi.';
-        dispatchStorageFull(
-          current.length,
-          droppedMessage,
-          {
-            action: actionName,
-            ...(droppedPhotoCustomerId ? { droppedPhotoCustomerId } : {})
-          }
-        );
+
+    return withOfflineStorageLock(async () => {
+      const current = loadOfflineQueue();
+      if (current.length >= MAX_QUEUE_SIZE) {
         if (candidatePhotoRef) {
           deleteUnreferencedPhotos([candidatePhotoRef]);
         }
+        const message = `Antrean offline telah mencapai batas maksimal (${MAX_QUEUE_SIZE} aksi). Hubungkan internet dan lakukan sinkronisasi sebelum menambahkan aksi baru.`;
+        dispatchStorageFull(
+          current.length,
+          message,
+          { action: String(stamped.action || '') }
+        );
+        return {
+          status: 'failed',
+          ok: false,
+          queued: false,
+          code: 'QUEUE_FULL',
+          message
+        };
+      }
+      const item: OfflineActionItem = {
+        id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        createdAt: new Date().toISOString(),
+        payload: queuePayload,
+        username: requestOwner,
+        attempts: 0
+      };
+      current.push(item);
+      const hasPhoto = Boolean(queuePayload.fotoMeter);
+      if (saveOfflineQueue(current, !hasPhoto)) {
         return {
           status: 'queued',
           ok: false,
-          queued: true,
-          photoDropped: true,
-          code: 'PHOTO_DROPPED',
-          message: droppedMessage
+          queued: true
         };
       }
-    }
-    if (candidatePhotoRef) {
-      deleteUnreferencedPhotos([candidatePhotoRef]);
-    }
-    return {
-      status: 'failed',
-      ok: false,
-      queued: false,
-      code: 'STORAGE_WRITE_FAILED',
-      message: 'Antrean data offline gagal disimpan ke penyimpanan perangkat. Pastikan ruang browser tersedia lalu coba lagi.'
-    };
+      if (hasPhoto) {
+        const payloadWithoutPhoto = { ...queuePayload };
+        delete payloadWithoutPhoto.fotoMeter;
+        current[current.length - 1] = { ...item, payload: payloadWithoutPhoto };
+        if (saveOfflineQueue(current, true)) {
+          const actionName = String(queuePayload.action || '');
+          const droppedPhotoCustomerId =
+            actionName === 'saveMeter' || actionName === 'reviseMeter'
+              ? String(queuePayload.id || '').trim()
+              : '';
+          const droppedMessage = 'Penyimpanan browser penuh. Data tetap disimpan ke antrean offline tanpa foto meter; segera hubungkan internet untuk sinkronisasi.';
+          dispatchStorageFull(
+            current.length,
+            droppedMessage,
+            {
+              action: actionName,
+              ...(droppedPhotoCustomerId ? { droppedPhotoCustomerId } : {})
+            }
+          );
+          if (candidatePhotoRef) {
+            deleteUnreferencedPhotos([candidatePhotoRef]);
+          }
+          return {
+            status: 'queued',
+            ok: false,
+            queued: true,
+            photoDropped: true,
+            code: 'PHOTO_DROPPED',
+            message: droppedMessage
+          };
+        }
+      }
+      if (candidatePhotoRef) {
+        deleteUnreferencedPhotos([candidatePhotoRef]);
+      }
+      return {
+        status: 'failed',
+        ok: false,
+        queued: false,
+        code: 'STORAGE_WRITE_FAILED',
+        message: 'Antrean data offline gagal disimpan ke penyimpanan perangkat. Pastikan ruang browser tersedia lalu coba lagi.'
+      };
+    });
   };
 
   if (!token || (typeof navigator !== 'undefined' && !navigator.onLine)) {
@@ -580,11 +717,28 @@ export async function sendOrQueueActionWithResult(
       }
     }
 
-    const res = await fetch(url, {
+    const res = await fetchWithTimeout(url, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({ ...requestPayload, offlineQueued: false, token })
     });
+    if (isHttpErrorResponse(res)) {
+      const status = typeof res.status === 'number' ? res.status : 0;
+      if (classifyHttpErrorStatus(status) === 'auth') {
+        const authProbe = await readJsonSafely(res);
+        if (authProbe?.authRequired) {
+          const queuedRes = await enqueue();
+          window.dispatchEvent(new Event('auth-expired'));
+          return {
+            ...queuedRes,
+            authRequired: true,
+            code: queuedRes.code || 'AUTH_REQUIRED',
+            message: queuedRes.message || (typeof authProbe.message === 'string' ? authProbe.message : 'Sesi login telah berakhir.')
+          };
+        }
+      }
+      return enqueue();
+    }
     const data = await res.json();
     if (data && data.success === true) {
       if (sentOfflinePhotoRef) {
@@ -666,7 +820,7 @@ async function flushQueue(
 ): Promise<number> {
   if (writesBlockedByApiVersion) return 0;
   const url = (webAppUrl || '').trim();
-  if (!url || !/^https?:\/\//i.test(url) || !token) return 0;
+  if (!isValidGasWebAppUrl(url) || !token) return 0;
   if (typeof navigator !== 'undefined' && !navigator.onLine) return 0;
 
   const me = normalizeUsername(context.username);
@@ -715,11 +869,66 @@ async function flushQueue(
 
     let data: any;
     try {
-      const res = await fetch(url, {
+      const res = await fetchWithTimeout(url, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body: JSON.stringify({ ...requestPayload, offlineQueued: true, token })
       });
+      if (isHttpErrorResponse(res)) {
+        const status = typeof res.status === 'number' ? res.status : 0;
+        const errClass = classifyHttpErrorStatus(status);
+
+        if (errClass === 'auth') {
+          const authProbe = await readJsonSafely(res);
+          const sessionChangedAfterAuthProbe = normalizeUsername(context.username) !== me;
+          if (authProbe?.authRequired) {
+            if (!sessionChangedAfterAuthProbe) {
+              window.dispatchEvent(new Event('auth-expired'));
+            }
+            break;
+          }
+          // HTTP 401/403 berupa HTML/non-JSON/proxy error tidak boleh dianggap penolakan permanen transaksi.
+          scheduleTransientBackoff(item.id, item.attempts);
+          break;
+        }
+
+        if (errClass === 'retryable') {
+          // HTTP 408/429/5xx dan status ambigu wajib retryable dengan backoff bertahap tanpa dead-letter.
+          scheduleTransientBackoff(item.id, item.attempts);
+          break;
+        }
+
+        // HTTP 4xx permanen (400, 404, 413, 422): backoff bertahap hingga maks 5 percobaan, lalu dead-letter.
+        const errPayload = await readJsonSafely(res);
+        const sessionChangedAfterErrRead = normalizeUsername(context.username) !== me;
+        const attempts = (item.attempts || 0) + 1;
+        if (attempts >= MAX_HTTP_4XX_ATTEMPTS) {
+          const serverMsg = errPayload && typeof errPayload.message === 'string' && errPayload.message.trim()
+            ? errPayload.message.trim()
+            : '';
+          const saved = reportRejected(
+            item.payload,
+            serverMsg
+              ? `Permintaan ditolak server (HTTP ${status}) setelah ${attempts} percobaan: ${serverMsg}`
+              : `Permintaan ditolak server (HTTP ${status}) setelah ${attempts} percobaan. Silakan periksa data lalu input ulang bila diperlukan.`,
+            'HTTP_4XX_REJECTED',
+            itemOwner
+          );
+          if (!saved) {
+            // Jangan hapus item dari QUEUE_KEY bila gagal menyimpan dead-letter; hentikan flush agar urutan FIFO terjaga.
+            break;
+          }
+          updateQueue(new Set([item.id]));
+          if (sessionChangedAfterErrRead) break;
+          continue;
+        }
+        const backoffMs = HTTP_RETRY_BACKOFF_MS[Math.min(attempts - 1, HTTP_RETRY_BACKOFF_MS.length - 1)];
+        updateQueue(
+          new Set(),
+          new Map([[item.id, { attempts, nextRetryAt: Date.now() + backoffMs }]])
+        );
+        break;
+      }
       data = await res.json();
     } catch (err) {
       if (err instanceof SyntaxError) {
@@ -746,6 +955,9 @@ async function flushQueue(
           new Set(),
           new Map([[item.id, { attempts, nextRetryAt: Date.now() + backoffMs }]])
         );
+      } else if (isTimeoutError(err)) {
+        // Request timeout (AbortError/TimeoutError): retryable dengan backoff tanpa membuang item ke dead-letter.
+        scheduleTransientBackoff(item.id, item.attempts);
       }
       // Error jaringan/offline murni TIDAK pernah menaikkan attempts atau membuang item ke dead-letter.
       break;
@@ -877,6 +1089,30 @@ export function clearOfflineDeadLetters(onlyCurrentUser = true): void {
   }
 }
 
+/** Ambil daftar catatan aksi offline yang ditolak (dead-letter) milik akun aktif saat ini. */
+export function getDeadLettersForCurrentUser(): OfflineRejection[] {
+  const me = normalizeUsername(context.username);
+  if (!me) return [];
+  return loadDeadLetters().filter(item => classifyOfflineOwner(item.username, me) === 'current');
+}
+
+/** Ringkas isi dead-letter untuk ditampilkan pada dialog konfirmasi sebelum penghapusan (T10-04). */
+export function formatDeadLetterSummary(items?: OfflineRejection[], maxPreview = 5): string {
+  const list = items ?? getDeadLettersForCurrentUser();
+  if (list.length === 0) return 'Tidak ada daftar aksi ditolak untuk ditampilkan.';
+  const lines = list.slice(0, maxPreview).map((item, idx) => {
+    const action = String(item?.action || item?.payload?.action || 'aksi');
+    const target = item?.payload?.id || item?.payload?.noTransaksi || item?.payload?.idAjuan || '';
+    const reason = String(item?.message || item?.code || 'Ditolak server').trim();
+    const shortReason = reason.length > 90 ? `${reason.slice(0, 87)}...` : reason;
+    return `${idx + 1}. ${action}${target ? ` (${target})` : ''} — ${shortReason}`;
+  });
+  if (list.length > maxPreview) {
+    lines.push(`...dan ${list.length - maxPreview} aksi lainnya.`);
+  }
+  return lines.join('\n');
+}
+
 /** Bersihkan antrean aksi offline yang belum terkirim (default: hanya milik akun saat ini). */
 export function clearOfflineQueue(onlyCurrentUser = true): void {
   try {
@@ -904,6 +1140,9 @@ export function clearOfflineQueue(onlyCurrentUser = true): void {
       removed = all;
       localStorage.removeItem(QUEUE_KEY);
       dispatchQueueChanged();
+    }
+    for (const item of removed) {
+      transientRetryCounts.delete(item.id);
     }
     const removedRefs = removed
       .map(item => item?.payload?.fotoMeter)

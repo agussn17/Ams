@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   X,
   RefreshCw,
@@ -20,6 +20,27 @@ import { copyTextToClipboard, formatPeriode, formatTanggal, formatRupiah, isVali
 import { filterTransactionsByPeriod } from '../../utils/periodReports';
 import { flushOfflineActions, hasAnyPendingOfflineActions } from '../../utils/offlineSync';
 import { useModalDialog } from '../../hooks/useModalDialog';
+
+function readJsonWithAbort<T = any>(res: Response, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' }));
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+    res.json().then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value as T);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      }
+    );
+  });
+}
 
 interface SyncModalProps {
   isOpen: boolean;
@@ -82,14 +103,43 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   const [scriptCodes, setScriptCodes] = useState<Partial<Record<'setup' | 'code' | 'api' | 'migrasi', string>>>({});
   const [pushMode, setPushMode] = useState<'append-missing' | 'replace-master'>('append-missing');
   const [confirmPhrase, setConfirmPhrase] = useState('');
+  const isMountedRef = useRef(true);
+  const isOpenRef = useRef(isOpen);
+  const wasOpenRef = useRef(false);
+  isOpenRef.current = isOpen;
+  const latestAuthTokenRef = useRef(authToken);
+  latestAuthTokenRef.current = authToken;
+  const activeAbortControllerRef = useRef<AbortController | null>(null);
+  const requestSeqRef = useRef(0);
+
+  const abortActiveRequest = () => {
+    requestSeqRef.current += 1;
+    const controller = activeAbortControllerRef.current;
+    activeAbortControllerRef.current = null;
+    if (controller) {
+      controller.abort();
+    }
+  };
 
   useEffect(() => {
-    if (isOpen) {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      abortActiveRequest();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isOpen && !wasOpenRef.current) {
       setUrlInput(syncConfig.webAppUrl || '');
       setSyncStatus({ type: 'idle', title: '', message: '' });
       setPushMode('append-missing');
       setConfirmPhrase('');
+    } else if (!isOpen && wasOpenRef.current) {
+      abortActiveRequest();
+      setIsLoading(false);
     }
+    wasOpenRef.current = isOpen;
   }, [isOpen, syncConfig.webAppUrl]);
 
   useModalDialog(isOpen, onClose, isLoading);
@@ -133,15 +183,26 @@ export const SyncModal: React.FC<SyncModalProps> = ({
 
   const handleSaveUrl = () => {
     const trimmed = urlInput.trim();
+    if (trimmed && !isValidGasWebAppUrl(trimmed)) {
+      setSyncStatus({
+        type: 'warning',
+        title: 'URL Tidak Valid',
+        message: 'URL Web App harus menggunakan https://script.google.com/.../exec yang valid.'
+      });
+      return;
+    }
+    const unchanged = trimmed === (syncConfig.webAppUrl || '').trim();
     onUpdateSyncConfig({
       ...syncConfig,
       webAppUrl: trimmed,
-      status: trimmed ? 'connected' : 'disconnected'
+      status: !trimmed ? 'disconnected' : (unchanged ? syncConfig.status : 'disconnected')
     });
     setSyncStatus({
       type: 'success',
       title: 'URL Berhasil Disimpan',
-      message: 'URL Google Apps Script Web App telah disimpan ke pengaturan sistem.'
+      message: trimmed
+        ? 'URL Google Apps Script Web App telah disimpan. Klik "Tarik Data dari Sheets" untuk memverifikasi koneksi.'
+        : 'URL Google Apps Script Web App telah dikosongkan.'
     });
   };
 
@@ -165,6 +226,8 @@ export const SyncModal: React.FC<SyncModalProps> = ({
       return;
     }
 
+    abortActiveRequest();
+    const reqSeq = requestSeqRef.current;
     setIsLoading(true);
     setSyncStatus({
       type: 'idle',
@@ -172,9 +235,21 @@ export const SyncModal: React.FC<SyncModalProps> = ({
       message: 'Sedang menarik data terbaru...'
     });
 
+    const sessionTokenBefore = authToken;
+    const isActiveSession = () =>
+      isMountedRef.current &&
+      isOpenRef.current &&
+      requestSeqRef.current === reqSeq &&
+      latestAuthTokenRef.current === sessionTokenBefore;
+
+    let controller: AbortController | null = null;
+    let timeoutId: number | null = null;
+    let timedOut = false;
+
     try {
       if (authToken && !isBackendOutdated && targetUrl === (syncConfig.webAppUrl || '').trim()) {
         await flushOfflineActions(targetUrl, authToken);
+        if (!isActiveSession()) return;
       }
 
       if (hasAnyPendingOfflineActions()) {
@@ -186,6 +261,12 @@ export const SyncModal: React.FC<SyncModalProps> = ({
         return;
       }
 
+      controller = new AbortController();
+      activeAbortControllerRef.current = controller;
+      timeoutId = window.setTimeout(() => {
+        timedOut = true;
+        controller?.abort();
+      }, 30_000);
       const response = await fetch(targetUrl, {
         method: 'POST',
         headers: {
@@ -194,14 +275,17 @@ export const SyncModal: React.FC<SyncModalProps> = ({
         body: JSON.stringify({
           action: 'getAllData',
           token: authToken
-        })
+        }),
+        signal: controller.signal
       });
+      if (!isActiveSession()) return;
 
       if (!response.ok) {
         throw new Error(`HTTP Error status: ${response.status} (${response.statusText})`);
       }
 
-      const data = await response.json();
+      const data = await readJsonWithAbort(response, controller.signal);
+      if (!isActiveSession()) return;
 
       if (data && data.authRequired) {
         window.dispatchEvent(new Event('auth-expired'));
@@ -250,20 +334,32 @@ export const SyncModal: React.FC<SyncModalProps> = ({
         throw new Error(data.message || 'Respons tidak memuat data yang valid.');
       }
     } catch (err: any) {
+      if (!isActiveSession()) return;
       console.error('Gagal sinkronisasi tarik:', err);
+      const message = timedOut || err?.name === 'AbortError'
+        ? 'Waktu tunggu habis saat menghubungi Google Sheets (30 detik). Silakan coba lagi.'
+        : (err.message || 'Terjadi kesalahan saat menghubungi URL Web App.');
       setSyncStatus({
         type: 'error',
         title: 'Gagal Menghubungkan Google Sheets',
-        message: err.message || 'Terjadi kesalahan saat menghubungi URL Web App.',
+        message,
         details: 'Pastikan file Api.gs sudah di-deploy dengan akses "Siapa saja (Anyone)" dan URL berakhiran /exec.'
       });
       onUpdateSyncConfig({
         ...syncConfig,
         status: 'error',
-        errorMessage: err.message
+        errorMessage: message
       });
     } finally {
-      setIsLoading(false);
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+      }
+      if (controller && activeAbortControllerRef.current === controller) {
+        activeAbortControllerRef.current = null;
+      }
+      if (isMountedRef.current && requestSeqRef.current === reqSeq) {
+        setIsLoading(false);
+      }
     }
   };
   // 2. Kirim Data ke Google Sheets (Push / Upload)
@@ -318,6 +414,8 @@ export const SyncModal: React.FC<SyncModalProps> = ({
       return;
     }
 
+    abortActiveRequest();
+    const reqSeq = requestSeqRef.current;
     setIsLoading(true);
     setSyncStatus({
       type: 'idle',
@@ -391,14 +489,32 @@ export const SyncModal: React.FC<SyncModalProps> = ({
       timestamp: new Date().toISOString()
     };
 
+    const sessionTokenBefore = authToken;
+    const isActiveSession = () =>
+      isMountedRef.current &&
+      isOpenRef.current &&
+      requestSeqRef.current === reqSeq &&
+      latestAuthTokenRef.current === sessionTokenBefore;
+
+    const controller = new AbortController();
+    activeAbortControllerRef.current = controller;
+    let timeoutId: number | null = null;
+    let timedOut = false;
+
     try {
+      timeoutId = window.setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, 30_000);
       const response = await fetch(targetUrl, {
         method: 'POST',
         headers: {
           'Content-Type': 'text/plain;charset=utf-8'
         },
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
+        signal: controller.signal
       });
+      if (!isActiveSession()) return;
 
       if (!response.ok) {
         throw new Error(`HTTP Error status: ${response.status} (${response.statusText || 'Gagal'})`);
@@ -406,10 +522,12 @@ export const SyncModal: React.FC<SyncModalProps> = ({
 
       let resData: any = null;
       try {
-        resData = await response.json();
-      } catch {
+        resData = await readJsonWithAbort(response, controller.signal);
+      } catch (jsonErr: any) {
+        if (timedOut || jsonErr?.name === 'AbortError') throw jsonErr;
         throw new Error('Respons server bukan JSON yang valid. Pastikan Web App Apps Script sudah di-deploy dengan akses "Siapa saja (Anyone)".');
       }
+      if (!isActiveSession()) return;
 
       if (resData && resData.authRequired) {
         window.dispatchEvent(new Event('auth-expired'));
@@ -436,15 +554,27 @@ export const SyncModal: React.FC<SyncModalProps> = ({
       });
       onPushSuccess?.();
     } catch (err: any) {
+      if (!isActiveSession()) return;
       console.error('Gagal kirim data:', err);
+      const message = timedOut || err?.name === 'AbortError'
+        ? 'Waktu tunggu habis saat mengirim data ke Spreadsheet (30 detik). Silakan periksa data server sebelum mengulang.'
+        : (err.message || 'Tidak dapat mengirim data ke Apps Script.');
       setSyncStatus({
         type: 'error',
         title: 'Gagal Mengirim Data ke Spreadsheet',
-        message: err.message || 'Tidak dapat mengirim data ke Apps Script.',
+        message,
         details: 'Jika menggunakan CORS dari browser, pastikan file Api.gs di spreadsheet memiliki handler doPost yang aktif.'
       });
     } finally {
-      setIsLoading(false);
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+      }
+      if (activeAbortControllerRef.current === controller) {
+        activeAbortControllerRef.current = null;
+      }
+      if (isMountedRef.current && requestSeqRef.current === reqSeq) {
+        setIsLoading(false);
+      }
     }
   };
   return (

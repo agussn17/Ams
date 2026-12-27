@@ -59,7 +59,12 @@ export async function saveOfflineMeterPhoto(dataUrl: string, keyHint?: string): 
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
       const req = store.put(cleanDataUrl, key);
-      req.onerror = () => resolve(cleanDataUrl);
+      req.onerror = () => {
+        try {
+          db.close();
+        } catch {}
+        resolve(cleanDataUrl);
+      };
       tx.oncomplete = () => {
         db.close();
         resolve(`${OFFLINE_PHOTO_REF_PREFIX}${key}`);
@@ -99,6 +104,10 @@ export async function getOfflineMeterPhoto(ref: string): Promise<string | null> 
         resolve(result);
       };
       req.onerror = () => {
+        db.close();
+        resolve(null);
+      };
+      tx.onerror = () => {
         db.close();
         resolve(null);
       };

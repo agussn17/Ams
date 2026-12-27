@@ -46,9 +46,16 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
     return acc + sisa;
   }, 0);
 
+  const [pdfError, setPdfError] = React.useState('');
+
   const handleDownloadPDF = async () => {
-    const { exportLaporanToPDF } = await import('../../utils/pdfGenerator');
-    exportLaporanToPDF(settings, customers, meterRecords, periodTransactions, subtitle ? { subtitle } : undefined);
+    setPdfError('');
+    try {
+      const { exportLaporanToPDF } = await import('../../utils/pdfGenerator');
+      exportLaporanToPDF(settings, customers, meterRecords, periodTransactions, subtitle ? { subtitle } : undefined);
+    } catch {
+      setPdfError('Modul ekspor PDF gagal dimuat. Pastikan koneksi tersedia lalu coba lagi.');
+    }
   };
 
   const handleBrowserPrint = () => {
@@ -98,6 +105,12 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
             </button>
           </div>
         </div>
+
+        {pdfError && (
+          <div role="alert" className="no-print px-4 py-2 bg-rose-950/90 border-b border-rose-500/40 text-rose-200 text-xs font-medium">
+            {pdfError}
+          </div>
+        )}
 
         {/* Scrollable Printable Document Paper */}
         <div className="print-report-scroll p-4 sm:p-6 overflow-y-auto bg-slate-950 flex justify-center">

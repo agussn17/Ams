@@ -15,7 +15,7 @@ import {
   Info
 } from 'lucide-react';
 import { AuditLogEntry } from '../../types';
-import { copyTextToClipboard, isValidGasWebAppUrl } from '../../utils/formatters';
+import { copyTextToClipboard, isValidGasWebAppUrl, sanitizeSpreadsheetFormulaValue } from '../../utils/formatters';
 import { useModalDialog } from '../../hooks/useModalDialog';
 
 interface AuditLogViewProps {
@@ -116,7 +116,7 @@ function formatJsonBlock(raw: string): string {
 
 function sanitizeCsvCell(value: unknown): string {
   const raw = String(value ?? '');
-  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  const safe = sanitizeSpreadsheetFormulaValue(raw);
   return `"${safe.replace(/"/g, '""')}"`;
 }
 
@@ -176,6 +176,11 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
       abortControllerRef.current?.abort();
       const controller = new AbortController();
       abortControllerRef.current = controller;
+      let timedOut = false;
+      const timeoutId = window.setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, 15_000);
 
       setIsLoading(true);
       setErrorMsg('');
@@ -196,7 +201,7 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
         });
 
         const payload = await res.json();
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || abortControllerRef.current !== controller) return;
 
         if (payload?.authRequired === true) {
           window.dispatchEvent(new Event('auth-expired'));
@@ -218,14 +223,26 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
           setAvailableActions(payload.availableActions);
         }
       } catch (err) {
-        if ((err as Error)?.name === 'AbortError') return;
+        if ((err as Error)?.name === 'AbortError') {
+          if (timedOut && abortControllerRef.current === controller) {
+            const msg = 'Waktu tunggu habis saat memuat log audit (15 detik). Silakan coba lagi.';
+            setErrorMsg(msg);
+            if (notifyOnError) {
+              onShowToast?.(msg, 'error', 'Waktu Tunggu Habis');
+            }
+          }
+          return;
+        }
+        if (abortControllerRef.current !== controller) return;
         const msg = 'Tidak dapat terhubung ke server Google Apps Script. Periksa koneksi internet Anda.';
         setErrorMsg(msg);
         if (notifyOnError) {
           onShowToast?.(msg, 'error', 'Koneksi Gagal');
         }
       } finally {
+        window.clearTimeout(timeoutId);
         if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
           setIsLoading(false);
         }
       }

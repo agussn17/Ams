@@ -72,7 +72,22 @@ function setupSemuaSheetInternal_(forceReset) {
 }
 
 function setupSemuaSheet() {
-  setupSemuaSheetInternal_(false);
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(25000)) {
+    try {
+      SpreadsheetApp.getUi().alert(
+        "⏳ Sistem Sedang Sibuk",
+        "Operasi setup atau sinkronisasi lain sedang berjalan. Silakan coba beberapa saat lagi.",
+        SpreadsheetApp.getUi().ButtonSet.OK
+      );
+    } catch (errBusyUi) {}
+    return;
+  }
+  try {
+    setupSemuaSheetInternal_(false);
+  } finally {
+    lock.releaseLock();
+  }
   try {
     SpreadsheetApp.getUi().alert(
       "✅ Sukses Setup Sistem!",
@@ -100,47 +115,62 @@ function resetTotalDenganKonfirmasi() {
     return { success: false, cancelled: true, message: "Frasa konfirmasi tidak cocok." };
   }
 
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var stamp = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyyMMdd-HHmmss");
-  var backupName = "BACKUP_AIR_RESET_" + stamp;
-  var backupCopy = null;
-  try {
-    backupCopy = DriveApp.getFileById(ss.getId()).makeCopy(backupName);
-    bersihkanSheetUsersPadaBackup_(backupCopy);
-  } catch (errBackup) {
-    if (backupCopy && backupCopy.setTrashed) {
-      try { backupCopy.setTrashed(true); } catch (eTrashBackup) {}
-    }
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(25000)) {
     ui.alert(
-      "❌ Reset Dibatalkan!",
-      "Gagal membuat salinan backup Drive yang aman (" + errBackup + "). Tidak ada data yang dihapus.",
+      "⏳ Reset Ditunda",
+      "Operasi lain sedang mengakses spreadsheet. Tidak ada data yang dihapus; silakan coba lagi setelah selesai.",
       ui.ButtonSet.OK
     );
-    return { success: false, message: "Gagal membuat backup Drive: " + errBackup };
+    return { success: false, message: "Sistem sedang sibuk memproses operasi lain." };
   }
 
-  setupSemuaSheetInternal_(true);
-
-  if (typeof clearAllDataCache_ === "function") {
-    try { clearAllDataCache_(); } catch (errCache) {}
-  }
-  if (typeof naikkanDataVersion_ === "function") {
-    try { naikkanDataVersion_(); } catch (errVer) {}
-  }
-  if (typeof tulisAudit_ === "function") {
+  var backupName = "";
+  try {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var stamp = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyyMMdd-HHmmss");
+    backupName = "BACKUP_AIR_RESET_" + stamp;
+    var backupCopy = null;
     try {
-      tulisAudit_({
-        username: "sheet-owner",
-        role: "admin",
-        aksi: "resetTotalDenganKonfirmasi",
-        entityType: "SYSTEM",
-        entityId: ss.getId(),
-        sebelum: "",
-        sesudah: "RESET_TOTAL",
-        alasan: "Konfirmasi HAPUS SEMUA DATA",
-        meta: { backupName: backupName }
-      });
-    } catch (errAudit) {}
+      backupCopy = DriveApp.getFileById(ss.getId()).makeCopy(backupName);
+      bersihkanSheetUsersPadaBackup_(backupCopy);
+    } catch (errBackup) {
+      if (backupCopy && backupCopy.setTrashed) {
+        try { backupCopy.setTrashed(true); } catch (eTrashBackup) {}
+      }
+      ui.alert(
+        "❌ Reset Dibatalkan!",
+        "Gagal membuat salinan backup Drive yang aman (" + errBackup + "). Tidak ada data yang dihapus.",
+        ui.ButtonSet.OK
+      );
+      return { success: false, message: "Gagal membuat backup Drive: " + errBackup };
+    }
+
+    setupSemuaSheetInternal_(true);
+
+    if (typeof clearAllDataCache_ === "function") {
+      try { clearAllDataCache_(); } catch (errCache) {}
+    }
+    if (typeof naikkanDataVersion_ === "function") {
+      try { naikkanDataVersion_(); } catch (errVer) {}
+    }
+    if (typeof tulisAudit_ === "function") {
+      try {
+        tulisAudit_({
+          username: "sheet-owner",
+          role: "admin",
+          aksi: "resetTotalDenganKonfirmasi",
+          entityType: "SYSTEM",
+          entityId: ss.getId(),
+          sebelum: "",
+          sesudah: "RESET_TOTAL",
+          alasan: "Konfirmasi HAPUS SEMUA DATA",
+          meta: { backupName: backupName }
+        });
+      } catch (errAudit) {}
+    }
+  } finally {
+    lock.releaseLock();
   }
 
   ui.alert(
@@ -396,7 +426,8 @@ function setupSheetRiwayatPembayaran(ss, forceReset) {
     var initRows = Math.max(100, txData.length + 1);
     sheet.getRange("B2:B" + initRows).setNumberFormat("@");
     if (txData.length > 0) {
-      sheet.getRange(2, 1, txData.length, 8).setValues(txData);
+      var txColCount = Array.isArray(txData[0]) ? Math.min(12, txData[0].length) : 8;
+      sheet.getRange(2, 1, txData.length, txColCount).setValues(txData);
     }
   } else {
     var existingH = sheet.getRange("A1:L1").getValues()[0];
@@ -466,7 +497,7 @@ function setupSheetLaporan(ss, forceReset) {
         "=IFERROR(IF(INDEX('INPUT METER'!$A:$A; ROW()-3)=\"\"; \"\"; INDEX('INPUT METER'!$J:$J; ROW()-3)); \"\")"
       ]);
     }
-    sheet.getRange(5, 1, laporanFormulas.length, 7).setValues(laporanFormulas);
+    sheet.getRange(5, 1, laporanFormulas.length, 7).setFormulas(laporanFormulas);
   }
 
   sheet.getRange("A1").setFontWeight("bold").setFontSize(14);
@@ -516,7 +547,7 @@ function ensureLaporanRowCapacity_(ss, targetInputRow) {
   }
   var startReportRow = startInputRow + 3;
   var endReportRow = target + 3;
-  sheet.getRange(startReportRow, 1, formulas.length, 7).setValues(formulas);
+  sheet.getRange(startReportRow, 1, formulas.length, 7).setFormulas(formulas);
   sheet.getRange("C" + startReportRow + ":C" + endReportRow).setNumberFormat("#,##0");
   sheet.getRange("D" + startReportRow + ":F" + endReportRow).setNumberFormat("Rp #,##0");
   sheet.getRange("A" + startReportRow + ":A" + endReportRow).setHorizontalAlignment("center");
@@ -539,7 +570,7 @@ function setupSheetDashboard(ss, forceReset) {
     var exprM = 'IF(ISNUMBER(SETTING!$B$3);MONTH(SETTING!$B$3);IF(ISNUMBER(FIND("-";TRIM(SETTING!$B$3)));VALUE(MID(TRIM(SETTING!$B$3);FIND("-";TRIM(SETTING!$B$3))+1;2));SWITCH(IFERROR(LOWER(TRIM(LEFT(TRIM(SETTING!$B$3);FIND(" ";TRIM(SETTING!$B$3))-1)));"");"januari";1;"jan";1;"january";1;"februari";2;"feb";2;"february";2;"maret";3;"mar";3;"march";3;"april";4;"apr";4;"mei";5;"may";5;"juni";6;"jun";6;"june";6;"juli";7;"jul";7;"july";7;"agustus";8;"agu";8;"ags";8;"aug";8;"august";8;"september";9;"sep";9;"sept";9;"oktober";10;"okt";10;"oct";10;"october";10;"november";11;"nov";11;"nopember";11;"desember";12;"des";12;"dec";12;"december";12;MONTH(TODAY()))))';
     var kasMasukFormula =
       '=IFERROR(' +
-      'SUMPRODUCT((IFERROR(TEXT(\'RIWAYAT PEMBAYARAN\'!$B$2:$B;"yyyy-mm");LEFT(TO_TEXT(\'RIWAYAT PEMBAYARAN\'!$B$2:$B);7))=(' + exprY + '&"-"&TEXT(' + exprM + ';"00")))*\'RIWAYAT PEMBAYARAN\'!$E$2:$E*(\'RIWAYAT PEMBAYARAN\'!$G$2:$G<>"DIBATALKAN")*(\'RIWAYAT PEMBAYARAN\'!$G$2:$G<>"REVISI METER")*(\'RIWAYAT PEMBAYARAN\'!$G$2:$G<>"REVISI PEMBAYARAN"))' +
+      'SUMPRODUCT((IFERROR(TEXT(\'RIWAYAT PEMBAYARAN\'!$B$2:$B;"yyyy-mm");LEFT(TO_TEXT(\'RIWAYAT PEMBAYARAN\'!$B$2:$B);7))=(' + exprY + '&"-"&TEXT(' + exprM + ';"00")))*IFERROR(VALUE(\'RIWAYAT PEMBAYARAN\'!$E$2:$E);0)*(\'RIWAYAT PEMBAYARAN\'!$G$2:$G<>"DIBATALKAN")*(\'RIWAYAT PEMBAYARAN\'!$G$2:$G<>"REVISI METER")*(\'RIWAYAT PEMBAYARAN\'!$G$2:$G<>"REVISI PEMBAYARAN"))' +
       ';0)';
 
     var kpiLabels = [

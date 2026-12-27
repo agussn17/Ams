@@ -1,10 +1,10 @@
-import { extractDriveFileId } from './formatters';
+import { extractDriveFileId, isValidGasWebAppUrl } from './formatters';
 
 export const MAX_METER_PHOTO_BYTES = 400 * 1024;
 export const MAX_METER_PHOTO_BASE64_CHARS = 546140;
 export const DEFAULT_METER_PHOTO_MAX_DIM = 800;
 export const DEFAULT_METER_PHOTO_QUALITY = 0.65;
-const MAX_CACHE_ENTRIES = 60;
+const MAX_CACHE_ENTRIES = 24;
 const SAFE_RETURNED_IMAGE_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=\s]+$/i;
 const RASTER_IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif|bmp|heic|heif|avif)$/i;
 
@@ -150,24 +150,67 @@ export async function fetchPrivateMeterPhoto(
   const cacheKey = `drive:${fileId}`;
   const cached = photoCache.get(cacheKey);
   if (cached) {
+    // Refresh recency order so eviction behaves as LRU instead of FIFO.
+    photoCache.delete(cacheKey);
+    photoCache.set(cacheKey, cached);
     return cached;
   }
 
   const url = (webAppUrl || '').trim();
-  if (!url || !/^https?:\/\//i.test(url)) {
-    throw new Error('URL sinkronisasi server belum diatur.');
+  if (!isValidGasWebAppUrl(url)) {
+    throw new Error('URL sinkronisasi server belum diatur atau tidak valid.');
   }
   if (!token) {
     throw new Error('Login ulang untuk memuat foto meter dari server.');
   }
 
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify({ action: 'getPhoto', token, fileId }),
-    signal
-  });
+  const controller = new AbortController();
+  let timedOut = false;
+  const timeoutId = globalThis.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 15_000);
+  const handleExternalAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) {
+      globalThis.clearTimeout(timeoutId);
+      controller.abort();
+    } else {
+      signal.addEventListener('abort', handleExternalAbort, { once: true });
+    }
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'getPhoto', token, fileId }),
+      signal: controller.signal
+    });
+  } catch (err) {
+    if (timedOut) {
+      throw new Error('Waktu tunggu habis saat memuat foto meter dari server.');
+    }
+    throw err;
+  } finally {
+    globalThis.clearTimeout(timeoutId);
+    if (signal) {
+      signal.removeEventListener('abort', handleExternalAbort);
+    }
+  }
+
+  const httpStatus = typeof res.status === 'number' ? res.status : 0;
+  if ((typeof res.ok === 'boolean' && !res.ok) || httpStatus >= 400) {
+    throw new Error(`Gagal memuat foto meter dari server (HTTP ${httpStatus || 'error'}).`);
+  }
   const data = await res.json();
+  if (data?.authRequired) {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('auth-expired'));
+    }
+    throw new Error(data.message || 'Sesi login telah berakhir. Silakan login kembali.');
+  }
   if (!data || data.success === false) {
     throw new Error(data?.message || 'Gagal memuat foto meter dari server.');
   }

@@ -1,16 +1,20 @@
-const PAGE_CACHE = 'air-pages-v4';
-const ASSET_CACHE = 'air-assets-v4';
+const PAGE_CACHE = 'air-pages-v6';
+const ASSET_CACHE = 'air-assets-v6';
 const CACHE_PREFIX = 'air-';
 const MAX_FONT_CACHE_ENTRIES = 30;
-const PRECACHE_ASSETS = [
+const CRITICAL_PRECACHE_ASSETS = ['/init.js', '/offline.html'];
+const OPTIONAL_PRECACHE_ASSETS = [
   '/manifest.webmanifest',
-  '/init.js',
   '/air-icon.svg',
   '/icon-192.png',
   '/icon-512.png',
   '/apple-touch-icon.png',
   '/favicon.png'
 ];
+const CORE_SHELL_ASSETS = /*__PRECACHE_CORE__*/[];
+const PRECACHE_ASSETS = Array.from(
+  new Set([...CRITICAL_PRECACHE_ASSETS, ...OPTIONAL_PRECACHE_ASSETS, ...CORE_SHELL_ASSETS])
+);
 
 async function trimFontCache(cache, maxEntries) {
   const keys = await cache.keys();
@@ -28,18 +32,24 @@ async function trimFontCache(cache, maxEntries) {
 }
 
 self.addEventListener('install', (event) => {
+  const criticalAssets = Array.from(new Set([...CRITICAL_PRECACHE_ASSETS, ...CORE_SHELL_ASSETS]));
   event.waitUntil(
     Promise.all([
-      caches
-        .open(ASSET_CACHE)
-        .then((cache) =>
-          Promise.all(PRECACHE_ASSETS.map((asset) => cache.add(asset).catch(() => {})))
-        ),
-      caches
-        .open(PAGE_CACHE)
-        .then((cache) => cache.add('/').catch(() => {}))
+      caches.open(ASSET_CACHE).then((cache) =>
+        Promise.all([
+          cache.addAll(criticalAssets),
+          ...OPTIONAL_PRECACHE_ASSETS.map((asset) => cache.add(asset).catch(() => {}))
+        ])
+      ),
+      caches.open(PAGE_CACHE).then((cache) => cache.add('/'))
     ])
   );
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', (event) => {
@@ -112,6 +122,9 @@ self.addEventListener('fetch', (event) => {
       } catch (error) {
         const cached = await cache.match(request) || await cache.match('/');
         if (cached) return cached;
+        const assetCache = await caches.open(ASSET_CACHE);
+        const offlineFallback = await assetCache.match('/offline.html');
+        if (offlineFallback) return offlineFallback;
         throw error;
       }
     })());

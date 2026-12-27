@@ -144,15 +144,23 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
     if (hasValidRemote) {
       try {
-        const res = await fetch(normalizedUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({
-            action: 'login',
-            username: cleanUser,
-            password
-          })
-        });
+        const controller = new AbortController();
+        const timeoutId = window.setTimeout(() => controller.abort(), 15_000);
+        let res: Response;
+        try {
+          res = await fetch(normalizedUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({
+              action: 'login',
+              username: cleanUser,
+              password
+            }),
+            signal: controller.signal
+          });
+        } finally {
+          window.clearTimeout(timeoutId);
+        }
 
         const data = await res.json();
         if (data && data.success && data.user) {

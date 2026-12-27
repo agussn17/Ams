@@ -53,7 +53,7 @@ interface SettingViewProps {
   transactions?: PaymentTransaction[];
   periodReports?: ArchivedPeriodReport[];
   onUpdateSettings: (newSettings: SystemSettings, alasan: string) => void;
-  onExportJson: () => void;
+  onExportJson: (includeSyncUrl?: boolean) => void;
   onImportJson: (jsonString: string) => void;
   onResetDefault?: (adminPassword: string) => Promise<{ success: boolean; message: string }>;
   syncConfig: GoogleSyncConfig;
@@ -128,7 +128,8 @@ export const SettingView: React.FC<SettingViewProps> = ({
   onShowToast
 }) => {
   const isAdmin = !currentUser || currentUser.role === 'admin';
-  const { canInstall, promptInstall } = usePwaInstall();
+  const { canInstall, isInstalled, promptInstall } = usePwaInstall();
+  const [showManualInstallGuide, setShowManualInstallGuide] = useState(false);
   const formattedActivePeriode = formatPeriode(settings.periodeAktif) || settings.periodeAktif;
   const [formSettings, setFormSettings] = useState<SystemSettings>({
     ...settings,
@@ -155,6 +156,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
   const [showResetPassword, setShowResetPassword] = useState(false);
   const [isResettingData, setIsResettingData] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
+  const [includeSyncUrlInExport, setIncludeSyncUrlInExport] = useState(false);
 
   // State Form Tambah Pengguna
   const [newUsername, setNewUsername] = useState('');
@@ -691,6 +693,16 @@ export const SettingView: React.FC<SettingViewProps> = ({
                 <span>Install Aplikasi</span>
               </button>
             )}
+            {!isInstalled && !canInstall && (
+              <button
+                type="button"
+                onClick={() => setShowManualInstallGuide(prev => !prev)}
+                className="bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 hover:border-cyan-500/40 text-xs font-semibold px-4 py-2.5 rounded-xl flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                <Download className="w-4 h-4" />
+                <span>{showManualInstallGuide ? 'Tutup Panduan Install' : 'Cara Install Aplikasi'}</span>
+              </button>
+            )}
             {onLogout && (
               <button
                 type="button"
@@ -702,6 +714,13 @@ export const SettingView: React.FC<SettingViewProps> = ({
               </button>
             )}
           </div>
+          {!isInstalled && !canInstall && showManualInstallGuide && (
+            <div className="p-3.5 rounded-xl bg-slate-950 border border-cyan-500/30 text-xs text-slate-300 space-y-1.5">
+              <p className="font-semibold text-cyan-300">Pasang ke Layar Utama (Manual)</p>
+              <p>Android (Chrome): ketuk menu titik tiga (⋮) di pojok kanan atas, lalu pilih <span className="font-semibold text-white">Instal aplikasi</span> atau <span className="font-semibold text-white">Tambahkan ke layar utama</span>.</p>
+              <p>iPhone / iPad (Safari): ketuk tombol <span className="font-semibold text-white">Bagikan</span>, lalu pilih <span className="font-semibold text-white">Tambah ke Layar Utama</span>.</p>
+            </div>
+          )}
         </div>
 
         {changePasswordModal}
@@ -862,7 +881,29 @@ export const SettingView: React.FC<SettingViewProps> = ({
               </div>
             </button>
           )}
+          {!isInstalled && !canInstall && (
+            <button
+              type="button"
+              onClick={() => setShowManualInstallGuide(prev => !prev)}
+              className="flex items-center gap-3 p-3.5 rounded-xl bg-slate-950 hover:bg-slate-800/80 border border-slate-800 hover:border-cyan-500/40 text-left transition-colors cursor-pointer"
+            >
+              <div className="w-9 h-9 rounded-lg bg-cyan-500/15 text-cyan-400 flex items-center justify-center shrink-0">
+                <Download className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-white">Cara Install</p>
+                <p className="text-[11px] text-slate-400 line-clamp-2">Panduan pasang manual</p>
+              </div>
+            </button>
+          )}
         </div>
+        {!isInstalled && !canInstall && showManualInstallGuide && (
+          <div className="p-3.5 rounded-xl bg-slate-950 border border-cyan-500/30 text-xs text-slate-300 space-y-1.5">
+            <p className="font-semibold text-cyan-300">Pasang ke Layar Utama (Manual)</p>
+            <p>Android (Chrome): ketuk menu titik tiga (⋮) di pojok kanan atas, lalu pilih <span className="font-semibold text-white">Instal aplikasi</span> atau <span className="font-semibold text-white">Tambahkan ke layar utama</span>.</p>
+            <p>iPhone / iPad (Safari): ketuk tombol <span className="font-semibold text-white">Bagikan</span>, lalu pilih <span className="font-semibold text-white">Tambah ke Layar Utama</span>.</p>
+          </div>
+        )}
       </div>
 
       {/* Main 2-Column Content */}
@@ -1498,10 +1539,20 @@ export const SettingView: React.FC<SettingViewProps> = ({
               </div>
             </div>
 
+            <label className="flex items-center gap-2 text-[11px] text-slate-400 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={includeSyncUrlInExport}
+                onChange={(e) => setIncludeSyncUrlInExport(e.target.checked)}
+                className="rounded border-slate-600 bg-slate-900 text-cyan-500 focus:ring-cyan-500"
+              />
+              <span>Sertakan URL koneksi Apps Script (nonaktif secara default agar aman dibagikan)</span>
+            </label>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <button
                 type="button"
-                onClick={onExportJson}
+                onClick={() => onExportJson(includeSyncUrlInExport)}
                 className="bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold py-2.5 px-4 rounded-xl flex items-center justify-center gap-2 transition-colors border border-slate-700 cursor-pointer"
               >
                 <Download className="w-4 h-4 text-cyan-400" />

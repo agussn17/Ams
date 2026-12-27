@@ -511,3 +511,13 @@ export function isValidGasWebAppUrl(raw?: string | null): boolean {
   }
 }
 
+/** Netralkan nilai sel ekspor Excel/CSV dari formula injection termasuk spasi/tab/newline awal. */
+export function sanitizeSpreadsheetFormulaValue(raw: string): string {
+  if (!raw) return raw;
+  if (/^[ \t\r\n]*[=+\-@]/.test(raw)) {
+    return `'${raw}`;
+  }
+  return raw;
+}
+
+

@@ -146,8 +146,8 @@ export async function verifyLocalUserPassword(candidatePassword: string, user: A
 export function normalizeUserRole(role: unknown): UserRole {
   const normalized = String(role || '').trim().toLowerCase();
   if (normalized === 'admin') return 'admin';
-  if (normalized === 'pencatat') return 'pencatat';
-  return 'petugas';
+  if (normalized === 'petugas') return 'petugas';
+  return 'pencatat';
 }
 
 export function stripUserSecrets(user: AppUser): Omit<AppUser, 'passwordHash'> {

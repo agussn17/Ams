@@ -1,5 +1,5 @@
 import { Customer, MeterRecord, PaymentTransaction, SystemSettings } from '../types';
-import { formatPeriode, formatTanggal, isRevisionLogMethod } from './formatters';
+import { formatPeriode, formatTanggal, isRevisionLogMethod, sanitizeSpreadsheetFormulaValue } from './formatters';
 
 // Dynamic loaders per file agar setiap skrip GAS terpisah menjadi chunk sendiri
 export async function loadSetupGsCode(): Promise<string> {
@@ -24,6 +24,10 @@ export async function loadMigrasiGsCode(): Promise<string> {
 
 function escapeGsString(value: string): string {
   return String(value ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r?\n/g, ' ');
+}
+
+function escapeSafeGsCell(value: string): string {
+  return escapeGsString(sanitizeSpreadsheetFormulaValue(String(value ?? '')));
 }
 
 function formatGsArray(rows: string[]): string {
@@ -125,14 +129,14 @@ export function generateSetupGsCode(
 
   const customerRows = customers.map((c, idx) => {
     const rowNum = idx + 2;
-    const cleanId = escapeGsString(c.id);
-    const cleanName = escapeGsString(c.nama);
-    return `    ["${cleanId}", "${cleanName}", ${c.meterAwal || 0}, ${c.tunggakan || 0}, '=IF(D${rowNum}<=0;"LUNAS";"BELUM LUNAS")']`;
+    const cleanId = escapeSafeGsCell(c.id);
+    const cleanName = escapeSafeGsCell(c.nama);
+    return `    ["${cleanId}", "${cleanName}", ${Number(c.meterAwal) || 0}, ${Number(c.tunggakan) || 0}, '=IF(D${rowNum}<=0;"LUNAS";"BELUM LUNAS")']`;
   });
 
   const meterRows = customers.map((c, idx) => {
     const rowNum = idx + 2;
-    const cleanId = escapeGsString(c.id);
+    const cleanId = escapeSafeGsCell(c.id);
     const m = meterRecords.find(item => String(item.id || '').trim().toUpperCase() === String(c.id || '').trim().toUpperCase());
     const hasMeterInput = m && (m.isRecorded || (m.meterKini !== undefined && m.meterKini !== c.meterAwal));
     const meterKiniVal = hasMeterInput ? m!.meterKini : '""';
@@ -151,23 +155,30 @@ export function generateSetupGsCode(
       ${tunggakanLaluVal},
       "=IF(G${rowNum}=\\"\\"; H${rowNum}; G${rowNum}+H${rowNum})",
       "",
-      "${escapeGsString(m?.fotoUrl || '')}"
+      "${escapeSafeGsCell(m?.fotoUrl || '')}"
     ]`;
   });
 
-  const validTransactions = transactions.filter(
-    t => !t.isCancelled && !isRevisionLogMethod(t.metode) && t.jumlahBayar > 0
-  );
+  const exportTransactions = transactions.filter(t => !isRevisionLogMethod(t.metode));
 
-  const transactionRows = validTransactions.map(
-    t =>
-      `    ["${escapeGsString(t.noTransaksi)}", "${escapeGsString(formatTanggal(t.tanggal) || t.tanggal)}", "${escapeGsString(t.idPelanggan)}", "${escapeGsString(t.namaPelanggan)}", ${t.jumlahBayar}, ${t.sisaTunggakan}, "${escapeGsString(t.metode || 'Tunai')}", "${escapeGsString(t.kasir || 'Admin Air')}"]`
-  );
+  const transactionRows = exportTransactions.map(t => {
+    const formattedDate = formatTanggal(t.tanggal) || t.tanggal;
+    const metodeCol = t.isCancelled ? 'DIBATALKAN' : (t.metode || 'Tunai');
+    const catatan = t.isCancelled
+      ? `Dibatalkan: ${t.cancelReason || t.keterangan || ''}`
+      : (t.keterangan || '');
+    return `    ["${escapeSafeGsCell(t.noTransaksi)}", "${escapeSafeGsCell(formattedDate)}", "${escapeSafeGsCell(t.idPelanggan)}", "${escapeSafeGsCell(t.namaPelanggan)}", ${Number(t.jumlahBayar) || 0}, ${Number(t.sisaTunggakan) || 0}, "${escapeSafeGsCell(metodeCol)}", "${escapeSafeGsCell(t.kasir || 'Admin Air')}", "${escapeSafeGsCell(formattedDate)}", "", "${escapeSafeGsCell(catatan)}", ""]`;
+  });
 
-  const pembayaranRows = validTransactions.map(
-    t =>
-      `    ["${escapeGsString(t.noTransaksi)}", "${escapeGsString(formatTanggal(t.tanggal) || t.tanggal)}", "${escapeGsString(t.idPelanggan)}", "${escapeGsString(t.namaPelanggan)}", ${Number(t.totalTagihan) || Number(t.jumlahBayar) || 0}, ${t.jumlahBayar}, ${t.sisaTunggakan}, "${escapeGsString(t.statusPembayaran)}", "${escapeGsString(`${t.keterangan || 'Pembayaran Air'} (${t.kasir || 'Admin Air'})`)}"]`
-  );
+  const pembayaranRows = exportTransactions.map(t => {
+    const statusCol = t.isCancelled
+      ? 'DIBATALKAN'
+      : (t.metode === 'PENYESUAIAN' ? 'PENYESUAIAN' : t.statusPembayaran);
+    const ketCol = t.isCancelled
+      ? `Dibatalkan: ${t.cancelReason || t.keterangan || ''}`
+      : `${t.keterangan || 'Pembayaran Air'} (${t.kasir || 'Admin Air'})`;
+    return `    ["${escapeSafeGsCell(t.noTransaksi)}", "${escapeSafeGsCell(formatTanggal(t.tanggal) || t.tanggal)}", "${escapeSafeGsCell(t.idPelanggan)}", "${escapeSafeGsCell(t.namaPelanggan)}", ${Number(t.totalTagihan) || Number(t.jumlahBayar) || 0}, ${Number(t.jumlahBayar) || 0}, ${Number(t.sisaTunggakan) || 0}, "${escapeSafeGsCell(statusCol)}", "${escapeSafeGsCell(ketCol)}"]`;
+  });
 
   const batasLonjakan =
     Number(settings.batasLonjakan) > 0 ? Math.round(Number(settings.batasLonjakan)) : 40;

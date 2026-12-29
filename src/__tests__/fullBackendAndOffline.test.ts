@@ -754,6 +754,123 @@ describe('Backend GAS Integration Suite (10 Pengujian Aktual Setup/Migrasi/Api/C
     expect(fetched.success).toBe(true);
     expect(fetched.dataUrl).toBe(VALID_PNG_DATA_URL);
   });
+
+  it('13. Akurasi Data: revisi tarif=0, audit hasPhoto tertunda, divergensi menyeluruh, & laporan skip append-missing', () => {
+    const env = createBootstrappedEnv();
+    const { token: adminToken } = env.loginAs('admin', 'AdminPass#123');
+    const { token: petugasToken } = env.loginAs('petugas1', 'PetugasPass#123');
+
+    // 1. revisiMeterPelanggan mempertahankan tarif = 0 (tidak ditimpa tarif default)
+    env.invokePost('addCustomer', { id: 'Z010', nama: 'Fasilitas Umum', meterAwal: 10, tunggakan: 0 }, adminToken);
+    const sheetInput = env.ss.getSheetByName('INPUT METER')!;
+    const zRow = sheetInput.getLastRow();
+    sheetInput.getRange(zRow, 4).setValue(15);
+    sheetInput.getRange(zRow, 5).setValue(5);
+    sheetInput.getRange(zRow, 6).setValue(0);
+    sheetInput.getRange(zRow, 7).setValue(0);
+    sheetInput.getRange(zRow, 8).setValue(0);
+    sheetInput.getRange(zRow, 9).setValue(0);
+
+    const revZero = env.ctx.revisiMeterPelanggan('Z010', 25, 'Koreksi angka meter nol', 'Admin', undefined, 'ACT-Z010-REV', undefined, false, { periode: 'Desember 2026' });
+    expect(revZero.success).toBe(true);
+    expect(revZero.tarif).toBe(0);
+    expect(Number(sheetInput.getRange(zRow, 6).getValue())).toBe(0);
+    expect(Number(sheetInput.getRange(zRow, 7).getValue())).toBe(0);
+    expect(Number(sheetInput.getRange(zRow, 9).getValue())).toBe(0);
+
+    // Sel tarif kosong tetap fallback ke tarif default (bukan dianggap 0)
+    env.invokePost('addCustomer', { id: 'Z011', nama: 'Tarif Kosong', meterAwal: 0, tunggakan: 0 }, adminToken);
+    const blankRow = sheetInput.getLastRow();
+    sheetInput.getRange(blankRow, 6).setValue('');
+    const revBlank = env.ctx.revisiMeterPelanggan('Z011', 5, 'Koreksi tarif kosong', 'Admin', undefined, 'ACT-Z011-REV', undefined, false, { periode: 'Desember 2026' });
+    expect(revBlank.success).toBe(true);
+    expect(revBlank.tarif).toBeGreaterThan(0);
+
+    // 2. AUDIT_LOG saveMeter mencatat hasPhoto: true saat upload foto tertunda berhasil,
+    //    dan hasPhoto: false + photoWarning saat upload gagal
+    env.invokePost('addCustomer', { id: 'A001', nama: 'Warga Audit Ok', meterAwal: 0, tunggakan: 0 }, adminToken);
+    const saveOk = env.invokePost('saveMeter', {
+      id: 'A001',
+      meterKini: 10,
+      periode: 'Desember 2026',
+      fotoMeter: VALID_PNG_DATA_URL,
+      actionId: 'MTR-AUD-OK-1'
+    }, petugasToken);
+    expect(saveOk.success).toBe(true);
+    expect(saveOk.fotoUrl).toBeTruthy();
+
+    env.invokePost('addCustomer', { id: 'A002', nama: 'Warga Audit Fail', meterAwal: 0, tunggakan: 0 }, adminToken);
+    const origSimpanFoto = env.ctx.simpanFotoMeterKeDrive;
+    env.ctx.simpanFotoMeterKeDrive = () => '';
+    const saveFail = env.invokePost('saveMeter', {
+      id: 'A002',
+      meterKini: 10,
+      periode: 'Desember 2026',
+      fotoMeter: VALID_PNG_DATA_URL,
+      actionId: 'MTR-AUD-FAIL-1'
+    }, petugasToken);
+    env.ctx.simpanFotoMeterKeDrive = origSimpanFoto;
+    expect(saveFail.success).toBe(true);
+    expect(saveFail.photoWarning).toBeTruthy();
+
+    const auditSheet = env.ss.getSheetByName('AUDIT_LOG')!;
+    const auditRows = auditSheet.getDataRange().getValues();
+    const okAuditRow = auditRows.find((r: any[]) => r[4] === 'saveMeter' && r[6] === 'A001');
+    const failAuditRow = auditRows.find((r: any[]) => r[4] === 'saveMeter' && r[6] === 'A002');
+    expect(okAuditRow).toBeDefined();
+    expect(JSON.parse(String(okAuditRow![10])).hasPhoto).toBe(true);
+    expect(failAuditRow).toBeDefined();
+    expect(JSON.parse(String(failAuditRow![10])).hasPhoto).toBe(false);
+    expect(JSON.parse(String(failAuditRow![10])).photoWarning).toBeTruthy();
+
+    // 3. append-missing melaporkan transaksi tidak valid yang dilewati (tidak diam-diam hilang)
+    const syncRes = env.invokePost('syncAllData', {
+      mode: 'append-missing',
+      settings: { periodeAktif: 'Desember 2026', tarifDefault: 19000 },
+      customers: [],
+      meterRecords: [],
+      transactions: [
+        {
+          noTransaksi: 'TRX-BAD-METHOD-1',
+          tanggal: '2026-12-10 10:00:00',
+          idPelanggan: 'A001',
+          namaPelanggan: 'Warga Audit Ok',
+          jumlahBayar: 10000,
+          sisaTunggakan: 0,
+          metode: 'CRYPTO'
+        },
+        {
+          noTransaksi: 'TRX-BAD-AMT-1',
+          tanggal: '2026-12-10 10:05:00',
+          idPelanggan: 'A001',
+          namaPelanggan: 'Warga Audit Ok',
+          jumlahBayar: -500,
+          sisaTunggakan: 0,
+          metode: 'Tunai'
+        }
+      ]
+    }, adminToken);
+    expect(syncRes.success).toBe(true);
+    expect(syncRes.counts.transactionsAdded).toBe(0);
+    expect(syncRes.counts.transactionsSkipped).toBe(2);
+    expect(syncRes.skippedTransactions.length).toBe(2);
+    expect(syncRes.message).toContain('2 transaksi dilewati');
+
+    // 4. deteksiDivergensiPembayaran mendeteksi duplikat pelanggan, baris yatim, formula error, dan selisih hitung/status
+    const sheetPelanggan = env.ss.getSheetByName('DATA PELANGGAN')!;
+    sheetPelanggan.appendRow(['A001', 'Duplikat A001', 0, 5000, 'LUNAS']);
+    sheetPelanggan.appendRow(['NO_MTR_1', 'Tanpa Meter', 0, 10000, 'LUNAS']);
+    sheetInput.appendRow(['ORPHAN_1', 'Yatim', 0, 10, 99, 1000, 500, 0, '#REF!', 'BELUM INPUT', '']);
+
+    const divRes = env.ctx.deteksiDivergensiPembayaran();
+    expect(divRes.readOnly).toBe(true);
+    expect(divRes.ok).toBe(false);
+    expect(divRes.summary.duplicateCustomerIds).toBeGreaterThanOrEqual(1);
+    expect(divRes.summary.missingInInputMeter).toBeGreaterThanOrEqual(1);
+    expect(divRes.summary.orphanInputMeterRows).toBeGreaterThanOrEqual(1);
+    expect(divRes.summary.formulaErrors).toBeGreaterThanOrEqual(1);
+    expect(divRes.summary.balanceMismatches).toBeGreaterThanOrEqual(2);
+  });
 });
 
 describe('Offline Sync Concurrency & Resilience Suite (8 Pengujian A-H)', () => {

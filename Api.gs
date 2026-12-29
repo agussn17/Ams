@@ -502,7 +502,9 @@ function doPost(e) {
         res.dataVersion = action === "rolloverPeriod" ? getDataVersion_() : naikkanDataVersion_();
       }
     }
-    if (
+    var pendingPhotoUpload = (res && res._pendingPhotoUpload) ? res._pendingPhotoUpload : null;
+    var auditInfo = (res && res._audit) ? res._audit : {};
+    var shouldWriteAudit = (
       auditActions.indexOf(action) !== -1 &&
       res &&
       res.success !== false &&
@@ -510,22 +512,23 @@ function doPost(e) {
       !res.alreadyProcessed &&
       !res.alreadyExists &&
       typeof tulisAudit_ === "function"
-    ) {
-      var auditInfo = res._audit || {};
-      tulisAudit_({
-        requestId: requestId,
-        username: (activeSession && activeSession.username) || "unknown",
-        role: (activeSession && activeSession.role) || "",
-        aksi: action,
-        entityType: auditInfo.entityType || "",
-        entityId: auditInfo.entityId || String(data.noTransaksi || data.id || data.idPelanggan || data.userId || data.username || ""),
-        sebelum: auditInfo.sebelum !== undefined ? auditInfo.sebelum : "",
-        sesudah: auditInfo.sesudah !== undefined ? auditInfo.sesudah : "",
-        alasan: auditInfo.alasan !== undefined ? auditInfo.alasan : String(data.alasan || data.reason || ""),
-        meta: auditInfo.meta !== undefined ? auditInfo.meta : ""
-      });
+    );
+    var baseAuditEntry = shouldWriteAudit ? {
+      requestId: requestId,
+      username: (activeSession && activeSession.username) || "unknown",
+      role: (activeSession && activeSession.role) || "",
+      aksi: action,
+      entityType: auditInfo.entityType || "",
+      entityId: auditInfo.entityId || String(data.noTransaksi || data.id || data.idPelanggan || data.userId || data.username || ""),
+      sebelum: auditInfo.sebelum !== undefined ? auditInfo.sebelum : "",
+      sesudah: auditInfo.sesudah !== undefined ? auditInfo.sesudah : "",
+      alasan: auditInfo.alasan !== undefined ? auditInfo.alasan : String(data.alasan || data.reason || ""),
+      meta: auditInfo.meta !== undefined ? auditInfo.meta : ""
+    } : null;
+
+    if (shouldWriteAudit && !pendingPhotoUpload) {
+      tulisAudit_(baseAuditEntry);
     }
-    var pendingPhotoUpload = (res && res._pendingPhotoUpload) ? res._pendingPhotoUpload : null;
     if (res && res._pendingPhotoUpload !== undefined) {
       delete res._pendingPhotoUpload;
     }
@@ -546,6 +549,25 @@ function doPost(e) {
         "",
         pendingPhotoUpload.validatedPhoto
       );
+      var deferredAuditWritten = false;
+      var writeDeferredAuditOnce_ = function() {
+        if (!baseAuditEntry || deferredAuditWritten) return;
+        deferredAuditWritten = true;
+        var nextMeta = {};
+        if (baseAuditEntry.meta && typeof baseAuditEntry.meta === "object") {
+          for (var mk in baseAuditEntry.meta) {
+            if (Object.prototype.hasOwnProperty.call(baseAuditEntry.meta, mk)) {
+              nextMeta[mk] = baseAuditEntry.meta[mk];
+            }
+          }
+        }
+        nextMeta.hasPhoto = Boolean(res.fotoUrl);
+        if (res.photoWarning) {
+          nextMeta.photoWarning = res.photoWarning;
+        }
+        baseAuditEntry.meta = nextMeta;
+        tulisAudit_(baseAuditEntry);
+      };
       if (uploadedFotoUrl) {
         var photoLockAcquired = false;
         try {
@@ -566,6 +588,7 @@ function doPost(e) {
               hapusFotoMeterDrive_(uploadedFotoUrl);
               res.photoWarning = "Data meter tersimpan, tetapi baris meter berubah saat foto diunggah sehingga foto tidak ditempel.";
             }
+            writeDeferredAuditOnce_();
           } else {
             hapusFotoMeterDrive_(uploadedFotoUrl);
             res.photoWarning = "Data meter tersimpan, tetapi server sibuk saat menyimpan link foto. Silakan unggah ulang lewat Revisi Meter.";
@@ -579,6 +602,7 @@ function doPost(e) {
       } else {
         res.photoWarning = "Data meter tersimpan, tetapi foto gagal diunggah ke Google Drive. Silakan coba unggah ulang lewat menu Revisi Meter.";
       }
+      writeDeferredAuditOnce_();
     }
     
     return ContentService.createTextOutput(JSON.stringify(res))
@@ -3274,8 +3298,10 @@ function sinkronkanSemuaDataDariApp(payload) {
     metersAdded: 0,
     metersReplaced: 0,
     transactionsAdded: 0,
+    transactionsSkipped: 0,
     settingsUpdated: 0
   };
+  var skippedTransactions = [];
 
   if (mode === "append-missing") {
     if (sheetInput && String(sheetInput.getRange(1, 11).getValue() || "").trim() === "") {
@@ -3412,12 +3438,30 @@ function sinkronkanSemuaDataDariApp(payload) {
         if (!noTrx || existingTxIds[noTrx]) continue;
         var rawM = String(t.isCancelled ? "DIBATALKAN" : (t.metode || "Tunai")).trim().toUpperCase();
         var cleanM = allowedSyncMethods[rawM];
-        if (!cleanM) continue;
+        if (!cleanM) {
+          counts.transactionsSkipped++;
+          if (skippedTransactions.length < 50) {
+            skippedTransactions.push({ noTransaksi: noTrx, reason: "INVALID_METHOD", value: String(t.metode || "") });
+          }
+          continue;
+        }
         var rawBayar = Number(t.jumlahBayar);
-        if (!isFinite(rawBayar) || rawBayar < 0 || Math.floor(rawBayar) !== rawBayar) continue;
+        if (!isFinite(rawBayar) || rawBayar < 0 || Math.floor(rawBayar) !== rawBayar) {
+          counts.transactionsSkipped++;
+          if (skippedTransactions.length < 50) {
+            skippedTransactions.push({ noTransaksi: noTrx, reason: "INVALID_AMOUNT", value: String(t.jumlahBayar) });
+          }
+          continue;
+        }
         var bayarVal = rawBayar;
         var rawSisa = (t.sisaTunggakan !== undefined && t.sisaTunggakan !== "") ? Number(t.sisaTunggakan) : 0;
-        if (!isFinite(rawSisa) || rawSisa < 0) continue;
+        if (!isFinite(rawSisa) || rawSisa < 0) {
+          counts.transactionsSkipped++;
+          if (skippedTransactions.length < 50) {
+            skippedTransactions.push({ noTransaksi: noTrx, reason: "INVALID_REMAINING", value: String(t.sisaTunggakan) });
+          }
+          continue;
+        }
         var sisaVal = rawSisa;
         var rawTagihan = (t.totalTagihan !== undefined && t.totalTagihan !== "") ? Number(t.totalTagihan) : (bayarVal + sisaVal);
         var tagihanVal = (isFinite(rawTagihan) && rawTagihan >= 0) ? rawTagihan : (bayarVal + sisaVal);
@@ -3738,16 +3782,24 @@ function sinkronkanSemuaDataDariApp(payload) {
   }
 
   SpreadsheetApp.flush();
+  var skippedNotice = counts.transactionsSkipped > 0
+    ? " (" + counts.transactionsSkipped + " transaksi dilewati karena tidak valid)"
+    : "";
   var msg = mode === "append-missing"
     ? "Sinkronisasi tambah data baru selesai: +" +
-      counts.customersAdded + " pelanggan, +" + counts.metersAdded + " meter, +" + counts.transactionsAdded + " transaksi. Data server yang sudah ada tetap aman."
+      counts.customersAdded + " pelanggan, +" + counts.metersAdded + " meter, +" + counts.transactionsAdded + " transaksi" + skippedNotice + ". Data server yang sudah ada tetap aman."
     : "Sinkronisasi ganti data master selesai (backup: " + backupName + "): " +
       counts.customersReplaced + " pelanggan dan " + counts.metersReplaced + " meter diperbarui. Riwayat pembayaran tidak diubah.";
+  var syncAuditMeta = backupName ? { backupName: backupName } : { mode: mode, backupSkipped: true };
+  if (counts.transactionsSkipped > 0) {
+    syncAuditMeta.transactionsSkipped = counts.transactionsSkipped;
+  }
   return {
     success: true,
     mode: mode,
     backupName: backupName,
     counts: counts,
+    skippedTransactions: skippedTransactions,
     periodeAktif: cleanPeriode,
     message: msg,
     _audit: {
@@ -3756,7 +3808,7 @@ function sinkronkanSemuaDataDariApp(payload) {
       sebelum: "",
       sesudah: { mode: mode, counts: counts, periodeAktif: cleanPeriode },
       alasan: String(req.alasan || req.reason || (mode === "replace-master" ? "Ganti data master dengan konfirmasi" : "Tambah data baru dari aplikasi")),
-      meta: backupName ? { backupName: backupName } : { mode: mode, backupSkipped: true }
+      meta: syncAuditMeta
     }
   };
 }

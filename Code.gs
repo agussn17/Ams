@@ -1209,6 +1209,7 @@ function revisiMeterPelanggan(idPelanggan, meterKiniBaru, alasan, petugas, meter
   var meterLaluLama = 0;
   var meterLama = 0;
   var tarifSheetRaw = 0;
+  var hasValidTarifSheet = false;
   var tunggakanLalu = 0;
   var totalLama = 0;
   var nama = "";
@@ -1219,7 +1220,11 @@ function revisiMeterPelanggan(idPelanggan, meterKiniBaru, alasan, petugas, meter
       nama = dataInput[i][1];
       meterLaluLama = Number(dataInput[i][2]) || 0;
       meterLama = (dataInput[i][3] !== "" && dataInput[i][3] !== null) ? (Number(dataInput[i][3]) || meterLaluLama) : meterLaluLama;
-      tarifSheetRaw = Number(dataInput[i][5]);
+      var tarifRawCell = dataInput[i][5];
+      if (tarifRawCell !== "" && tarifRawCell !== null && tarifRawCell !== undefined && isFinite(Number(tarifRawCell)) && Number(tarifRawCell) >= 0) {
+        tarifSheetRaw = Number(tarifRawCell);
+        hasValidTarifSheet = true;
+      }
       tunggakanLalu = Math.max(0, Number(dataInput[i][7]) || 0);
       totalLama = Math.max(0, Number(dataInput[i][8]) || 0);
       break;
@@ -1251,7 +1256,7 @@ function revisiMeterPelanggan(idPelanggan, meterKiniBaru, alasan, petugas, meter
   }
 
   var pemakaianBaru = Math.max(0, meterKiniBaru - meterLalu);
-  var tarifAktif = (isFinite(tarifSheetRaw) && tarifSheetRaw > 0) ? tarifSheetRaw : getTarifDefault();
+  var tarifAktif = hasValidTarifSheet ? tarifSheetRaw : getTarifDefault();
   if (opts && opts.expectedMeterKini !== undefined && opts.expectedMeterKini !== null && opts.expectedMeterKini !== "") {
     if (Number(meterLama) !== Number(opts.expectedMeterKini)) {
       return {
@@ -2775,6 +2780,143 @@ function deteksiDivergensiPembayaran() {
     }
   }
 
+  var formulaErrorPattern_ = /^#(?:REF!|DIV\/0!|VALUE!|NAME\?|N\/A|NUM!|NULL!|ERROR!)$/i;
+  var sheetPelanggan = ss.getSheetByName("DATA PELANGGAN");
+  var sheetInput = ss.getSheetByName("INPUT METER");
+  var duplicateCustomerIds = [];
+  var duplicateMeterIds = [];
+  var missingInInputMeter = [];
+  var orphanInputMeterRows = [];
+  var formulaErrors = [];
+  var balanceMismatches = [];
+
+  var pelangganMap = {};
+  var meterMap = {};
+  if (sheetPelanggan) {
+    var custRowsDiv = sheetPelanggan.getDataRange().getValues();
+    for (var cd = 1; cd < custRowsDiv.length; cd++) {
+      var cRawId = String(custRowsDiv[cd][0] || "").trim();
+      if (!cRawId) continue;
+      for (var cCol = 0; cCol < Math.min(5, custRowsDiv[cd].length); cCol++) {
+        var cCellStr = String(custRowsDiv[cd][cCol] === null || custRowsDiv[cd][cCol] === undefined ? "" : custRowsDiv[cd][cCol]).trim();
+        if (formulaErrorPattern_.test(cCellStr)) {
+          formulaErrors.push({ sheet: "DATA PELANGGAN", row: cd + 1, col: cCol + 1, idPelanggan: cRawId, rawValue: cCellStr });
+        }
+      }
+      var cKeyDiv = cRawId.toUpperCase();
+      if (pelangganMap[cKeyDiv]) {
+        duplicateCustomerIds.push({ idPelanggan: cRawId, firstRow: pelangganMap[cKeyDiv].row, duplicateRow: cd + 1 });
+      } else {
+        var cTunggakanCheck = parseStrictAmount_(custRowsDiv[cd][3]);
+        var cStatusDiv = String(custRowsDiv[cd][4] || "").trim().toUpperCase();
+        pelangganMap[cKeyDiv] = {
+          row: cd + 1,
+          idPelanggan: cRawId,
+          tunggakan: cTunggakanCheck.ok ? cTunggakanCheck.value : 0,
+          tunggakanValid: cTunggakanCheck.ok,
+          status: cStatusDiv
+        };
+        if (!cTunggakanCheck.ok) {
+          invalidAmounts.push({ sheet: "DATA PELANGGAN", row: cd + 1, idPelanggan: cRawId, field: "tunggakan", rawValue: custRowsDiv[cd][3] });
+        } else if (
+          (cTunggakanCheck.value > 0 && cStatusDiv === "LUNAS") ||
+          (cTunggakanCheck.value <= 0 && cStatusDiv === "BELUM LUNAS")
+        ) {
+          balanceMismatches.push({
+            sheet: "DATA PELANGGAN",
+            row: cd + 1,
+            idPelanggan: cRawId,
+            issue: "STATUS_VS_TUNGGAKAN",
+            tunggakan: cTunggakanCheck.value,
+            status: cStatusDiv
+          });
+        }
+      }
+    }
+  }
+
+  if (sheetInput) {
+    var inputRowsDiv = sheetInput.getDataRange().getValues();
+    for (var id = 1; id < inputRowsDiv.length; id++) {
+      var mRawId = String(inputRowsDiv[id][0] || "").trim();
+      if (!mRawId) continue;
+      for (var mCol = 0; mCol < Math.min(10, inputRowsDiv[id].length); mCol++) {
+        var mCellStr = String(inputRowsDiv[id][mCol] === null || inputRowsDiv[id][mCol] === undefined ? "" : inputRowsDiv[id][mCol]).trim();
+        if (formulaErrorPattern_.test(mCellStr)) {
+          formulaErrors.push({ sheet: "INPUT METER", row: id + 1, col: mCol + 1, idPelanggan: mRawId, rawValue: mCellStr });
+        }
+      }
+      var mKeyDiv = mRawId.toUpperCase();
+      if (meterMap[mKeyDiv]) {
+        duplicateMeterIds.push({ idPelanggan: mRawId, firstRow: meterMap[mKeyDiv].row, duplicateRow: id + 1 });
+        continue;
+      }
+      meterMap[mKeyDiv] = { row: id + 1, idPelanggan: mRawId };
+      if (sheetPelanggan && !pelangganMap[mKeyDiv]) {
+        orphanInputMeterRows.push({ idPelanggan: mRawId, inputRow: id + 1 });
+      }
+      var mLaluChk = parseStrictAmount_(inputRowsDiv[id][2]);
+      var mKiniRawDiv = inputRowsDiv[id][3];
+      var hasKiniDiv = mKiniRawDiv !== "" && mKiniRawDiv !== null && mKiniRawDiv !== undefined;
+      var mKiniChk = hasKiniDiv ? parseStrictAmount_(mKiniRawDiv) : { ok: true, value: NaN };
+      var mPakaiChk = parseStrictAmount_(inputRowsDiv[id][4]);
+      var mTarifChk = parseStrictAmount_(inputRowsDiv[id][5]);
+      var mBiayaChk = parseStrictAmount_(inputRowsDiv[id][6]);
+      var mTunggakanLaluChk = parseStrictAmount_(inputRowsDiv[id][7]);
+      var mTotalChk = parseStrictAmount_(inputRowsDiv[id][8]);
+      if (hasKiniDiv && mLaluChk.ok && mKiniChk.ok) {
+        var expectedPakai = Math.max(0, mKiniChk.value - mLaluChk.value);
+        if (mPakaiChk.ok && Math.abs(mPakaiChk.value - expectedPakai) > 1) {
+          balanceMismatches.push({
+            sheet: "INPUT METER",
+            row: id + 1,
+            idPelanggan: mRawId,
+            issue: "PEMAKAIAN_MISMATCH",
+            recorded: mPakaiChk.value,
+            expected: expectedPakai
+          });
+        }
+        if (mTarifChk.ok && mBiayaChk.ok) {
+          var expectedBiaya = Math.round(expectedPakai * mTarifChk.value);
+          if (Math.abs(mBiayaChk.value - expectedBiaya) > 1) {
+            balanceMismatches.push({
+              sheet: "INPUT METER",
+              row: id + 1,
+              idPelanggan: mRawId,
+              issue: "BIAYA_AIR_MISMATCH",
+              recorded: mBiayaChk.value,
+              expected: expectedBiaya
+            });
+          }
+          if (mTunggakanLaluChk.ok && mTotalChk.ok) {
+            var expectedTotal = Math.round(expectedBiaya + mTunggakanLaluChk.value);
+            if (Math.abs(mTotalChk.value - expectedTotal) > 1) {
+              balanceMismatches.push({
+                sheet: "INPUT METER",
+                row: id + 1,
+                idPelanggan: mRawId,
+                issue: "TOTAL_TAGIHAN_MISMATCH",
+                recorded: mTotalChk.value,
+                expected: expectedTotal
+              });
+            }
+          }
+        }
+      }
+    }
+    if (sheetPelanggan) {
+      for (var pCustKey in pelangganMap) {
+        if (!Object.prototype.hasOwnProperty.call(pelangganMap, pCustKey)) continue;
+        if (!meterMap[pCustKey]) {
+          missingInInputMeter.push({
+            idPelanggan: pelangganMap[pCustKey].idPelanggan,
+            customerRow: pelangganMap[pCustKey].row
+          });
+        }
+      }
+    }
+  }
+
   var totalIssues =
     missingInPembayaran.length +
     missingInRiwayat.length +
@@ -2784,7 +2926,13 @@ function deteksiDivergensiPembayaran() {
     remainingMismatches.length +
     statusMismatches.length +
     duplicatesInRiwayat.length +
-    duplicatesInPembayaran.length;
+    duplicatesInPembayaran.length +
+    duplicateCustomerIds.length +
+    duplicateMeterIds.length +
+    missingInInputMeter.length +
+    orphanInputMeterRows.length +
+    formulaErrors.length +
+    balanceMismatches.length;
 
   return {
     success: true,
@@ -2794,6 +2942,8 @@ function deteksiDivergensiPembayaran() {
     summary: {
       riwayatCount: Object.keys(riwayatMap).length,
       pembayaranCount: Object.keys(pembayaranMap).length,
+      customerCount: Object.keys(pelangganMap).length,
+      inputMeterCount: Object.keys(meterMap).length,
       missingInPembayaran: missingInPembayaran.length,
       missingInRiwayat: missingInRiwayat.length,
       idPelangganMismatches: idPelangganMismatches.length,
@@ -2803,6 +2953,12 @@ function deteksiDivergensiPembayaran() {
       statusMismatches: statusMismatches.length,
       duplicatesInRiwayat: duplicatesInRiwayat.length,
       duplicatesInPembayaran: duplicatesInPembayaran.length,
+      duplicateCustomerIds: duplicateCustomerIds.length,
+      duplicateMeterIds: duplicateMeterIds.length,
+      missingInInputMeter: missingInInputMeter.length,
+      orphanInputMeterRows: orphanInputMeterRows.length,
+      formulaErrors: formulaErrors.length,
+      balanceMismatches: balanceMismatches.length,
       totalIssues: totalIssues
     },
     missingInPembayaran: missingInPembayaran,
@@ -2813,7 +2969,13 @@ function deteksiDivergensiPembayaran() {
     remainingMismatches: remainingMismatches,
     statusMismatches: statusMismatches,
     duplicatesInRiwayat: duplicatesInRiwayat,
-    duplicatesInPembayaran: duplicatesInPembayaran
+    duplicatesInPembayaran: duplicatesInPembayaran,
+    duplicateCustomerIds: duplicateCustomerIds,
+    duplicateMeterIds: duplicateMeterIds,
+    missingInInputMeter: missingInInputMeter,
+    orphanInputMeterRows: orphanInputMeterRows,
+    formulaErrors: formulaErrors,
+    balanceMismatches: balanceMismatches
   };
 }
 

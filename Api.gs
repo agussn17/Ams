@@ -4301,6 +4301,18 @@ function ensureRevisionRequestsSheet_(ss) {
       .setFontColor("#38bdf8")
       .setHorizontalAlignment("center");
     sheet.setFrozenRows(1);
+  } else {
+    var existingRevHeaders = sheet.getRange(1, 1, 1, REVISION_REQUEST_HEADERS_.length).getValues()[0];
+    for (var rhIdx = 0; rhIdx < REVISION_REQUEST_HEADERS_.length; rhIdx++) {
+      if (String(existingRevHeaders[rhIdx] || "").trim() === "") {
+        sheet.getRange(1, rhIdx + 1)
+          .setValue(REVISION_REQUEST_HEADERS_[rhIdx])
+          .setFontWeight("bold")
+          .setBackground("#0f172a")
+          .setFontColor("#38bdf8")
+          .setHorizontalAlignment("center");
+      }
+    }
   }
   return sheet;
 }
@@ -4339,9 +4351,11 @@ function safeParseJsonObj_(raw) {
 }
 
 function formatRevisionRequestRow_(row) {
+  var formattedTs = row[1] ? formatTanggalSheet(row[1]) : "";
+  var formattedAdminTs = row[14] ? formatTanggalSheet(row[14]) : "";
   return {
     idAjuan: String(row[0] || "").trim(),
-    timestamp: String(row[1] || "").trim(),
+    timestamp: formattedTs || String(row[1] || "").trim(),
     tipe: String(row[2] || "").trim().toUpperCase(),
     targetId: String(row[3] || "").trim(),
     namaPelanggan: String(row[4] || "").trim(),
@@ -4354,7 +4368,7 @@ function formatRevisionRequestRow_(row) {
     pemohonRole: normalizeRoleGas_(row[11]),
     status: String(row[12] || "PENDING").trim().toUpperCase(),
     adminNama: String(row[13] || "").trim() || undefined,
-    adminTimestamp: String(row[14] || "").trim() || undefined,
+    adminTimestamp: formattedAdminTs || String(row[14] || "").trim() || undefined,
     catatanAdmin: String(row[15] || "").trim() || undefined
   };
 }
@@ -4551,8 +4565,9 @@ function submitRevisionRequestApi_(data, session) {
     var reqMeterKini = dataBaru.meterKini !== undefined && dataBaru.meterKini !== "" && dataBaru.meterKini !== null
       ? Number(dataBaru.meterKini)
       : Number(dataLama.meterKini);
-    if (!isFinite(reqMeterLalu) || reqMeterLalu < 0 || !isFinite(reqMeterKini) || reqMeterKini < 0) {
-      return { success: false, status: "error", message: "Angka meter lalu dan meter kini harus berupa angka valid >= 0." };
+    var maxMeterLimit = typeof MAX_METER_READING !== "undefined" ? MAX_METER_READING : 9999999;
+    if (!isFinite(reqMeterLalu) || reqMeterLalu < 0 || reqMeterLalu > maxMeterLimit || !isFinite(reqMeterKini) || reqMeterKini < 0 || reqMeterKini > maxMeterLimit) {
+      return { success: false, status: "error", message: "Angka meter lalu dan meter kini harus berupa angka valid (0 - " + maxMeterLimit.toLocaleString("id-ID") + ")." };
     }
     if (reqMeterKini < reqMeterLalu) {
       return { success: false, status: "error", message: "Meter kini tidak boleh lebih kecil dari meter lalu." };
@@ -4718,8 +4733,15 @@ function approveRevisionRequestApi_(data, session) {
 
   try {
     if (existingObj.tipe === "REVISI_METER") {
-      var targetMeter = newData.meterKini !== undefined ? Number(newData.meterKini) : Number(newData.meterKiniBaru);
-      var targetMeterLalu = newData.meterLalu !== undefined ? Number(newData.meterLalu) : undefined;
+      var rawTargetMeter = (newData.meterKini !== undefined && newData.meterKini !== null && String(newData.meterKini).trim() !== "")
+        ? newData.meterKini
+        : newData.meterKiniBaru;
+      var targetMeter = (rawTargetMeter !== undefined && rawTargetMeter !== null && String(rawTargetMeter).trim() !== "")
+        ? Number(rawTargetMeter)
+        : NaN;
+      var targetMeterLalu = (newData.meterLalu !== undefined && newData.meterLalu !== null && String(newData.meterLalu).trim() !== "")
+        ? Number(newData.meterLalu)
+        : undefined;
       var oldDataRev = existingObj.dataLama || {};
       var expectedRevKini = oldDataRev.meterKini !== undefined && oldDataRev.meterKini !== "" && oldDataRev.meterKini !== null
         ? Number(oldDataRev.meterKini)
@@ -5698,7 +5720,8 @@ function ambilAuditLogsApi_(data) {
         entityId + " " +
         alasan + " " +
         sebelum + " " +
-        sesudah
+        sesudah + " " +
+        meta
       ).toLowerCase();
       if (haystack.indexOf(search) === -1) {
         continue;

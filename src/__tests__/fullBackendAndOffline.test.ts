@@ -871,6 +871,114 @@ describe('Backend GAS Integration Suite (10 Pengujian Aktual Setup/Migrasi/Api/C
     expect(divRes.summary.formulaErrors).toBeGreaterThanOrEqual(1);
     expect(divRes.summary.balanceMismatches).toBeGreaterThanOrEqual(2);
   });
+
+  it('14. PENGAJUAN_REVISI & AUDIT_LOG: perbaikan header, format tanggal Date, batas MAX_METER_READING, guard meterLalu null, & cari Meta', () => {
+    const env = createBootstrappedEnv();
+    const { token: adminToken } = env.loginAs('admin', 'AdminPass#123');
+    const { token: petugasToken } = env.loginAs('petugas1', 'PetugasPass#123');
+
+    // 1. ensureRevisionRequestsSheet_ melengkapi header kosong meski sheet sudah berisi baris
+    const revSheet = env.ss.getSheetByName('PENGAJUAN_REVISI')!;
+    revSheet.getRange(1, 16).setValue('');
+    revSheet.appendRow(['REV-DUMMY-1', '2026-12-10 08:00:00', 'REVISI_METER', 'P001', 'Dummy', 'Desember 2026', '{}', '{}', 'dummy reason', 'petugas1', 'Petugas 1', 'petugas', 'REJECTED', 'Admin', '2026-12-10 09:00:00', 'ok']);
+    env.ctx.ensureRevisionRequestsSheet_(env.ss);
+    expect(String(revSheet.getRange(1, 16).getValue())).toBe('CATATAN_ADMIN');
+
+    // 2. formatRevisionRequestRow_ memformat objek Date pada TIMESTAMP & ADMIN_TIMESTAMP
+    const formatted = env.ctx.formatRevisionRequestRow_([
+      'REV-DATE-1', new Date(2026, 11, 15, 10, 30, 0), 'REVISI_METER', 'P001', 'Dummy', 'Desember 2026',
+      '{}', '{}', 'tes tanggal', 'petugas1', 'Petugas 1', 'petugas', 'APPROVED', 'Admin', new Date(2026, 11, 15, 11, 0, 0), 'ok'
+    ]);
+    expect(formatted.timestamp).toMatch(/^2026-12-15 \d{2}:\d{2}:\d{2}$/);
+    expect(formatted.adminTimestamp).toMatch(/^2026-12-15 \d{2}:\d{2}:\d{2}$/);
+
+    // 3. submitRevisionRequest menolak meterKini > MAX_METER_READING sebelum masuk PENDING
+    env.invokePost('addCustomer', { id: 'R001', nama: 'Warga Revisi', meterAwal: 50, tunggakan: 0 }, adminToken);
+    env.invokePost('saveMeter', { id: 'R001', meterKini: 60, periode: 'Desember 2026', actionId: 'MTR-R001-1' }, petugasToken);
+
+    const overMax = env.invokePost('submitRevisionRequest', {
+      tipe: 'REVISI_METER',
+      targetId: 'R001',
+      periode: 'Desember 2026',
+      dataBaru: { meterKini: 999999999 },
+      alasan: 'Uji batas maksimum meter'
+    }, petugasToken);
+    expect(overMax.success).toBe(false);
+
+    // 4. approveRevisionRequest dengan meterLalu: null tidak boleh mereset meterLalu ke 0
+    const submitOk = env.invokePost('submitRevisionRequest', {
+      tipe: 'REVISI_METER',
+      targetId: 'R001',
+      periode: 'Desember 2026',
+      dataBaru: { meterLalu: null, meterKini: 65 },
+      alasan: 'Koreksi angka kini tanpa ubah meter lalu'
+    }, petugasToken);
+    expect(submitOk.success).toBe(true);
+    const approveOk = env.invokePost('approveRevisionRequest', {
+      idAjuan: submitOk.request.idAjuan,
+      catatanAdmin: 'Setujui koreksi'
+    }, adminToken);
+    expect(approveOk.success).toBe(true);
+
+    const sheetInput = env.ss.getSheetByName('INPUT METER')!;
+    const rRow = sheetInput.getLastRow();
+    expect(Number(sheetInput.getRange(rRow, 3).getValue())).toBe(50);
+    expect(Number(sheetInput.getRange(rRow, 4).getValue())).toBe(65);
+
+    // 5. getAuditLogs dapat mencari kata kunci dari kolom Meta
+    const auditSearch = env.invokePost('getAuditLogs', { search: 'hasPhoto' }, adminToken);
+    expect(auditSearch.success).toBe(true);
+    expect(auditSearch.logs.length).toBeGreaterThanOrEqual(1);
+    expect(String(auditSearch.logs[0].meta)).toContain('hasPhoto');
+  });
+
+  it('15. Penguatan 10 Sheet (Setup.gs & Code.gs): format teks @, proteksi LAPORAN, tambal header/rumus, & getTarifDefault=0', () => {
+    const env = createBootstrappedEnv();
+
+    // 1. Format @ pada SETTING!B5, PEMBAYARAN A2:C, RIWAYAT PEMBAYARAN A2:C, AUDIT_LOG A2:B & G2:G
+    expect(env.ss.getSheetByName('SETTING')!.getRange('B5').getNumberFormat()).toBe('@');
+    expect(env.ss.getSheetByName('PEMBAYARAN')!.getRange('A2').getNumberFormat()).toBe('@');
+    expect(env.ss.getSheetByName('PEMBAYARAN')!.getRange('C2').getNumberFormat()).toBe('@');
+    expect(env.ss.getSheetByName('RIWAYAT PEMBAYARAN')!.getRange('A2').getNumberFormat()).toBe('@');
+    expect(env.ss.getSheetByName('RIWAYAT PEMBAYARAN')!.getRange('C2').getNumberFormat()).toBe('@');
+    expect(env.ss.getSheetByName('AUDIT_LOG')!.getRange('B2').getNumberFormat()).toBe('@');
+    expect(env.ss.getSheetByName('AUDIT_LOG')!.getRange('G2').getNumberFormat()).toBe('@');
+
+    // 2. Proteksi warning-only aktif pada sheet LAPORAN langsung setelah setup
+    const lapSheet = env.ss.getSheetByName('LAPORAN')!;
+    expect(lapSheet.getProtections(env.ctx.SpreadsheetApp.ProtectionType.SHEET).length).toBeGreaterThanOrEqual(1);
+
+    // 3. Pemulihan header parsial pada DATA PELANGGAN, INPUT METER, PEMBAYARAN, dan LAPORAN
+    const custSheet = env.ss.getSheetByName('DATA PELANGGAN')!;
+    custSheet.appendRow(['001', 'Pelanggan Nol', 0, 0, 'LUNAS']);
+    custSheet.getRange('E1').setValue('');
+    const inpSheet = env.ss.getSheetByName('INPUT METER')!;
+    inpSheet.appendRow(['001', 'Pelanggan Nol', 0, '', '', '', '', '', '', 'BELUM INPUT', '']);
+    inpSheet.getRange('F1').setValue('');
+    const paySheet = env.ss.getSheetByName('PEMBAYARAN')!;
+    paySheet.appendRow(['TRX-001', '2026-12-01 10:00:00', '001', 'Pelanggan Nol', 0, 0, 0, 'LUNAS', 'tes']);
+    paySheet.getRange('C1').setValue('');
+    lapSheet.getRange('G4').setValue('');
+
+    // 4. Pemulihan rumus KPI DASHBOARD yang terhapus
+    const dashSheet = env.ss.getSheetByName('DASHBOARD')!;
+    dashSheet.getRange('A14').setValue('');
+
+    env.ctx.setupSemuaSheetInternal_(false);
+
+    expect(String(custSheet.getRange('E1').getValue())).toBe('Status');
+    expect(String(inpSheet.getRange('F1').getValue())).toBe('Tarif');
+    expect(String(paySheet.getRange('C1').getValue())).toBe('ID Pelanggan');
+    expect(String(lapSheet.getRange('G4').getValue())).toBe('Status');
+    expect(String(dashSheet.getRange('A14').getFormula())).toContain('SUMPRODUCT');
+
+    // 5. getTarifDefault mempertahankan 0 yang disengaja, fallback 19000 jika kosong
+    const settingSheet = env.ss.getSheetByName('SETTING')!;
+    settingSheet.getRange('B1').setValue(0);
+    expect(env.ctx.getTarifDefault()).toBe(0);
+    settingSheet.getRange('B1').setValue('');
+    expect(env.ctx.getTarifDefault()).toBe(19000);
+  });
 });
 
 describe('Offline Sync Concurrency & Resilience Suite (8 Pengujian A-H)', () => {

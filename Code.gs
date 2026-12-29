@@ -326,8 +326,10 @@ function getTarifDefault() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sheetSetting = ss.getSheetByName("SETTING");
   if (!sheetSetting) return 19000;
-  var tarif = sheetSetting.getRange("B1").getValue();
-  return Number(tarif) || 19000;
+  var rawTarif = sheetSetting.getRange("B1").getValue();
+  if (rawTarif === "" || rawTarif === null || rawTarif === undefined) return 19000;
+  var numTarif = Number(rawTarif);
+  return (isFinite(numTarif) && numTarif >= 0) ? numTarif : 19000;
 }
 
 function getBatasLonjakan_(ss) {

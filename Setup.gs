@@ -204,6 +204,7 @@ function setupSheetSetting(ss, forceReset) {
   sheet.getRange("A1:A9").setFontWeight("bold").setBackground("#0f172a").setFontColor("#38bdf8");
   sheet.getRange("B1").setNumberFormat("Rp #,##0");
   sheet.getRange("B3").setNumberFormat("@");
+  sheet.getRange("B5").setNumberFormat("@");
   sheet.getRange("B8").setNumberFormat("#,##0");
   sheet.getRange("B9").setNumberFormat("Rp #,##0");
   sheet.getRange("B1:B9").setBackground("#f8fafc");
@@ -234,8 +235,10 @@ function setupSheetDataPelanggan(ss, forceReset) {
     }
   } else {
     var existingH = sheet.getRange("A1:E1").getValues()[0];
-    if (existingH.every(function(v) { return String(v || "").trim() === ""; })) {
-      sheet.getRange("A1:E1").setValues(headers);
+    for (var chIdx = 0; chIdx < headers[0].length; chIdx++) {
+      if (String(existingH[chIdx] || "").trim() === "") {
+        sheet.getRange(1, chIdx + 1).setValue(headers[0][chIdx]);
+      }
     }
   }
 
@@ -296,10 +299,10 @@ function setupSheetInputMeter(ss, forceReset) {
     }
   } else {
     var existingH = sheet.getRange("A1:K1").getValues()[0];
-    if (existingH.every(function(v) { return String(v || "").trim() === ""; })) {
-      sheet.getRange("A1:K1").setValues(headers);
-    } else if (String(existingH[10] || "").trim() === "") {
-      sheet.getRange(1, 11).setValue("LINK FOTO");
+    for (var mhIdx = 0; mhIdx < headers[0].length; mhIdx++) {
+      if (String(existingH[mhIdx] || "").trim() === "") {
+        sheet.getRange(1, mhIdx + 1).setValue(headers[0][mhIdx]);
+      }
     }
   }
 
@@ -353,8 +356,10 @@ function setupSheetPembayaran(ss, forceReset) {
     }
   } else {
     var existingH = sheet.getRange("A1:I1").getValues()[0];
-    if (existingH.every(function(v) { return String(v || "").trim() === ""; })) {
-      sheet.getRange("A1:I1").setValues(headers);
+    for (var phIdx = 0; phIdx < headers[0].length; phIdx++) {
+      if (String(existingH[phIdx] || "").trim() === "") {
+        sheet.getRange(1, phIdx + 1).setValue(headers[0][phIdx]);
+      }
     }
   }
 
@@ -365,7 +370,7 @@ function setupSheetPembayaran(ss, forceReset) {
     .setHorizontalAlignment("center");
 
   var lastRow = Math.max(100, sheet.getLastRow());
-  sheet.getRange("B2:B" + lastRow).setNumberFormat("@");
+  sheet.getRange("A2:C" + lastRow).setNumberFormat("@");
   sheet.getRange("E2:G" + lastRow).setNumberFormat("Rp #,##0");
   sheet.getRange("A2:C" + lastRow).setHorizontalAlignment("center");
   sheet.getRange("H2:H" + lastRow).setHorizontalAlignment("center");
@@ -425,7 +430,7 @@ function setupSheetRiwayatPembayaran(ss, forceReset) {
     .setHorizontalAlignment("center");
 
   var lastRow = Math.max(100, sheet.getLastRow());
-  sheet.getRange("B2:B" + lastRow).setNumberFormat("@");
+  sheet.getRange("A2:C" + lastRow).setNumberFormat("@");
   sheet.getRange("I2:J" + lastRow).setNumberFormat("@");
   sheet.getRange("E2:F" + lastRow).setNumberFormat("Rp #,##0");
   sheet.getRange("A2:C" + lastRow).setHorizontalAlignment("center");
@@ -479,6 +484,23 @@ function setupSheetLaporan(ss, forceReset) {
       ]);
     }
     sheet.getRange(5, 1, laporanFormulas.length, 7).setFormulas(laporanFormulas);
+  } else {
+    if (String(sheet.getRange("A1").getValue() || "").trim() === "") {
+      sheet.getRange("A1").setValue("LAPORAN DISTRIBUSI AIR & KEUANGAN");
+    }
+    var a2Cell = sheet.getRange("A2");
+    if (String(a2Cell.getValue() || "").trim() === "" && String(a2Cell.getFormula ? a2Cell.getFormula() : "").trim() === "") {
+      a2Cell.setFormula('=CONCATENATE("Nama Usaha: "; SETTING!$B$2; " | Periode: "; SETTING!$B$3)');
+    }
+    var existingLapH = sheet.getRange("A4:G4").getValues()[0];
+    for (var lhIdx = 0; lhIdx < headers[0].length; lhIdx++) {
+      if (String(existingLapH[lhIdx] || "").trim() === "") {
+        sheet.getRange(4, lhIdx + 1).setValue(headers[0][lhIdx]);
+      }
+    }
+    if (sheet.getLastRow() < 5) {
+      ensureLaporanRowCapacity_(ss, maxReportRow);
+    }
   }
 
   sheet.getRange("A1").setFontWeight("bold").setFontSize(14);
@@ -501,6 +523,7 @@ function setupSheetLaporan(ss, forceReset) {
   sheet.setColumnWidth(5, 140);
   sheet.setColumnWidth(6, 150);
   sheet.setColumnWidth(7, 140);
+  applyWarningOnlyProtection_(sheet);
 }
 
 function ensureLaporanRowCapacity_(ss, targetInputRow) {
@@ -544,26 +567,26 @@ function setupSheetDashboard(ss, forceReset) {
   var isForce = forceReset === true;
   var hasData = !isForce && sheet.getLastRow() > 1;
 
+  var exprY = 'IF(ISNUMBER(SETTING!$B$3);YEAR(SETTING!$B$3);IF(ISNUMBER(FIND("-";TRIM(SETTING!$B$3)));VALUE(LEFT(TRIM(SETTING!$B$3);4));VALUE(RIGHT(TRIM(SETTING!$B$3);4))))';
+  var exprM = 'IF(ISNUMBER(SETTING!$B$3);MONTH(SETTING!$B$3);IF(ISNUMBER(FIND("-";TRIM(SETTING!$B$3)));VALUE(MID(TRIM(SETTING!$B$3);FIND("-";TRIM(SETTING!$B$3))+1;2));SWITCH(IFERROR(LOWER(TRIM(LEFT(TRIM(SETTING!$B$3);FIND(" ";TRIM(SETTING!$B$3))-1)));"");"januari";1;"jan";1;"january";1;"februari";2;"feb";2;"february";2;"maret";3;"mar";3;"march";3;"april";4;"apr";4;"mei";5;"may";5;"juni";6;"jun";6;"june";6;"juli";7;"jul";7;"july";7;"agustus";8;"agu";8;"ags";8;"aug";8;"august";8;"september";9;"sep";9;"sept";9;"oktober";10;"okt";10;"oct";10;"october";10;"november";11;"nov";11;"nopember";11;"desember";12;"des";12;"dec";12;"december";12;MONTH(TODAY()))))';
+  var kasMasukFormula =
+    '=IFERROR(' +
+    'SUMPRODUCT((IFERROR(TEXT(\'RIWAYAT PEMBAYARAN\'!$B$2:$B;"yyyy-mm");LEFT(TO_TEXT(\'RIWAYAT PEMBAYARAN\'!$B$2:$B);7))=(' + exprY + '&"-"&TEXT(' + exprM + ';"00")))*IFERROR(VALUE(\'RIWAYAT PEMBAYARAN\'!$E$2:$E);0)*(\'RIWAYAT PEMBAYARAN\'!$G$2:$G<>"DIBATALKAN")*(\'RIWAYAT PEMBAYARAN\'!$G$2:$G<>"REVISI METER")*(\'RIWAYAT PEMBAYARAN\'!$G$2:$G<>"REVISI PEMBAYARAN"))' +
+    ';0)';
+
+  var kpiLabels = [
+    ["Tarif Aktif", "=IFERROR(SETTING!$B$1; 0)"],
+    ["Periode Aktif", "=IFERROR(SETTING!$B$3; \"-\")"],
+    ["Total Pelanggan", "=IFERROR(COUNTA('DATA PELANGGAN'!A2:A); 0)"],
+    ["Total Pemakaian Air (m³)", "=IFERROR(SUM('INPUT METER'!E2:E); 0)"],
+    ["Total Tagihan Berjalan", "=IFERROR(SUM('INPUT METER'!I2:I); 0)"],
+    ["Total Kas Masuk (Periode Aktif)", kasMasukFormula],
+    ["Total Sisa Tunggakan", "=IFERROR(SUM('DATA PELANGGAN'!D2:D); 0)"]
+  ];
+
   if (!hasData) {
     sheet.clear();
     sheet.getRange("A1:F1").merge().setValue("💧 AIR MANAGEMENT SYSTEM - DASHBOARD RINGKASAN");
-
-    var exprY = 'IF(ISNUMBER(SETTING!$B$3);YEAR(SETTING!$B$3);IF(ISNUMBER(FIND("-";TRIM(SETTING!$B$3)));VALUE(LEFT(TRIM(SETTING!$B$3);4));VALUE(RIGHT(TRIM(SETTING!$B$3);4))))';
-    var exprM = 'IF(ISNUMBER(SETTING!$B$3);MONTH(SETTING!$B$3);IF(ISNUMBER(FIND("-";TRIM(SETTING!$B$3)));VALUE(MID(TRIM(SETTING!$B$3);FIND("-";TRIM(SETTING!$B$3))+1;2));SWITCH(IFERROR(LOWER(TRIM(LEFT(TRIM(SETTING!$B$3);FIND(" ";TRIM(SETTING!$B$3))-1)));"");"januari";1;"jan";1;"january";1;"februari";2;"feb";2;"february";2;"maret";3;"mar";3;"march";3;"april";4;"apr";4;"mei";5;"may";5;"juni";6;"jun";6;"june";6;"juli";7;"jul";7;"july";7;"agustus";8;"agu";8;"ags";8;"aug";8;"august";8;"september";9;"sep";9;"sept";9;"oktober";10;"okt";10;"oct";10;"october";10;"november";11;"nov";11;"nopember";11;"desember";12;"des";12;"dec";12;"december";12;MONTH(TODAY()))))';
-    var kasMasukFormula =
-      '=IFERROR(' +
-      'SUMPRODUCT((IFERROR(TEXT(\'RIWAYAT PEMBAYARAN\'!$B$2:$B;"yyyy-mm");LEFT(TO_TEXT(\'RIWAYAT PEMBAYARAN\'!$B$2:$B);7))=(' + exprY + '&"-"&TEXT(' + exprM + ';"00")))*IFERROR(VALUE(\'RIWAYAT PEMBAYARAN\'!$E$2:$E);0)*(\'RIWAYAT PEMBAYARAN\'!$G$2:$G<>"DIBATALKAN")*(\'RIWAYAT PEMBAYARAN\'!$G$2:$G<>"REVISI METER")*(\'RIWAYAT PEMBAYARAN\'!$G$2:$G<>"REVISI PEMBAYARAN"))' +
-      ';0)';
-
-    var kpiLabels = [
-      ["Tarif Aktif", "=IFERROR(SETTING!$B$1; 0)"],
-      ["Periode Aktif", "=IFERROR(SETTING!$B$3; \"-\")"],
-      ["Total Pelanggan", "=IFERROR(COUNTA('DATA PELANGGAN'!A2:A); 0)"],
-      ["Total Pemakaian Air (m³)", "=IFERROR(SUM('INPUT METER'!E2:E); 0)"],
-      ["Total Tagihan Berjalan", "=IFERROR(SUM('INPUT METER'!I2:I); 0)"],
-      ["Total Kas Masuk (Periode Aktif)", kasMasukFormula],
-      ["Total Sisa Tunggakan", "=IFERROR(SUM('DATA PELANGGAN'!D2:D); 0)"]
-    ];
 
     for (var i = 0; i < kpiLabels.length; i++) {
       var r = 3 + i * 2;
@@ -571,6 +594,21 @@ function setupSheetDashboard(ss, forceReset) {
         .setFontWeight("bold").setBackground("#e2e8f0").setHorizontalAlignment("left");
       sheet.getRange(r + 1, 1, 1, 2).merge().setValue(kpiLabels[i][1])
         .setFontWeight("bold").setFontSize(13).setBackground("#ffffff").setFontColor("#0369a1");
+    }
+  } else {
+    for (var kd = 0; kd < kpiLabels.length; kd++) {
+      var kr = 3 + kd * 2;
+      var kValCell = sheet.getRange(kr + 1, 1);
+      var kHasVal = String(kValCell.getValue() || "").trim() !== "";
+      var kHasFormula = String(kValCell.getFormula ? kValCell.getFormula() : "").trim() !== "";
+      if (!kHasVal && !kHasFormula) {
+        if (String(sheet.getRange(kr, 1).getValue() || "").trim() === "") {
+          sheet.getRange(kr, 1, 1, 2).merge().setValue(kpiLabels[kd][0])
+            .setFontWeight("bold").setBackground("#e2e8f0").setHorizontalAlignment("left");
+        }
+        sheet.getRange(kr + 1, 1, 1, 2).merge().setValue(kpiLabels[kd][1])
+          .setFontWeight("bold").setFontSize(13).setBackground("#ffffff").setFontColor("#0369a1");
+      }
     }
   }
 
@@ -680,7 +718,8 @@ function setupSheetAuditLog(ss, forceReset) {
   sheet.setFrozenRows(1);
 
   var lastRow = Math.max(1000, sheet.getLastRow());
-  sheet.getRange("A2:A" + lastRow).setNumberFormat("@");
+  sheet.getRange("A2:B" + lastRow).setNumberFormat("@");
+  sheet.getRange("G2:G" + lastRow).setNumberFormat("@");
 
   sheet.setColumnWidth(1, 175);
   sheet.setColumnWidth(2, 200);

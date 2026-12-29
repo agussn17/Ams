@@ -247,9 +247,27 @@ function precacheCoreShellPlugin(): Plugin {
   };
 }
 
+function excludeAiStudioAssetsPlugin(): Plugin {
+  let outDir = 'dist';
+
+  return {
+    name: 'ams-exclude-aistudio-assets',
+    apply: 'build',
+    configResolved(config) {
+      outDir = path.resolve(config.root, config.build.outDir || 'dist');
+    },
+    closeBundle() {
+      const aiStudioOutDir = path.join(outDir, 'assets', 'aistudio');
+      if (fs.existsSync(aiStudioOutDir)) {
+        fs.rmSync(aiStudioOutDir, { recursive: true, force: true });
+      }
+    },
+  };
+}
+
 export default defineConfig(() => {
   return {
-    plugins: [react(), tailwindcss(), precacheCoreShellPlugin()],
+    plugins: [react(), tailwindcss(), precacheCoreShellPlugin(), excludeAiStudioAssetsPlugin()],
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),

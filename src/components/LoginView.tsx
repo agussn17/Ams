@@ -8,7 +8,6 @@ import {
   LogIn,
   AlertCircle,
   Loader2,
-  ShieldCheck,
   Globe,
   UserPlus,
   Download,
@@ -285,28 +284,15 @@ export const LoginView: React.FC<LoginViewProps> = ({
           <div className="w-12 h-12 rounded-2xl bg-cyan-600/20 border border-cyan-500/30 flex items-center justify-center mx-auto text-cyan-400">
             <Droplet className="w-6 h-6 fill-cyan-400" />
           </div>
-          <div>
-            <h1 className="text-xl font-bold text-white tracking-tight">
-              BANYU
-            </h1>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Air Management System
-            </p>
-            {needsFirstRunSetup && !showRemoteConnect && (
-              <p className="text-xs text-slate-400 mt-2">
-                Hubungkan ke server Google Apps Script atau buat akun Admin lokal untuk memulai.
-              </p>
-            )}
-          </div>
+          <h1 className="text-xl font-bold text-white tracking-tight">
+            BANYU
+          </h1>
         </div>
 
         {!isInstalled && isInAppBrowser && (
-          <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex items-start gap-2">
-            <ExternalLink className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
-            <span>
-              Anda membuka lewat browser dalam aplikasi. Untuk memasang BANYU ke layar utama, buka link ini di{' '}
-              <strong>Chrome</strong> atau <strong>Safari</strong>.
-            </span>
+          <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex items-center gap-2">
+            <ExternalLink className="w-4 h-4 shrink-0 text-amber-400" />
+            <span>Buka di <strong>Chrome</strong> atau <strong>Safari</strong> untuk install.</span>
           </div>
         )}
 
@@ -342,7 +328,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 htmlFor="login-webapp-url"
                 className="block text-xs font-medium text-slate-300 mb-1.5"
               >
-                URL Web App Google Apps Script
+                URL Server
               </label>
               <div className="relative">
                 <Globe className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -403,29 +389,24 @@ export const LoginView: React.FC<LoginViewProps> = ({
               }}
               className="w-full text-xs text-slate-400 hover:text-cyan-300 transition-colors cursor-pointer py-1"
             >
-              Kembali ke pembuatan akun Admin lokal
+              Kembali
             </button>
           </form>
         ) : needsFirstRunSetup ? (
           <form onSubmit={handleFirstRunSetup} className="space-y-4">
             {onSaveWebAppUrl && (
-              <div className="p-3.5 rounded-xl bg-cyan-500/10 border border-cyan-500/30 space-y-2.5">
-                <p className="text-xs text-cyan-200 leading-relaxed">
-                  <strong>Petugas atau pengguna server yang sudah aktif?</strong> Hubungkan langsung ke Google Apps Script tanpa membuat akun lokal.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setErrorMessage('');
-                    setConnectionTestResult(null);
-                    setShowRemoteConnect(true);
-                  }}
-                  className="w-full bg-cyan-700 hover:bg-cyan-600 text-white font-semibold py-2.5 px-4 rounded-xl transition-colors flex items-center justify-center gap-2 text-xs cursor-pointer"
-                >
-                  <Globe className="w-4 h-4" />
-                  <span>Hubungkan ke Server Google Apps Script</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setErrorMessage('');
+                  setConnectionTestResult(null);
+                  setShowRemoteConnect(true);
+                }}
+                className="w-full bg-cyan-700 hover:bg-cyan-600 text-white font-semibold py-2.5 px-4 rounded-xl transition-colors flex items-center justify-center gap-2 text-sm cursor-pointer"
+              >
+                <Globe className="w-4 h-4" />
+                <span>Hubungkan Server</span>
+              </button>
             )}
 
             {errorMessage && (
@@ -435,18 +416,15 @@ export const LoginView: React.FC<LoginViewProps> = ({
               </div>
             )}
 
-            <div className="relative flex items-center py-0.5">
-              <div className="flex-grow border-t border-slate-800" />
-              <span className="shrink mx-3 text-[11px] font-medium text-slate-400">
-                Atau Mode Lokal Baru
-              </span>
-              <div className="flex-grow border-t border-slate-800" />
-            </div>
-
-            <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 text-slate-300 text-xs flex items-start gap-2">
-              <ShieldCheck className="w-4 h-4 shrink-0 text-cyan-400 mt-0.5" />
-              <span>Password akun lokal disimpan sebagai hash PBKDF2-SHA256.</span>
-            </div>
+            {onSaveWebAppUrl && (
+              <div className="relative flex items-center py-0.5">
+                <div className="flex-grow border-t border-slate-800" />
+                <span className="shrink mx-3 text-[11px] font-medium text-slate-400">
+                  Atau Akun Lokal
+                </span>
+                <div className="flex-grow border-t border-slate-800" />
+              </div>
+            )}
 
             <div>
               <label htmlFor="setup-nama" className="block text-xs font-medium text-slate-300 mb-1.5">
@@ -555,7 +533,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
               ) : (
                 <>
                   <UserPlus className="w-4 h-4" />
-                  <span>Buat Akun Admin Lokal &amp; Masuk</span>
+                  <span>Buat Admin Lokal</span>
                 </>
               )}
             </button>
@@ -588,7 +566,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     setUsername(e.target.value);
                     if (errorMessage) setErrorMessage('');
                   }}
-                  placeholder="Masukkan username Anda"
+                  placeholder="Username"
                   className="w-full min-h-12 bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl pl-10 pr-3.5 py-2.5 text-sm text-white placeholder-slate-500 outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-500 transition-colors"
                   required
                 />
@@ -613,7 +591,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     setPassword(e.target.value);
                     if (errorMessage) setErrorMessage('');
                   }}
-                  placeholder="Masukkan password Anda"
+                  placeholder="Password"
                   className="w-full min-h-12 bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl pl-10 pr-12 py-2.5 text-sm text-white placeholder-slate-500 outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-500 transition-colors"
                   required
                 />
@@ -641,10 +619,14 @@ export const LoginView: React.FC<LoginViewProps> = ({
               ) : (
                 <>
                   <LogIn className="w-4 h-4" />
-                  <span>Masuk ke Sistem</span>
+                  <span>Masuk</span>
                 </>
               )}
             </button>
+
+            <p className="text-center text-xs text-slate-400">
+              Lupa password? Hubungi Admin.
+            </p>
           </form>
         )}
 
@@ -659,7 +641,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 className="w-full bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 hover:border-cyan-500/40 font-semibold py-2.5 px-4 rounded-xl transition-colors flex items-center justify-center gap-2 text-xs cursor-pointer"
               >
                 <Download className="w-4 h-4" />
-                <span>Install Aplikasi BANYU</span>
+                <span>Install BANYU</span>
               </button>
             ) : (
               <>
@@ -669,24 +651,16 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   className="w-full bg-slate-800/80 hover:bg-slate-700 text-slate-300 border border-slate-700 font-medium py-2.5 px-4 rounded-xl transition-colors flex items-center justify-center gap-2 text-xs cursor-pointer"
                 >
                   <Smartphone className="w-4 h-4" />
-                  <span>
-                    {showManualInstallGuide ? 'Tutup Panduan Pasang' : 'Cara Pasang ke Layar Utama'}
-                  </span>
+                  <span>{showManualInstallGuide ? 'Tutup' : 'Cara Pasang'}</span>
                 </button>
                 {showManualInstallGuide && (
-                  <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 text-xs text-slate-300 space-y-1.5 leading-relaxed">
+                  <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 text-xs text-slate-300 space-y-1">
                     {isIosDevice ? (
-                      <p>
-                        <strong>iPhone / iPad (Safari):</strong> ketuk tombol <strong>Bagikan</strong> lalu pilih <strong>Tambah ke Layar Utama</strong>.
-                      </p>
+                      <p>Safari: <strong>Bagikan</strong> &rarr; <strong>Tambah ke Layar Utama</strong>.</p>
                     ) : (
                       <>
-                        <p>
-                          <strong>Android (Chrome):</strong> ketuk menu <strong>&#8942;</strong> di kanan atas, lalu pilih <strong>Install aplikasi</strong> atau <strong>Tambahkan ke layar utama</strong>.
-                        </p>
-                        <p className="text-slate-400">
-                          <strong>iPhone / iPad (Safari):</strong> ketuk <strong>Bagikan</strong> &rarr; <strong>Tambah ke Layar Utama</strong>.
-                        </p>
+                        <p>Android: menu <strong>&#8942;</strong> &rarr; <strong>Install aplikasi</strong>.</p>
+                        <p className="text-slate-400">iPhone: <strong>Bagikan</strong> &rarr; <strong>Tambah ke Layar Utama</strong>.</p>
                       </>
                     )}
                   </div>

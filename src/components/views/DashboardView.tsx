@@ -270,7 +270,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <button
             type="button"
             onClick={() => onOpenMeterModal()}
-            className="flex-1 md:flex-initial bg-cyan-600 hover:bg-cyan-500 text-white font-semibold text-xs px-4 py-2.5 rounded-xl flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+            className="flex-1 md:flex-initial bg-cyan-700 hover:bg-cyan-600 text-white font-semibold text-xs px-4 py-2.5 rounded-xl flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
           >
             <Droplets className="w-4 h-4 shrink-0" />
             <span>Input Meter Cepat</span>
@@ -279,7 +279,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <button
               type="button"
               onClick={() => onNavigate('pembayaran')}
-              className="flex-1 md:flex-initial bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs px-4 py-2.5 rounded-xl flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+              className="flex-1 md:flex-initial bg-emerald-700 hover:bg-emerald-600 text-white font-semibold text-xs px-4 py-2.5 rounded-xl flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
             >
               <CreditCard className="w-4 h-4 shrink-0" />
               <span>Catat Pembayaran</span>
@@ -355,7 +355,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         <button
                           type="button"
                           onClick={() => setReviewingAction({ idAjuan: req.idAjuan, mode: 'approve', catatan: '' })}
-                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                          className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
                           <span>Setujui</span>
@@ -411,7 +411,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           }}
                           className={`px-3.5 py-1 rounded-lg text-xs font-bold text-white cursor-pointer ${
                             reviewingAction.mode === 'approve'
-                              ? 'bg-emerald-600 hover:bg-emerald-500'
+                              ? 'bg-emerald-700 hover:bg-emerald-600'
                               : 'bg-rose-600 hover:bg-rose-500'
                           }`}
                         >
@@ -962,7 +962,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onOpenMeterModal(c.id)}
-                        className="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold transition-colors cursor-pointer"
+                        className="px-3 py-1.5 rounded-lg bg-cyan-700 hover:bg-cyan-600 text-white text-xs font-semibold transition-colors cursor-pointer"
                       >
                         Catat
                       </button>
@@ -1022,7 +1022,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       <button
                         type="button"
                         onClick={() => onSelectCustomerForPayment(c.id)}
-                        className="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold transition-colors cursor-pointer"
+                        className="px-3 py-1.5 rounded-lg bg-cyan-700 hover:bg-cyan-600 text-white text-xs font-semibold transition-colors cursor-pointer"
                       >
                         Bayar
                       </button>

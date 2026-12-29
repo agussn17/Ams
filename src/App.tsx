@@ -3580,12 +3580,16 @@ export default function App() {
         const conn = (navigator as Navigator & {
           connection?: { saveData?: boolean; effectiveType?: string };
         }).connection;
-        if (conn?.saveData || conn?.effectiveType === '2g' || conn?.effectiveType === 'slow-2g') {
+        if (
+          conn?.saveData ||
+          conn?.effectiveType === '2g' ||
+          conn?.effectiveType === 'slow-2g' ||
+          conn?.effectiveType === '3g'
+        ) {
           return;
         }
       }
       const loaders: Array<() => Promise<unknown>> = [
-        () => import('./components/views/DashboardView'),
         () => import('./components/views/DataPelangganView'),
         () => import('./components/views/InputMeterView'),
         () => import('./components/views/LaporanView'),
@@ -3606,21 +3610,24 @@ export default function App() {
       });
     };
 
+    let idleId: number | undefined;
     const win = window as Window & {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
       cancelIdleCallback?: (id: number) => void;
     };
-    if (typeof win.requestIdleCallback === 'function') {
-      const idleId = win.requestIdleCallback(prefetchViews, { timeout: 2500 });
-      return () => {
-        cancelled = true;
-        win.cancelIdleCallback?.(idleId);
-      };
-    }
-    const timerId = window.setTimeout(prefetchViews, 2000);
+    const timerId = window.setTimeout(() => {
+      if (typeof win.requestIdleCallback === 'function') {
+        idleId = win.requestIdleCallback(prefetchViews, { timeout: 4000 });
+      } else {
+        prefetchViews();
+      }
+    }, 6000);
     return () => {
       cancelled = true;
       window.clearTimeout(timerId);
+      if (idleId !== undefined) {
+        win.cancelIdleCallback?.(idleId);
+      }
     };
   }, [isAuthenticated, authenticatedRole]);
 
@@ -7089,9 +7096,9 @@ export default function App() {
       <Suspense fallback={null}>
         {isReceiptModalOpen && activeReceiptTx && <ReceiptModal transaction={activeReceiptTx} meterRecord={meterRecords.find(m => String(m.id || '').trim().toUpperCase() === String(activeReceiptTx.idPelanggan || '').trim().toUpperCase())} settings={settings} onClose={() => setIsReceiptModalOpen(false)} />}
         {isAdmin && isRolloverModalOpen && <PeriodeRolloverModal settings={settings} customers={customers} meterRecords={meterRecords} pendingSyncCount={pendingSyncCount} pendingRevisionCount={revisionRequests.filter(r => r.status === 'PENDING').length} deadLetterCount={deadLetterCount} isSyncing={isAutoSyncing} onConfirmRollover={handleConfirmRollover} onClose={() => setIsRolloverModalOpen(false)} />}
-        <UserGuideModal isOpen={isGuideModalOpen} onClose={() => setIsGuideModalOpen(false)} />
-        {isAdmin && <CashReconciliationModal isOpen={isReconciliationModalOpen} onClose={() => setIsReconciliationModalOpen(false)} transactions={transactions} settings={settings} onReconcileCash={handleReconcileCash} />}
-        {isAdmin && <SyncModal isOpen={isSyncModalOpen} onClose={() => setIsSyncModalOpen(false)} syncConfig={syncConfig} onUpdateSyncConfig={handleUpdateSyncConfig} customers={customers} meterRecords={meterRecords} transactions={transactions} settings={settings} onApplySyncedData={handleApplySyncedData} onDownloadSheet={handleDownloadSheet} authToken={currentUser.token} userRole={currentUser.role} isBackendOutdated={isBackendOutdated} onApiVersionDetected={updateBackendApiVersion} onDataVersionDetected={syncServerDataVersion} expectedDataVersion={serverDataVersionState ?? serverDataVersionRef.current} onPushSuccess={() => { setPendingLocalRestore(false); }} />}
+        {isGuideModalOpen && <UserGuideModal isOpen={isGuideModalOpen} onClose={() => setIsGuideModalOpen(false)} />}
+        {isAdmin && isReconciliationModalOpen && <CashReconciliationModal isOpen={isReconciliationModalOpen} onClose={() => setIsReconciliationModalOpen(false)} transactions={transactions} settings={settings} onReconcileCash={handleReconcileCash} />}
+        {isAdmin && isSyncModalOpen && <SyncModal isOpen={isSyncModalOpen} onClose={() => setIsSyncModalOpen(false)} syncConfig={syncConfig} onUpdateSyncConfig={handleUpdateSyncConfig} customers={customers} meterRecords={meterRecords} transactions={transactions} settings={settings} onApplySyncedData={handleApplySyncedData} onDownloadSheet={handleDownloadSheet} authToken={currentUser.token} userRole={currentUser.role} isBackendOutdated={isBackendOutdated} onApiVersionDetected={updateBackendApiVersion} onDataVersionDetected={syncServerDataVersion} expectedDataVersion={serverDataVersionState ?? serverDataVersionRef.current} onPushSuccess={() => { setPendingLocalRestore(false); }} />}
       </Suspense>
       {centerPopup.isOpen && (
         <div

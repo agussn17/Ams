@@ -141,13 +141,15 @@
 
   [data-theme="light"] .text-amber-200,
   [data-theme="light"] .text-amber-300,
-  [data-theme="light"] .text-amber-400 {
+  [data-theme="light"] .text-amber-400,
+  [data-theme="light"] .text-amber-400\/90 {
     color: var(--color-amber-700);
   }
 
   [data-theme="light"] .text-rose-200,
   [data-theme="light"] .text-rose-300,
-  [data-theme="light"] .text-rose-400 {
+  [data-theme="light"] .text-rose-400,
+  [data-theme="light"] .text-rose-400\/90 {
     color: var(--color-rose-700);
   }
 
@@ -164,8 +166,18 @@
     --tw-gradient-to: var(--color-white);
   }
 
-  [data-theme="light"] .bg-cyan-600,
-  [data-theme="light"] .bg-emerald-600,
+  [data-theme="light"] .bg-cyan-600 {
+    background-color: var(--color-cyan-700);
+    color: #ffffff;
+  }
+
+  [data-theme="light"] .bg-emerald-600 {
+    background-color: var(--color-emerald-700);
+    color: #ffffff;
+  }
+
+  [data-theme="light"] .bg-cyan-700,
+  [data-theme="light"] .bg-emerald-700,
   [data-theme="light"] .bg-rose-600,
   [data-theme="light"] .bg-amber-600,
   [data-theme="light"] .bg-purple-600 {

@@ -1865,24 +1865,27 @@ export default function App() {
   });
 
   const [syncConfig, setSyncConfig] = useState<GoogleSyncConfig>(() => {
+    const envWebAppUrl = String(import.meta.env.VITE_GAS_WEBAPP_URL || '').trim();
     try {
       const saved = localStorage.getItem(STORAGE_KEY_SYNC);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (parsed && typeof parsed === 'object') {
+          const savedUrl = String(parsed.webAppUrl || '').trim();
+          const resolvedUrl = savedUrl || envWebAppUrl;
           return {
-            webAppUrl: String(parsed.webAppUrl || '').trim(),
+            webAppUrl: resolvedUrl,
             isAutoSync: Boolean(parsed.isAutoSync),
             lastSync: parsed.lastSync,
-            status: parsed.webAppUrl ? 'connected' : 'disconnected'
+            status: resolvedUrl ? 'connected' : 'disconnected'
           };
         }
       }
     } catch {}
     return {
-      webAppUrl: import.meta.env.VITE_GAS_WEBAPP_URL || '',
+      webAppUrl: envWebAppUrl,
       isAutoSync: false,
-      status: import.meta.env.VITE_GAS_WEBAPP_URL ? 'connected' : 'disconnected'
+      status: envWebAppUrl ? 'connected' : 'disconnected'
     };
   });
 

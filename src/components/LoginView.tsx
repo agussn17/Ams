@@ -11,7 +11,10 @@ import {
   ShieldCheck,
   Globe,
   UserPlus,
-  Download
+  Download,
+  CheckCircle2,
+  Smartphone,
+  ExternalLink
 } from 'lucide-react';
 import { AppUser, AuthSessionUser } from '../types';
 import {
@@ -42,7 +45,15 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const normalizedUrl = (webAppUrl || '').trim();
   const hasValidRemote = isValidGasWebAppUrl(normalizedUrl);
   const needsFirstRunSetup = !hasValidRemote && localUsers.length === 0;
-  const { canInstall, promptInstall } = usePwaInstall();
+  const { canInstall, isInstalled, promptInstall } = usePwaInstall();
+
+  const userAgent = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  const isInAppBrowser = /WhatsApp|FBAN|FBAV|Instagram|Line\/|MicroMessenger/i.test(userAgent);
+  const isIosDevice =
+    /iPhone|iPad|iPod/i.test(userAgent) ||
+    (typeof navigator !== 'undefined' &&
+      /Macintosh/i.test(userAgent) &&
+      navigator.maxTouchPoints > 1);
 
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -53,6 +64,12 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [errorMessage, setErrorMessage] = useState('');
   const [showRemoteConnect, setShowRemoteConnect] = useState(false);
   const [remoteUrlInput, setRemoteUrlInput] = useState(normalizedUrl);
+  const [isTestingConnection, setIsTestingConnection] = useState(false);
+  const [connectionTestResult, setConnectionTestResult] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+  const [showManualInstallGuide, setShowManualInstallGuide] = useState(false);
 
   const authenticateLocally = async (
     cleanUser: string,
@@ -76,6 +93,58 @@ export const LoginView: React.FC<LoginViewProps> = ({
     return stripUserSecrets(target);
   };
 
+  const handleTestRemoteUrl = async () => {
+    const cleaned = remoteUrlInput.trim();
+    if (!isValidGasWebAppUrl(cleaned)) {
+      setConnectionTestResult({
+        ok: false,
+        message: 'Format URL tidak valid. Gunakan URL Web App https://script.google.com/.../exec.'
+      });
+      return;
+    }
+    setErrorMessage('');
+    setConnectionTestResult(null);
+    setIsTestingConnection(true);
+    try {
+      const sep = cleaned.includes('?') ? '&' : '?';
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 10_000);
+      let res: Response;
+      try {
+        res = await fetch(`${cleaned}${sep}action=ping&_t=${Date.now()}`, {
+          method: 'GET',
+          signal: controller.signal
+        });
+      } finally {
+        window.clearTimeout(timeoutId);
+      }
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      if (data && data.status === 'success') {
+        const versionText = data.apiVersion ? ` (API v${data.apiVersion})` : '';
+        setConnectionTestResult({
+          ok: true,
+          message: `Koneksi berhasil${versionText}. Server siap dihubungkan.`
+        });
+      } else {
+        setConnectionTestResult({
+          ok: false,
+          message: 'Server merespons tetapi bukan endpoint API BANYU yang valid.'
+        });
+      }
+    } catch {
+      setConnectionTestResult({
+        ok: false,
+        message:
+          'Gagal terhubung. Pastikan URL berakhiran /exec, koneksi internet aktif, dan akses Web App disetel ke "Anyone".'
+      });
+    } finally {
+      setIsTestingConnection(false);
+    }
+  };
+
   const handleSaveRemoteUrl = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = remoteUrlInput.trim();
@@ -84,6 +153,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
       return;
     }
     setErrorMessage('');
+    setConnectionTestResult(null);
     onSaveWebAppUrl?.(cleaned);
     setShowRemoteConnect(false);
   };
@@ -217,15 +287,28 @@ export const LoginView: React.FC<LoginViewProps> = ({
           </div>
           <div>
             <h1 className="text-xl font-bold text-white tracking-tight">
-              Air Management System
+              BANYU
             </h1>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Air Management System
+            </p>
             {needsFirstRunSetup && !showRemoteConnect && (
-              <p className="text-xs text-slate-400 mt-1">
-                Buat akun Admin pertama untuk mulai menggunakan aplikasi.
+              <p className="text-xs text-slate-400 mt-2">
+                Hubungkan ke server Google Apps Script atau buat akun Admin lokal untuk memulai.
               </p>
             )}
           </div>
         </div>
+
+        {!isInstalled && isInAppBrowser && (
+          <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex items-start gap-2">
+            <ExternalLink className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
+            <span>
+              Anda membuka lewat browser dalam aplikasi. Untuk memasang BANYU ke layar utama, buka link ini di{' '}
+              <strong>Chrome</strong> atau <strong>Safari</strong>.
+            </span>
+          </div>
+        )}
 
         {needsFirstRunSetup && showRemoteConnect && onSaveWebAppUrl ? (
           <form onSubmit={handleSaveRemoteUrl} className="space-y-4">
@@ -233,6 +316,24 @@ export const LoginView: React.FC<LoginViewProps> = ({
               <div role="alert" className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-start gap-2">
                 <AlertCircle className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" />
                 <span>{errorMessage}</span>
+              </div>
+            )}
+
+            {connectionTestResult && (
+              <div
+                role="status"
+                className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${
+                  connectionTestResult.ok
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                    : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                }`}
+              >
+                {connectionTestResult.ok ? (
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400 mt-0.5" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" />
+                )}
+                <span>{connectionTestResult.message}</span>
               </div>
             )}
 
@@ -253,6 +354,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   onChange={(e) => {
                     setRemoteUrlInput(e.target.value);
                     if (errorMessage) setErrorMessage('');
+                    if (connectionTestResult) setConnectionTestResult(null);
                   }}
                   placeholder="https://script.google.com/macros/s/.../exec"
                   className="w-full min-h-12 bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl pl-10 pr-3.5 py-2.5 text-xs font-mono text-white placeholder-slate-500 outline-none transition-colors"
@@ -261,27 +363,71 @@ export const LoginView: React.FC<LoginViewProps> = ({
               </div>
             </div>
 
-            <button
-              type="submit"
-              className="w-full bg-cyan-600 hover:bg-cyan-500 text-white font-semibold py-2.5 px-4 rounded-xl transition-colors flex items-center justify-center gap-2 text-sm cursor-pointer shadow-lg shadow-cyan-600/20"
-            >
-              <Globe className="w-4 h-4" />
-              <span>Hubungkan &amp; Login</span>
-            </button>
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  void handleTestRemoteUrl();
+                }}
+                disabled={isTestingConnection || !remoteUrlInput.trim()}
+                className="sm:flex-1 bg-slate-800 hover:bg-slate-700 disabled:bg-slate-800/60 disabled:text-slate-500 text-slate-200 border border-slate-700 font-semibold py-2.5 px-4 rounded-xl transition-colors flex items-center justify-center gap-2 text-xs cursor-pointer"
+              >
+                {isTestingConnection ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Menguji...</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>Tes Koneksi</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="submit"
+                className="sm:flex-1 bg-cyan-700 hover:bg-cyan-600 text-white font-semibold py-2.5 px-4 rounded-xl transition-colors flex items-center justify-center gap-2 text-sm cursor-pointer shadow-lg shadow-cyan-700/20"
+              >
+                <Globe className="w-4 h-4" />
+                <span>Hubungkan</span>
+              </button>
+            </div>
 
             <button
               type="button"
               onClick={() => {
                 setErrorMessage('');
+                setConnectionTestResult(null);
                 setShowRemoteConnect(false);
               }}
               className="w-full text-xs text-slate-400 hover:text-cyan-300 transition-colors cursor-pointer py-1"
             >
-              Kembali ke pembuatan akun Admin awal
+              Kembali ke pembuatan akun Admin lokal
             </button>
           </form>
         ) : needsFirstRunSetup ? (
           <form onSubmit={handleFirstRunSetup} className="space-y-4">
+            {onSaveWebAppUrl && (
+              <div className="p-3.5 rounded-xl bg-cyan-500/10 border border-cyan-500/30 space-y-2.5">
+                <p className="text-xs text-cyan-200 leading-relaxed">
+                  <strong>Petugas atau pengguna server yang sudah aktif?</strong> Hubungkan langsung ke Google Apps Script tanpa membuat akun lokal.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setErrorMessage('');
+                    setConnectionTestResult(null);
+                    setShowRemoteConnect(true);
+                  }}
+                  className="w-full bg-cyan-700 hover:bg-cyan-600 text-white font-semibold py-2.5 px-4 rounded-xl transition-colors flex items-center justify-center gap-2 text-xs cursor-pointer"
+                >
+                  <Globe className="w-4 h-4" />
+                  <span>Hubungkan ke Server Google Apps Script</span>
+                </button>
+              </div>
+            )}
+
             {errorMessage && (
               <div role="alert" className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-start gap-2">
                 <AlertCircle className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" />
@@ -289,9 +435,17 @@ export const LoginView: React.FC<LoginViewProps> = ({
               </div>
             )}
 
-            <div className="p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/25 text-cyan-200 text-xs flex items-start gap-2">
+            <div className="relative flex items-center py-0.5">
+              <div className="flex-grow border-t border-slate-800" />
+              <span className="shrink mx-3 text-[11px] font-medium text-slate-400">
+                Atau Mode Lokal Baru
+              </span>
+              <div className="flex-grow border-t border-slate-800" />
+            </div>
+
+            <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 text-slate-300 text-xs flex items-start gap-2">
               <ShieldCheck className="w-4 h-4 shrink-0 text-cyan-400 mt-0.5" />
-              <span>Belum ada akun terdaftar di perangkat ini. Password disimpan sebagai hash PBKDF2-SHA256.</span>
+              <span>Password akun lokal disimpan sebagai hash PBKDF2-SHA256.</span>
             </div>
 
             <div>
@@ -391,7 +545,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
             <button
               type="submit"
               disabled={isSubmitting}
-              className="w-full bg-cyan-600 hover:bg-cyan-500 disabled:bg-slate-700 disabled:text-slate-400 text-white font-semibold py-2.5 px-4 rounded-xl transition-colors flex items-center justify-center gap-2 text-sm cursor-pointer shadow-lg shadow-cyan-600/20"
+              className="w-full bg-slate-800 hover:bg-slate-700 disabled:bg-slate-800/60 disabled:text-slate-500 text-white border border-slate-700 font-semibold py-2.5 px-4 rounded-xl transition-colors flex items-center justify-center gap-2 text-sm cursor-pointer"
             >
               {isSubmitting ? (
                 <>
@@ -401,23 +555,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
               ) : (
                 <>
                   <UserPlus className="w-4 h-4" />
-                  <span>Buat Akun Admin &amp; Masuk</span>
+                  <span>Buat Akun Admin Lokal &amp; Masuk</span>
                 </>
               )}
             </button>
-
-            {onSaveWebAppUrl && (
-              <button
-                type="button"
-                onClick={() => {
-                  setErrorMessage('');
-                  setShowRemoteConnect(true);
-                }}
-                className="w-full text-xs text-slate-400 hover:text-cyan-300 transition-colors cursor-pointer py-1"
-              >
-                Sudah punya server Google Apps Script? Hubungkan di sini
-              </button>
-            )}
           </form>
         ) : (
           <form onSubmit={handleSubmit} className="space-y-4">
@@ -507,18 +648,51 @@ export const LoginView: React.FC<LoginViewProps> = ({
           </form>
         )}
 
-        {canInstall && (
-          <div className="pt-4 border-t border-slate-800">
-            <button
-              type="button"
-              onClick={() => {
-                void promptInstall();
-              }}
-              className="w-full bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 hover:border-cyan-500/40 font-semibold py-2.5 px-4 rounded-xl transition-colors flex items-center justify-center gap-2 text-xs cursor-pointer"
-            >
-              <Download className="w-4 h-4" />
-              <span>Install Aplikasi</span>
-            </button>
+        {!isInstalled && (
+          <div className="pt-4 border-t border-slate-800 space-y-2.5">
+            {canInstall ? (
+              <button
+                type="button"
+                onClick={() => {
+                  void promptInstall();
+                }}
+                className="w-full bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 hover:border-cyan-500/40 font-semibold py-2.5 px-4 rounded-xl transition-colors flex items-center justify-center gap-2 text-xs cursor-pointer"
+              >
+                <Download className="w-4 h-4" />
+                <span>Install Aplikasi BANYU</span>
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowManualInstallGuide((prev) => !prev)}
+                  className="w-full bg-slate-800/80 hover:bg-slate-700 text-slate-300 border border-slate-700 font-medium py-2.5 px-4 rounded-xl transition-colors flex items-center justify-center gap-2 text-xs cursor-pointer"
+                >
+                  <Smartphone className="w-4 h-4" />
+                  <span>
+                    {showManualInstallGuide ? 'Tutup Panduan Pasang' : 'Cara Pasang ke Layar Utama'}
+                  </span>
+                </button>
+                {showManualInstallGuide && (
+                  <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 text-xs text-slate-300 space-y-1.5 leading-relaxed">
+                    {isIosDevice ? (
+                      <p>
+                        <strong>iPhone / iPad (Safari):</strong> ketuk tombol <strong>Bagikan</strong> lalu pilih <strong>Tambah ke Layar Utama</strong>.
+                      </p>
+                    ) : (
+                      <>
+                        <p>
+                          <strong>Android (Chrome):</strong> ketuk menu <strong>&#8942;</strong> di kanan atas, lalu pilih <strong>Install aplikasi</strong> atau <strong>Tambahkan ke layar utama</strong>.
+                        </p>
+                        <p className="text-slate-400">
+                          <strong>iPhone / iPad (Safari):</strong> ketuk <strong>Bagikan</strong> &rarr; <strong>Tambah ke Layar Utama</strong>.
+                        </p>
+                      </>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
           </div>
         )}
       </div>

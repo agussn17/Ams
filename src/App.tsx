@@ -3611,20 +3611,37 @@ export default function App() {
     };
 
     let idleId: number | undefined;
+    let fallbackTimerId: number | undefined;
+    let triggered = false;
     const win = window as Window & {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
       cancelIdleCallback?: (id: number) => void;
     };
-    const timerId = window.setTimeout(() => {
+    const interactionEvents: ReadonlyArray<keyof WindowEventMap> = ['pointerdown', 'touchstart', 'keydown'];
+    const detachListeners = () => {
+      interactionEvents.forEach(evt => {
+        window.removeEventListener(evt, handleFirstInteraction);
+      });
+    };
+    const handleFirstInteraction = () => {
+      if (triggered || cancelled) return;
+      triggered = true;
+      detachListeners();
       if (typeof win.requestIdleCallback === 'function') {
-        idleId = win.requestIdleCallback(prefetchViews, { timeout: 4000 });
+        idleId = win.requestIdleCallback(prefetchViews, { timeout: 2000 });
       } else {
-        prefetchViews();
+        fallbackTimerId = window.setTimeout(prefetchViews, 200);
       }
-    }, 6000);
+    };
+    interactionEvents.forEach(evt => {
+      window.addEventListener(evt, handleFirstInteraction, { once: true, passive: true });
+    });
     return () => {
       cancelled = true;
-      window.clearTimeout(timerId);
+      detachListeners();
+      if (fallbackTimerId !== undefined) {
+        window.clearTimeout(fallbackTimerId);
+      }
       if (idleId !== undefined) {
         win.cancelIdleCallback?.(idleId);
       }

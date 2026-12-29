@@ -1,5 +1,5 @@
-const PAGE_CACHE = 'air-pages-v8';
-const ASSET_CACHE = 'air-assets-v8';
+const PAGE_CACHE = 'air-pages-v9';
+const ASSET_CACHE = 'air-assets-v9';
 const NAV_TIMEOUT_MS = 8000;
 const CACHE_PREFIX = 'air-';
 const MAX_FONT_CACHE_ENTRIES = 30;

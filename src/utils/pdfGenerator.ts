@@ -1,7 +1,7 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { Customer, MeterRecord, PaymentTransaction, SystemSettings } from '../types';
-import { formatPeriode, formatTanggal, formatRupiah, formatNumber, isRevisionLogMethod } from './formatters';
+import { formatPeriode, formatTanggal, formatRupiah, formatNumber, isRevisionLogMethod, sanitizeFileNameSegment } from './formatters';
 import { filterTransactionsByPeriod } from './periodReports';
 
 export interface PdfExportOptions {
@@ -279,16 +279,8 @@ export function exportLaporanToPDF(
   }
 
   // Save the PDF directly to user's device
-  const safeUsaha = (settings.namaUsaha || 'AIR')
-    .replace(/[\\/:*?"<>|]/g, '_')
-    .replace(/\s+/g, '_')
-    .replace(/_+/g, '_')
-    .replace(/^_+|_+$/g, '') || 'AIR';
-  const safePeriode = (displayPeriode || 'Periode')
-    .replace(/[\\/:*?"<>|]/g, '_')
-    .replace(/\s+/g, '_')
-    .replace(/_+/g, '_')
-    .replace(/^_+|_+$/g, '') || 'Periode';
+  const safeUsaha = sanitizeFileNameSegment(settings.namaUsaha, 'AIR');
+  const safePeriode = sanitizeFileNameSegment(displayPeriode, 'Periode');
   const filename = `Laporan_Air_${safeUsaha}_${safePeriode}.pdf`;
   doc.save(filename);
 }

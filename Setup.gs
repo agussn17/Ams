@@ -38,36 +38,10 @@ function setupSemuaSheetInternal_(forceReset) {
   setupSheetRiwayatPembayaran(ss, isForce);
   setupSheetLaporan(ss, isForce);
   setupSheetDashboard(ss, isForce);
-  setupSheetUsers(ss, isForce);
-  setupSheetAuditLog(ss, isForce);
-  setupSheetPengajuanRevisi(ss, isForce);
-  if (isForce) {
-    var archivePrefixes = ["ARSIP METER ", "ARSIP PELANGGAN ", "ARSIP TRANSAKSI "];
-    var allSheetsSetup = ss.getSheets();
-    for (var sIdx = allSheetsSetup.length - 1; sIdx >= 0; sIdx--) {
-      var sh = allSheetsSetup[sIdx];
-      var shName = sh.getName();
-      var isArchiveSheet = false;
-      for (var ap = 0; ap < archivePrefixes.length; ap++) {
-        if (shName.indexOf(archivePrefixes[ap]) === 0) {
-          isArchiveSheet = true;
-          break;
-        }
-      }
-      if (!isArchiveSheet) continue;
-      if (shName.indexOf("ARSIP METER ") === 0 && sh.getLastRow() >= 2 && sh.getMaxColumns() >= 11 && sh.getLastColumn() >= 11) {
-        var arsipPhotoVals = sh.getRange(2, 11, sh.getLastRow() - 1, 1).getValues();
-        for (var apIdx = 0; apIdx < arsipPhotoVals.length; apIdx++) {
-          if (arsipPhotoVals[apIdx][0] && typeof hapusFotoMeterDrive_ === "function") {
-            hapusFotoMeterDrive_(arsipPhotoVals[apIdx][0]);
-          }
-        }
-      }
-      if (ss.getSheets().length > 1) {
-        ss.deleteSheet(sh);
-      }
-    }
-  }
+  // AMS-19: pertahankan USERS, AUDIT_LOG, PENGAJUAN_REVISI, dan arsip periode saat reset operasional dari menu Sheet.
+  setupSheetUsers(ss, false);
+  setupSheetAuditLog(ss, false);
+  setupSheetPengajuanRevisi(ss, false);
   SpreadsheetApp.flush();
 }
 
@@ -234,6 +208,7 @@ function setupSheetSetting(ss, forceReset) {
 
   sheet.setColumnWidth(1, 220);
   sheet.setColumnWidth(2, 340);
+  applyWarningOnlyProtection_(sheet);
 }
 
 // -------------------------------------------------------------
@@ -280,6 +255,7 @@ function setupSheetDataPelanggan(ss, forceReset) {
   sheet.setColumnWidth(3, 130);
   sheet.setColumnWidth(4, 150);
   sheet.setColumnWidth(5, 140);
+  applyWarningOnlyProtection_(sheet);
 }
 
 // -------------------------------------------------------------
@@ -349,6 +325,7 @@ function setupSheetInputMeter(ss, forceReset) {
   sheet.setColumnWidth(9, 150);
   sheet.setColumnWidth(10, 140);
   sheet.setColumnWidth(11, 220);
+  applyWarningOnlyProtection_(sheet);
 }
 
 // -------------------------------------------------------------
@@ -400,6 +377,7 @@ function setupSheetPembayaran(ss, forceReset) {
   sheet.setColumnWidth(7, 140);
   sheet.setColumnWidth(8, 150);
   sheet.setColumnWidth(9, 200);
+  applyWarningOnlyProtection_(sheet);
 }
 
 // -------------------------------------------------------------
@@ -462,6 +440,7 @@ function setupSheetRiwayatPembayaran(ss, forceReset) {
   sheet.setColumnWidth(10, 175);
   sheet.setColumnWidth(11, 240);
   sheet.setColumnWidth(12, 150);
+  applyWarningOnlyProtection_(sheet);
 }
 
 // -------------------------------------------------------------
@@ -552,6 +531,7 @@ function ensureLaporanRowCapacity_(ss, targetInputRow) {
   sheet.getRange("D" + startReportRow + ":F" + endReportRow).setNumberFormat("Rp #,##0");
   sheet.getRange("A" + startReportRow + ":A" + endReportRow).setHorizontalAlignment("center");
   sheet.getRange("G" + startReportRow + ":G" + endReportRow).setHorizontalAlignment("center");
+  applyWarningOnlyProtection_(sheet);
 }
 
 // -------------------------------------------------------------
@@ -606,6 +586,7 @@ function setupSheetDashboard(ss, forceReset) {
 
   sheet.setColumnWidth(1, 220);
   sheet.setColumnWidth(2, 180);
+  applyWarningOnlyProtection_(sheet);
 }
 
 // -------------------------------------------------------------
@@ -777,6 +758,18 @@ function setupSheetPengajuanRevisi(ss, forceReset) {
   sheet.setColumnWidth(14, 150);
   sheet.setColumnWidth(15, 165);
   sheet.setColumnWidth(16, 220);
+  applyWarningOnlyProtection_(sheet);
+}
+
+function applyWarningOnlyProtection_(sheet) {
+  if (!sheet || typeof sheet.getProtections !== "function" || typeof sheet.protect !== "function") return false;
+  try {
+    if (sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET).length === 0) {
+      sheet.protect().setWarningOnly(true);
+      return true;
+    }
+  } catch (errProtect) {}
+  return false;
 }
 
 function getOrCreateSheet(ss, sheetName) {

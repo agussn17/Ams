@@ -2,7 +2,7 @@
 
 Aplikasi web (PWA) manajemen pencatatan meteran air, penagihan bulanan, kasir pembayaran, laporan keuangan multi-bulan (PDF & Excel), dan kwitansi digital yang terintegrasi dengan **Google Sheets, Google Drive, & Google Apps Script**.
 
-Dirancang responsif untuk **Desktop & Perangkat Mobile (HP Android/iOS)** dengan dukungan **Mode Offline (antrean otomatis)**, **Autentikasi Pengguna (PBKDF2-HMAC-SHA256 di backend GAS & cache lokal Web Crypto PBKDF2-HMAC-SHA256 (`pbkdf2_v1`, 100.000 iterasi dengan salt acak 16-byte))**, serta pembagian hak akses berbasis peran (**Admin**, **Petugas**, dan **Pencatat**).
+Dirancang responsif untuk **Desktop & Perangkat Mobile (HP Android/iOS)** dengan dukungan **Mode Offline (antrean otomatis & Service Worker `v8`)**, **Autentikasi Pengguna (PBKDF2-HMAC-SHA256 standar RFC 2898 di backend GAS & Web Crypto PBKDF2-HMAC-SHA256 `pbkdf2_v1` 100.000 iterasi di cache lokal)**, serta pembagian hak akses berbasis peran (**Admin**, **Petugas**, dan **Pencatat**).
 
 ---
 
@@ -11,8 +11,9 @@ Dirancang responsif untuk **Desktop & Perangkat Mobile (HP Android/iOS)** dengan
 1. **Autentikasi, Keamanan & Hak Akses Berbasis Peran (`Admin`, `Petugas`, `Pencatat`)**
    - **Admin**: Akses penuh ke seluruh fitur, termasuk Dashboard keuangan lengkap, Data Pelanggan, Input & Revisi Meter, Pembayaran, Riwayat Transaksi (termasuk void/revisi kas & rekonsiliasi kas), persetujuan pengajuan revisi, Laporan & Arsip Periode, Pengaturan Sistem, Manajemen Pengguna (`USERS`), Reset Data Operasional, serta Kode Google Apps Script.
    - **Petugas**: Fokus pada operasional lapangan (catat meter, pembayaran & kwitansi per pelanggan, ajukan revisi meter/pembayaran, serta melihat Laporan Pemakaian tanpa metrik kas keseluruhan).
-   - **Pencatat**: Khusus pencatatan meter lapangan dan pengajuan revisi meter, tanpa akses ke menu kas/pembayaran.
-   - Password di-hash menggunakan **PBKDF2-HMAC-SHA256 (`pbkdf2_sha256$`, 3.000 iterasi)** pada backend GAS dan **Web Crypto PBKDF2-HMAC-SHA256 (`pbkdf2_v1`, 100.000 iterasi dengan salt acak 16-byte)** untuk cache lokal, dilengkapi proteksi *rate-limiting* login bertingkat (per-user & global), token sesi otomatis, pencatatan jejak audit (`AUDIT_LOG`), serta penyamaran kolom password `USERS` (`[REDACTED]`) pada setiap salinan backup Google Drive.
+   - **Pencatat**: Khusus pencatatan meter lapangan dan pengajuan revisi meter, tanpa akses ke menu kas/pembayaran maupun pembacaan sheet `RIWAYAT PEMBAYARAN` di backend.
+   - Password di-hash menggunakan **PBKDF2-HMAC-SHA256 standar RFC 2898 (`pbkdf2_rfc2898_sha256$`, 3.000 iterasi, salt dari `Utilities.getUuid()`)** pada backend GAS — dengan kompatibilitas verifikasi & *auto-upgrade* otomatis dari format lama (`pbkdf2_sha256$` / `sha256:`) saat login atau verifikasi reset — serta **Web Crypto PBKDF2-HMAC-SHA256 (`pbkdf2_v1`, 100.000 iterasi dengan salt acak 16-byte)** untuk cache lokal.
+   - Dilengkapi *rate-limiting* login bertingkat (per-user & global, terpisah dari re-autentikasi ganti password/reset), token sesi *fail-closed* dengan *rollback* indeks sesi dan *locking* `LockService` yang tidak melepas lock `doPost` secara prematur, validasi snapshot pengajuan revisi langsung dari server, pencatatan jejak audit (`AUDIT_LOG`), serta penyamaran kolom password `USERS` (`[REDACTED]`) pada setiap salinan backup Google Drive.
 
 2. **Pencatatan Meteran, Foto Bukti & Deteksi Anomali**
    - Input angka meter bulanan dengan kalkulasi otomatis pemakaian ($m^3$), biaya air, akumulasi tunggakan sebelumnya, dan total tagihan.
@@ -30,10 +31,12 @@ Dirancang responsif untuk **Desktop & Perangkat Mobile (HP Android/iOS)** dengan
    - Ekspor laporan ke **PDF** maupun **Excel (`.xlsx`)** per periode atau gabungan seluruh bulan.
    - Tutup periode bulanan (rollover) otomatis mengarsipkan data bulan berjalan (`ARSIP METER`, `ARSIP PELANGGAN`, dan `ARSIP TRANSAKSI`), memindahkan Meter Kini menjadi Meter Awal bulan berikutnya, dan membawa sisa tunggakan.
 
-5. **Mode Offline, PWA & Cadangan Data (Backup JSON)**
-   - Dapat dipasang langsung ke layar utama HP Android/Desktop sebagai aplikasi (**PWA**).
+5. **Mode Offline, PWA & Cadangan Data (Backup JSON + Retensi Drive)**
+   - Dapat dipasang langsung ke layar utama HP Android/Desktop sebagai aplikasi (**PWA**) dengan Service Worker `air-pages-v8` / `air-assets-v8` yang melakukan *precache best-effort* untuk tampilan operasional inti (`DashboardView`, `DataPelangganView`, `InputMeterView`, `PembayaranView`, serta modal pendukung ringan).
    - Transaksi dan pencatatan meter saat sinyal terputus otomatis masuk ke antrean offline dan tersinkronisasi saat perangkat kembali online.
-   - Fitur ekspor/impor cadangan data JSON, unduh template Excel multi-sheet, serta fitur **Reset Data Default** yang mengunduh cadangan JSON dan membuat backup Google Drive (dengan kolom password `USERS` disamarkan menjadi `[REDACTED]`) sebelum mengosongkan data operasional.
+   - Backend menyediakan cache `getAllData` multi-kunci aman UTF-8 (batas 90.000 byte UTF-8 per chunk, hingga 7 chunk) dengan *rollback* otomatis bila penulisan cache gagal, serta pembersihan retensi backup Google Drive otomatis (`BACKUP_AIR_*`, `BACKUP_HARIAN_AMS_*`, `BACKUP_TUTUP_PERIODE_*`, `BACKUP_AIR_RESET_*`, dan `BACKUP_MIGRASI_V2_*`).
+   - Fitur ekspor/impor cadangan data JSON, unduh template Excel multi-sheet, serta fitur **Reset Data Default** yang memverifikasi password Admin ke server terlebih dahulu (`verifyOnly: true`, tanpa efek samping hapus cache/audit palsu) sebelum mengunduh cadangan JSON dan membuat backup Google Drive (kolom password `USERS` disamarkan menjadi `[REDACTED]`) lalu mengosongkan data operasional.
+   - Pada browser Android lama (WebView/Chrome `< 111`), aplikasi menampilkan banner peringatan pembaruan WebView/Chrome karena CSS produksi Tailwind v4 masih memakai `color-mix()`, `@layer`, dan `@property` (meskipun aturan `:has()` telah dihapus dan output CSS saat ini tidak memuat `oklch()`).
 
 ---
 
@@ -114,15 +117,16 @@ Hasil build statis berada di folder `dist/`, siap di-deploy ke **Cloudflare Page
 
 Untuk menghubungkan aplikasi dengan Google Spreadsheet Anda secara online:
 
-1. Buat Google Spreadsheet baru (buka `sheets.new` di browser).
+1. Buat Google Spreadsheet baru (buka `sheets.new` di browser). **Wajib sebelum menjalankan setup:** buka **File** > **Setelan** (*Settings*) > **Bahasa/Wilayah** (*Locale*) lalu ubah ke **Indonesia** agar seluruh formula Google Sheets yang memakai pemisah argumen `;` (`IFERROR`, `SUMIF`, dsb.) tidak menghasilkan `#ERROR!`.
+   - *Catatan tarif:* nilai `tarif = 0` pada data meter/pelanggan akan otomatis memakai `tarifDefault` dari sheet `SETTING` untuk mencegah perhitungan tagihan nol akibat sel kosong atau nilai default awal.
 2. Klik menu **Ekstensi** > **Apps Script**.
 3. Buat 4 file skrip di editor Apps Script sesuai file di root project (`Setup.gs`, `Code.gs`, `Api.gs`, `Migrasi.gs`), atau salin langsung dari menu **Setting > Pengaturan Google Apps Script URL > Alat Setup & Developer > Lihat Kode Apps Script** di dalam aplikasi:
-   - **`Setup.gs`** — Inisialisasi otomatis ke-10 sheet (termasuk `USERS`, `AUDIT_LOG`, dan `PENGAJUAN_REVISI`) tanpa menghapus data yang sudah ada.
-   - **`Code.gs`** — Menu kustom `💧 AIR System` dan seluruh logika operasional Google Sheets.
-   - **`Api.gs`** — Endpoint `doGet` & `doPost` Web App dengan autentikasi login, token sesi, hashing password (`PBKDF2-HMAC-SHA256`), dan sinkronisasi data.
-   - **`Migrasi.gs`** — Skrip migrasi skema V2 (`migrasiV2DryRun` & `migrasiV2`) untuk memperbarui spreadsheet versi lama secara aman.
-4. Di editor Apps Script, pilih file `Setup.gs`, pilih fungsi **`setupSemuaSheet`** pada dropdown fungsi di bagian atas, lalu klik **Jalankan** (*Run*) dan berikan izin akses Spreadsheet & Drive.
-5. Klik tombol **Terapkan** (*Deploy*) > **Penerapan baru** (*New deployment*):
+   - **`Setup.gs`** — Inisialisasi otomatis ke-10 sheet (termasuk `USERS`, `AUDIT_LOG`, dan `PENGAJUAN_REVISI`) lengkap dengan proteksi *warning-only* idempoten tanpa menghapus data yang sudah ada.
+   - **`Code.gs`** — Menu kustom `💧 AIR System`, logika operasional Google Sheets, arsip/tutup periode, serta pembersihan retensi backup Drive otomatis.
+   - **`Api.gs`** — Endpoint `doGet` & `doPost` Web App dengan autentikasi login, token sesi *fail-closed*, hashing password (**PBKDF2-HMAC-SHA256 RFC 2898**), cache multi-kunci aman UTF-8, validasi snapshot revisi di server, dan sinkronisasi data.
+   - **`Migrasi.gs`** — Skrip migrasi skema V2 (`migrasiV2DryRun` & `migrasiV2`) untuk memperbarui spreadsheet versi lama secara aman sekaligus memastikan proteksi *warning-only* terpasang pada seluruh 10 sheet inti secara idempoten.
+4. Di editor Apps Script, pastikan **Locale** spreadsheet sudah **Indonesia**, pilih file `Setup.gs`, pilih fungsi **`setupSemuaSheet`** pada dropdown fungsi di bagian atas, lalu klik **Jalankan** (*Run*) dan berikan izin akses Spreadsheet & Drive. Untuk spreadsheet lama yang sudah terpasang, jalankan **`migrasiV2DryRun`** terlebih dahulu untuk simulasi lalu **`migrasiV2`** untuk menerapkan pembaruan skema & proteksi *warning-only*.
+5. Klik tombol **Terapkan** (*Deploy*) > **Penerapan baru** (*New deployment*) atau perbarui deployment aktif ke **"New version"** (*Versi baru*):
    - Jenis: **Aplikasi Web** (*Web app*)
    - Jalankan sebagai (*Execute as*): **Saya** (*Me*)
    - Yang memiliki akses (*Who has access*): **Siapa saja** (*Anyone*)
@@ -132,6 +136,8 @@ Untuk menghubungkan aplikasi dengan Google Spreadsheet Anda secara online:
 
 ## Kredensial Login Awal & Keamanan
 
-Tidak ada kredensial bawaan yang disimpan di dalam kode. Saat pertama kali dibuka tanpa URL Web App dan belum ada akun lokal, halaman login akan menyediakan formulir untuk membuat akun **Admin** pertama (password di-hash dengan **Web Crypto PBKDF2-HMAC-SHA256 (`pbkdf2_v1`, 100.000 iterasi dengan salt acak 16-byte)** untuk cache lokal; pada backend GAS password disimpan menggunakan **PBKDF2-HMAC-SHA256 (`pbkdf2_sha256$`, 3.000 iterasi)**, dan setiap salinan backup Google Drive otomatis menyamarkan kolom password `USERS` menjadi `[REDACTED]`) atau memasukkan URL Web App yang sudah aktif.
+Tidak ada kredensial bawaan yang disimpan di dalam kode. Saat pertama kali dibuka tanpa URL Web App dan belum ada akun lokal, halaman login akan menyediakan formulir untuk membuat akun **Admin** pertama (password di-hash dengan **Web Crypto PBKDF2-HMAC-SHA256 (`pbkdf2_v1`, 100.000 iterasi dengan salt acak 16-byte)** untuk cache lokal; pada backend GAS password disimpan menggunakan **PBKDF2-HMAC-SHA256 standar RFC 2898 (`pbkdf2_rfc2898_sha256$`, 3.000 iterasi)** dengan *auto-upgrade* dari hash lama saat login/verifikasi, dan setiap salinan backup Google Drive otomatis menyamarkan kolom password `USERS` menjadi `[REDACTED]`) atau memasukkan URL Web App yang sudah aktif.
 
-> **Penting:** Tambahkan akun **Admin**, **Petugas**, dan **Pencatat** tambahan melalui menu **Setting > Manajemen Pengguna** atau langsung pada sheet `USERS` di Google Sheets. Gunakan password unik minimal 8 karakter untuk setiap akun.
+> **Penting:**
+> - Tambahkan akun **Admin**, **Petugas**, dan **Pencatat** tambahan melalui menu **Setting > Manajemen Pengguna** atau langsung pada sheet `USERS` di Google Sheets. Gunakan password unik minimal 8 karakter untuk setiap akun.
+> - Sebelum rilis produksi penuh, lakukan pengujian runtime langsung di **staging Google Apps Script / Google Sheets** (termasuk waktu eksekusi PBKDF2 3.000 iterasi, konkurensi `LockService`, dan retensi Drive), pemeriksaan header keamanan hosting produksi, E2E browser lintas peran, serta uji perangkat fisik **Android 9 & Android 14**.

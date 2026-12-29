@@ -63,6 +63,7 @@ interface SyncModalProps {
   userRole?: UserRole;
   isBackendOutdated?: boolean;
   onApiVersionDetected?: (apiVersion: unknown) => void;
+  onDataVersionDetected?: (version: number) => void;
   expectedDataVersion?: number | null;
   onPushSuccess?: () => void;
 }
@@ -82,6 +83,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   userRole = 'admin',
   isBackendOutdated = false,
   onApiVersionDetected,
+  onDataVersionDetected,
   expectedDataVersion = null,
   onPushSuccess
 }) => {
@@ -103,6 +105,8 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   const [scriptCodes, setScriptCodes] = useState<Partial<Record<'setup' | 'code' | 'api' | 'migrasi', string>>>({});
   const [pushMode, setPushMode] = useState<'append-missing' | 'replace-master'>('append-missing');
   const [confirmPhrase, setConfirmPhrase] = useState('');
+  const [pulledDataVersion, setPulledDataVersion] = useState<number | null>(null);
+  const effectiveExpectedDataVersion = pulledDataVersion ?? expectedDataVersion;
   const isMountedRef = useRef(true);
   const isOpenRef = useRef(isOpen);
   const wasOpenRef = useRef(false);
@@ -135,6 +139,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
       setSyncStatus({ type: 'idle', title: '', message: '' });
       setPushMode('append-missing');
       setConfirmPhrase('');
+      setPulledDataVersion(null);
     } else if (!isOpen && wasOpenRef.current) {
       abortActiveRequest();
       setIsLoading(false);
@@ -294,6 +299,10 @@ export const SyncModal: React.FC<SyncModalProps> = ({
 
       if (data && data.status === 'success') {
         onApiVersionDetected?.(data.apiVersion);
+        if (typeof data.dataVersion === 'number' && Number.isFinite(data.dataVersion)) {
+          setPulledDataVersion(data.dataVersion);
+          onDataVersionDetected?.(data.dataVersion);
+        }
         const pulledCustomers = Array.isArray(data.customers) ? data.customers : undefined;
         const pulledMeters = Array.isArray(data.meterRecords) ? data.meterRecords : undefined;
         const pulledTransactions = Array.isArray(data.transactions)
@@ -405,6 +414,14 @@ export const SyncModal: React.FC<SyncModalProps> = ({
       });
       return;
     }
+    if (pushMode === 'replace-master' && (effectiveExpectedDataVersion === null || effectiveExpectedDataVersion === undefined)) {
+      setSyncStatus({
+        type: 'warning',
+        title: 'Tarik Data Terbaru Dulu',
+        message: 'Mode ganti data master wajib memiliki versi data server terbaru. Klik "Tarik Data Sekarang" terlebih dahulu agar data terbaru di server tidak tertimpa.'
+      });
+      return;
+    }
     if (pushMode === 'replace-master' && confirmPhrase.trim() !== 'GANTI DATA MASTER') {
       setSyncStatus({
         type: 'warning',
@@ -478,7 +495,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
       token: authToken,
       mode: pushMode,
       ...(pushMode === 'replace-master' ? { confirmPhrase: confirmPhrase.trim() } : {}),
-      ...(expectedDataVersion !== null && expectedDataVersion !== undefined ? { expectedDataVersion } : {}),
+      ...(effectiveExpectedDataVersion !== null && effectiveExpectedDataVersion !== undefined ? { expectedDataVersion: effectiveExpectedDataVersion } : {}),
       customers: normalizedCustomers,
       meterRecords: normalizedMeterRecords,
       transactions: normalizedTransactions,
@@ -803,7 +820,11 @@ export const SyncModal: React.FC<SyncModalProps> = ({
                     disabled={
                       isLoading ||
                       isBackendOutdated ||
-                      (pushMode === 'replace-master' && confirmPhrase.trim() !== 'GANTI DATA MASTER')
+                      (pushMode === 'replace-master' && (
+                        confirmPhrase.trim() !== 'GANTI DATA MASTER' ||
+                        effectiveExpectedDataVersion === null ||
+                        effectiveExpectedDataVersion === undefined
+                      ))
                     }
                     className={`w-full disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold py-2.5 px-3 rounded-xl text-xs flex items-center justify-center gap-2 shadow-md transition-all active:scale-95 ${
                       pushMode === 'replace-master'

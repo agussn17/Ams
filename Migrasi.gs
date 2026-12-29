@@ -13,6 +13,7 @@
  *    agar perubahan tarif di masa depan tidak mengubah tagihan lama.
  * 5. Menyiapkan SETTING!B8 (batas lonjakan pemakaian: 40) dan
  *    SETTING!B9 (batas selisih rekonsiliasi: 50000).
+ * 6. Memastikan proteksi warning-only terpasang pada seluruh 10 sheet inti (idempoten).
  *
  * Cara Menjalankan di Editor Google Apps Script:
  * - Simulasi tanpa mengubah data: pilih fungsi 'migrasiV2DryRun' lalu klik Jalankan.
@@ -26,6 +27,16 @@ function migrasiV2DryRun() {
 
 function migrasiV2(dryRun) {
   var isDryRun = dryRun === true;
+  var migrasiLock = null;
+  var hasMigrasiLock = false;
+  if (!isDryRun) {
+    migrasiLock = LockService.getScriptLock();
+    hasMigrasiLock = migrasiLock.tryLock(25000);
+    if (!hasMigrasiLock) {
+      throw new Error("Migrasi dibatalkan: sistem sedang sibuk memproses transaksi lain. Coba beberapa saat lagi.");
+    }
+  }
+  try {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var steps = [];
   var warnings = [];
@@ -44,6 +55,9 @@ function migrasiV2(dryRun) {
       bersihkanSheetUsersPadaBackup_(backupCopy);
       backupName = plannedBackupName;
       steps.push("Backup dibuat: " + backupName);
+      if (typeof bersihkanBackupDriveLama_ === "function") {
+        try { bersihkanBackupDriveLama_(); } catch (errMigCleanup) {}
+      }
     } catch (errBackup) {
       if (backupCopy && backupCopy.setTrashed) {
         try { backupCopy.setTrashed(true); } catch (eTrashMig) {}
@@ -361,6 +375,59 @@ function migrasiV2(dryRun) {
     }
   }
 
+  // 6. Pastikan proteksi warning-only terpasang pada seluruh sheet inti (idempoten)
+  var coreSheetNames = [
+    "SETTING",
+    "DATA PELANGGAN",
+    "INPUT METER",
+    "PEMBAYARAN",
+    "RIWAYAT PEMBAYARAN",
+    "LAPORAN",
+    "DASHBOARD",
+    "USERS",
+    "AUDIT_LOG",
+    "PENGAJUAN_REVISI"
+  ];
+  var unprotectedSheets = [];
+  var protectedNowCount = 0;
+  for (var csIdx = 0; csIdx < coreSheetNames.length; csIdx++) {
+    var csName = coreSheetNames[csIdx];
+    var csSheet = ss.getSheetByName(csName);
+    if (!csSheet) continue;
+    var hasProt = false;
+    try {
+      hasProt = typeof csSheet.getProtections === "function" &&
+        csSheet.getProtections(SpreadsheetApp.ProtectionType.SHEET).length > 0;
+    } catch (errCheckProt) {}
+    if (!hasProt) {
+      unprotectedSheets.push(csName);
+      if (!isDryRun) {
+        var applied = false;
+        if (typeof applyWarningOnlyProtection_ === "function") {
+          applied = applyWarningOnlyProtection_(csSheet) === true;
+        } else if (typeof csSheet.protect === "function") {
+          try {
+            csSheet.protect().setWarningOnly(true);
+            applied = true;
+          } catch (errDirectProt) {}
+        }
+        if (applied) {
+          protectedNowCount++;
+          changedCount++;
+        }
+      }
+    }
+  }
+  if (unprotectedSheets.length > 0) {
+    steps.push(
+      isDryRun
+        ? "[DRY-RUN] Akan memasang proteksi warning-only pada " + unprotectedSheets.length + " sheet: " + unprotectedSheets.join(", ")
+        : "Proteksi warning-only dipasang pada " + protectedNowCount + " sheet: " + unprotectedSheets.join(", ")
+    );
+  } else {
+    steps.push("Proteksi warning-only seluruh sheet inti sudah aktif.");
+  }
+
   var dataVersion = typeof getDataVersion_ === "function" ? getDataVersion_() : 0;
   if (!isDryRun && changedCount > 0) {
     SpreadsheetApp.flush();
@@ -406,4 +473,9 @@ function migrasiV2(dryRun) {
     warnings: warnings,
     summary: summary
   };
+  } finally {
+    if (hasMigrasiLock && migrasiLock) {
+      try { migrasiLock.releaseLock(); } catch (eRelMigLock) {}
+    }
+  }
 }

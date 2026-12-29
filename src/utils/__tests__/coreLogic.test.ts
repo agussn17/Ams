@@ -7,6 +7,7 @@ import {
   classifyOfflineOwner,
   clearOfflineDeadLetters,
   clearOfflineQueue,
+  exportDeadLettersJson,
   flushOfflineActions,
   formatDeadLetterSummary,
   getDeadLetterCountForCurrentUser,
@@ -15,6 +16,7 @@ import {
   getReferencedOfflinePhotoRefs,
   getUnownedOfflineQueueCount,
   hasAnyPendingOfflineActions,
+  hasBlockingOfflineActions,
   hasPendingOfflineActions,
   isOfflinePhotoRefReferenced,
   HTTP_RETRY_BACKOFF_MS,
@@ -22,10 +24,13 @@ import {
   loadOfflineQueue,
   MAX_HTTP_4XX_ATTEMPTS,
   MAX_NON_JSON_ATTEMPTS,
+  MAX_RETRYABLE_BEFORE_ROTATE,
   NON_JSON_BACKOFF_MS,
   OfflinePhotoWarningDetail,
   OfflineStorageFullDetail,
   readQueueAndDeadLetterPhotoRefsSafe,
+  REQUIRED_API_VERSION,
+  retryDeadLetterItem,
   saveOfflineQueue,
   sendOrQueueAction,
   sendOrQueueActionWithResult,
@@ -4844,4 +4849,305 @@ describe('Wave 3 — Private Photo Cache LRU Eviction', () => {
     }
   });
 });
+
+describe('AMS audit remediation regressions (API v3, S6-S8, AMS-12/13/14)', () => {
+  const TEST_GAS_URL = 'https://script.google.com/macros/s/AKfycbx-ams-audit-test/exec';
+
+  let storageMap: Map<string, string>;
+  let eventTarget: EventTarget;
+
+  beforeEach(() => {
+    storageMap = new Map<string, string>();
+    eventTarget = new EventTarget();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => storageMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { storageMap.set(k, String(v)); },
+      removeItem: (k: string) => { storageMap.delete(k); },
+      clear: () => { storageMap.clear(); }
+    });
+    vi.stubGlobal('window', {
+      dispatchEvent: (evt: Event) => eventTarget.dispatchEvent(evt),
+      addEventListener: (type: string, cb: EventListenerOrEventListenerObject) => eventTarget.addEventListener(type, cb),
+      removeEventListener: (type: string, cb: EventListenerOrEventListenerObject) => eventTarget.removeEventListener(type, cb)
+    });
+    setWritesBlockedByApiVersion(false);
+    setOfflineContext({ username: 'kasir1', periode: 'Oktober 2026' });
+    vi.stubGlobal('navigator', { onLine: true });
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-10-15T08:00:00Z'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    clearOfflineQueue(false);
+    clearOfflineDeadLetters(false);
+    vi.unstubAllGlobals();
+  });
+
+  it('requires backend API version 3 to match Api.gs hardening', () => {
+    expect(REQUIRED_API_VERSION).toBe(3);
+  });
+
+  it('S6 (AMS-06): rotates repeatedly retryable queue item to the back without dropping it so healthy items proceed', async () => {
+    saveOfflineQueue([
+      {
+        id: 'q-stuck-1',
+        createdAt: '2026-10-15T07:50:00Z',
+        username: 'kasir1',
+        attempts: 0,
+        retryableCount: MAX_RETRYABLE_BEFORE_ROTATE - 1,
+        payload: { action: 'saveMeter', id: 'A001', meterKini: 120 }
+      },
+      {
+        id: 'q-good-2',
+        createdAt: '2026-10-15T07:51:00Z',
+        username: 'kasir1',
+        attempts: 0,
+        payload: { action: 'processPayment', noTransaksi: 'TRX-GOOD-2', idPelanggan: 'A002', jumlahBayar: 50000 }
+      }
+    ]);
+
+    const seenActions: string[] = [];
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body || '{}'));
+      seenActions.push(body.noTransaksi || body.id || body.action);
+      if (body.id === 'A001') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: false, retryable: true, message: 'Server sibuk' })
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true, dataVersion: 2 })
+      };
+    }));
+
+    const synced = await flushOfflineActions(TEST_GAS_URL, 'tok-1');
+    expect(synced).toBe(1);
+    expect(seenActions).toEqual(['A001', 'TRX-GOOD-2']);
+
+    const remaining = loadOfflineQueue();
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0].id).toBe('q-stuck-1');
+    expect(remaining[0].retryableCount).toBe(MAX_RETRYABLE_BEFORE_ROTATE);
+  });
+
+  it('S7 (AMS-07): preserves more than 50 dead-letter entries and supports export & retry', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: false, message: 'Ditolak validasi' })
+    }));
+
+    for (let i = 1; i <= 55; i++) {
+      await sendOrQueueActionWithResult(TEST_GAS_URL, 'tok-1', {
+        action: 'processPayment',
+        noTransaksi: `TRX-DEAD-${i}`,
+        idPelanggan: 'A001',
+        jumlahBayar: 10000
+      });
+    }
+
+    const dead = loadDeadLetters();
+    expect(dead).toHaveLength(55);
+
+    const exported = JSON.parse(exportDeadLettersJson());
+    expect(exported.total).toBe(55);
+    expect(Array.isArray(exported.items)).toBe(true);
+
+    const first = dead[0];
+    const movedBack = retryDeadLetterItem({ at: first.at, action: first.action });
+    expect(movedBack).toBe(true);
+    expect(loadDeadLetters()).toHaveLength(54);
+    expect(loadOfflineQueue()).toHaveLength(1);
+  });
+
+  it('AMS-12: returns server payment amounts/change in serverData when present', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        success: true,
+        noTransaksi: 'TRX-SRV-9',
+        jumlahBayar: 75000,
+        diterima: 100000,
+        kembalian: 25000,
+        sisaTunggakan: 0,
+        statusPembayaran: 'LUNAS'
+      })
+    }));
+
+    const res = await sendOrQueueActionWithResult(TEST_GAS_URL, 'tok-1', {
+      action: 'processPayment',
+      noTransaksi: 'TRX-SRV-9',
+      idPelanggan: 'A001',
+      jumlahBayar: 100000
+    });
+    expect(res.status).toBe('synced');
+    expect(res.serverData).toEqual({
+      noTransaksi: 'TRX-SRV-9',
+      jumlahBayar: 75000,
+      diterima: 100000,
+      kembalian: 25000,
+      sisaTunggakan: 0,
+      statusPembayaran: 'LUNAS'
+    });
+  });
+
+  it('AMS-13: enqueues new action behind existing pending offline actions to preserve FIFO', async () => {
+    saveOfflineQueue([
+      {
+        id: 'q-old-1',
+        createdAt: '2026-10-15T07:50:00Z',
+        username: 'kasir1',
+        attempts: 0,
+        payload: { action: 'saveMeter', id: 'A001', meterKini: 110 }
+      }
+    ]);
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await sendOrQueueActionWithResult(TEST_GAS_URL, 'tok-1', {
+      action: 'processPayment',
+      noTransaksi: 'TRX-NEW-2',
+      idPelanggan: 'A001',
+      jumlahBayar: 50000
+    });
+
+    expect(res.status).toBe('queued');
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(loadOfflineQueue().map(i => i.payload.action)).toEqual(['saveMeter', 'processPayment']);
+  });
+
+  it('AMS-14: emits photoWarning and preserves local reference when server warns about Drive upload failure', async () => {
+    const warnings: OfflinePhotoWarningDetail[] = [];
+    const onWarn = (evt: Event) => {
+      warnings.push((evt as CustomEvent<OfflinePhotoWarningDetail>).detail);
+    };
+    window.addEventListener('offline-photo-warning', onWarn);
+    try {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          photoWarning: 'Unggah Drive gagal sementara.'
+        })
+      }));
+
+      const res = await sendOrQueueActionWithResult(TEST_GAS_URL, 'tok-1', {
+        action: 'saveMeter',
+        id: 'A001',
+        meterKini: 125
+      });
+      expect(res.status).toBe('synced');
+      expect(res.serverData?.photoWarning).toBe('Unggah Drive gagal sementara.');
+      expect(warnings).toHaveLength(1);
+    } finally {
+      window.removeEventListener('offline-photo-warning', onWarn);
+    }
+  });
+
+  it('S8 (AMS-34 + GAP-09): marks missing-archive older month rows without transactions as BELUM INPUT and omits phantom LUNAS customer', () => {
+    const report = reconstructReportForMonthKey(
+      '2026-07',
+      {
+        tarifDefault: 19000,
+        namaUsaha: 'Air Desa',
+        periodeAktif: 'Oktober 2026',
+        alamatUsaha: '-',
+        kontakHp: '-',
+        catatanStruk: '-',
+        namaBankRek: '-'
+      },
+      [{ id: 'A001', nama: 'Budi', meterAwal: 100, tunggakan: 0, status: 'LUNAS' }],
+      [],
+      [],
+      false
+    );
+    expect(report.meterRecords).toHaveLength(1);
+    expect(report.meterRecords[0].status).toBe('BELUM INPUT');
+    expect(report.meterRecords[0].isRecorded).toBe(false);
+    expect(report.customers).toHaveLength(0);
+  });
+
+  it('GAP-02: allows fresh online actions when the only pending queue item is already rotated after retryable failures', async () => {
+    saveOfflineQueue([
+      {
+        id: 'q-rotated-1',
+        createdAt: '2026-10-15T07:45:00Z',
+        username: 'kasir1',
+        attempts: 0,
+        retryableCount: MAX_RETRYABLE_BEFORE_ROTATE,
+        nextRetryAt: Date.now() + 60_000,
+        payload: { action: 'saveMeter', id: 'A001', meterKini: 110 }
+      }
+    ]);
+
+    expect(hasPendingOfflineActions()).toBe(true);
+    expect(hasBlockingOfflineActions()).toBe(false);
+
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, dataVersion: 3 })
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await sendOrQueueActionWithResult(TEST_GAS_URL, 'tok-1', {
+      action: 'processPayment',
+      noTransaksi: 'TRX-ONLINE-3',
+      idPelanggan: 'A002',
+      jumlahBayar: 45000
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(res.status).toBe('synced');
+    expect(loadOfflineQueue().map(i => i.id)).toEqual(['q-rotated-1']);
+  });
+
+  it('GAP-10: emits storage warning when dead-letter storage exceeds 500 entries and drops oldest entry', async () => {
+    const warnings: OfflineStorageFullDetail[] = [];
+    const onStorageFull = (evt: Event) => {
+      warnings.push((evt as CustomEvent<OfflineStorageFullDetail>).detail);
+    };
+    window.addEventListener('offline-storage-full', onStorageFull);
+    try {
+      const seedDead = Array.from({ length: 500 }, (_, i) => ({
+        action: 'saveMeter',
+        message: `Err ${i}`,
+        code: 'ERR',
+        at: `2026-10-15T00:00:${String(i % 60).padStart(2, '0')}Z`,
+        username: 'kasir1',
+        payload: { action: 'saveMeter', id: `OLD-${i}` }
+      }));
+      localStorage.setItem('air_system_offline_dead_v1', JSON.stringify(seedDead));
+
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ success: false, message: 'Ditolak permanen.' })
+      }));
+
+      const res = await sendOrQueueActionWithResult(TEST_GAS_URL, 'tok-1', {
+        action: 'processPayment',
+        noTransaksi: 'TRX-DEAD-501',
+        idPelanggan: 'A009',
+        jumlahBayar: 10000
+      });
+
+      expect(res.status).toBe('rejected');
+      expect(loadDeadLetters()).toHaveLength(500);
+      expect(loadDeadLetters()[0].payload.noTransaksi).toBe('TRX-DEAD-501');
+      expect(warnings.some(w => w.message.includes('500') && w.message.includes('1 catatan terlama'))).toBe(true);
+    } finally {
+      window.removeEventListener('offline-storage-full', onStorageFull);
+    }
+  });
+});
+
+
 

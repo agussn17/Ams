@@ -7,7 +7,7 @@ import {
 } from './offlinePhotoStore';
 import { isValidGasWebAppUrl } from './formatters';
 
-export const REQUIRED_API_VERSION = 2;
+export const REQUIRED_API_VERSION = 3;
 const OFFLINE_FETCH_TIMEOUT_MS = 20_000;
 
 async function fetchWithTimeout(
@@ -60,12 +60,13 @@ async function readJsonSafely(res: Response): Promise<any | null> {
 const QUEUE_KEY = 'air_system_offline_queue_v1';
 const DEAD_KEY = 'air_system_offline_dead_v1';
 const METERS_STORAGE_KEY = 'air_system_meters_v6';
-const MAX_DEAD_LETTERS = 50;
+const MAX_DEAD_LETTERS = 500;
 const MAX_QUEUE_SIZE = 200;
 export const MAX_NON_JSON_ATTEMPTS = 5;
 export const NON_JSON_BACKOFF_MS = [15_000, 60_000, 300_000, 900_000, 1_800_000];
 export const MAX_HTTP_4XX_ATTEMPTS = 5;
 export const HTTP_RETRY_BACKOFF_MS = [15_000, 60_000, 300_000, 900_000, 1_800_000];
+export const MAX_RETRYABLE_BEFORE_ROTATE = 3;
 export const OFFLINE_QUEUE_CHANGED_EVENT = 'offline-queue-changed';
 export const OFFLINE_DEAD_LETTER_CHANGED_EVENT = 'offline-dead-letter-changed';
 
@@ -125,6 +126,8 @@ export interface OfflineActionItem {
   username?: string;
   /** Jumlah respons non-JSON (error HTML dari Google) agar tidak macet selamanya. */
   attempts?: number;
+  /** Jumlah kegagalan retryable berturut-turut dari server agar item bermasalah dapat diputar ke belakang antrean (AMS-06). */
+  retryableCount?: number;
   /** Timestamp epoch ms paling awal item boleh dicoba ulang setelah respons non-JSON. */
   nextRetryAt?: number;
 }
@@ -455,6 +458,11 @@ function reportRejected(
     if (droppedRefs.length > 0) {
       deleteUnreferencedPhotos(droppedRefs);
     }
+    dispatchStorageFull(
+      loadOfflineQueue().length,
+      `Daftar aksi ditolak mencapai batas ${MAX_DEAD_LETTERS} entri; ${dropped.length} catatan terlama dihapus otomatis. Segera unduh daftar untuk arsip.`,
+      { action: entry.action }
+    );
   }
 
   if (!saved) {
@@ -481,19 +489,36 @@ function stamp(payload: Record<string, any>): Record<string, any> {
   };
 }
 
-function scheduleTransientBackoff(itemId: string, existingAttempts?: number): void {
+function rotateQueueItemToBack(itemId: string, retryableCount: number, backoffMs: number): void {
+  const latest = loadOfflineQueue();
+  const idx = latest.findIndex(entry => entry.id === itemId);
+  if (idx === -1) return;
+  const [target] = latest.splice(idx, 1);
+  latest.push({
+    ...target,
+    retryableCount,
+    nextRetryAt: Date.now() + backoffMs
+  });
+  saveOfflineQueue(latest);
+}
+
+function scheduleTransientBackoff(itemId: string, existingAttempts?: number, existingRetryableCount?: number): void {
   const count = (transientRetryCounts.get(itemId) || 0) + 1;
   transientRetryCounts.set(itemId, count);
   const backoffMs = HTTP_RETRY_BACKOFF_MS[Math.min(count - 1, HTTP_RETRY_BACKOFF_MS.length - 1)];
-  updateQueue(
-    new Set(),
-    new Map([[itemId, { attempts: existingAttempts || 0, nextRetryAt: Date.now() + backoffMs }]])
-  );
+  const meta: { attempts: number; nextRetryAt?: number; retryableCount?: number } = {
+    attempts: existingAttempts || 0,
+    nextRetryAt: Date.now() + backoffMs
+  };
+  if (existingRetryableCount !== undefined) {
+    meta.retryableCount = existingRetryableCount;
+  }
+  updateQueue(new Set(), new Map([[itemId, meta]]));
 }
 
 function updateQueue(
   idsToRemove: Set<string>,
-  metaUpdates?: Map<string, { attempts: number; nextRetryAt?: number }>
+  metaUpdates?: Map<string, { attempts: number; nextRetryAt?: number; retryableCount?: number }>
 ): void {
   if (idsToRemove.size === 0 && (!metaUpdates || metaUpdates.size === 0)) return;
   for (const id of idsToRemove) {
@@ -507,13 +532,24 @@ function updateQueue(
       return {
         ...item,
         attempts: meta.attempts,
-        nextRetryAt: meta.nextRetryAt
+        nextRetryAt: meta.nextRetryAt,
+        ...(meta.retryableCount !== undefined ? { retryableCount: meta.retryableCount } : {})
       };
     });
   saveOfflineQueue(latest);
 }
 
 export type OfflineActionStatus = 'synced' | 'queued' | 'rejected' | 'failed';
+
+export interface OfflineServerResponseData {
+  noTransaksi?: string;
+  jumlahBayar?: number;
+  diterima?: number;
+  kembalian?: number;
+  sisaTunggakan?: number;
+  statusPembayaran?: string;
+  photoWarning?: string;
+}
 
 export interface OfflineActionResult {
   status: OfflineActionStatus;
@@ -523,6 +559,20 @@ export interface OfflineActionResult {
   authRequired?: boolean;
   message?: string;
   code?: string;
+  serverData?: OfflineServerResponseData;
+}
+
+function extractServerResponseData(data: any): OfflineServerResponseData | undefined {
+  if (!data || typeof data !== 'object') return undefined;
+  const out: OfflineServerResponseData = {};
+  if (typeof data.noTransaksi === 'string' && data.noTransaksi.trim()) out.noTransaksi = data.noTransaksi.trim();
+  if (typeof data.jumlahBayar === 'number' && Number.isFinite(data.jumlahBayar)) out.jumlahBayar = data.jumlahBayar;
+  if (typeof data.diterima === 'number' && Number.isFinite(data.diterima)) out.diterima = data.diterima;
+  if (typeof data.kembalian === 'number' && Number.isFinite(data.kembalian)) out.kembalian = data.kembalian;
+  if (typeof data.sisaTunggakan === 'number' && Number.isFinite(data.sisaTunggakan)) out.sisaTunggakan = data.sisaTunggakan;
+  if (typeof data.statusPembayaran === 'string' && data.statusPembayaran.trim()) out.statusPembayaran = data.statusPembayaran.trim();
+  if (typeof data.photoWarning === 'string' && data.photoWarning.trim()) out.photoWarning = data.photoWarning.trim();
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 const OFFLINE_STORAGE_LOCK_NAME = 'air-offline-storage';
@@ -697,6 +747,11 @@ export async function sendOrQueueActionWithResult(
   if (!token || (typeof navigator !== 'undefined' && !navigator.onLine)) {
     return enqueue();
   }
+  // AMS-13 + GAP-02: jaga urutan FIFO terhadap antrean aktif, namun jangan blokir aksi online baru
+  // hanya karena ada item lama yang sudah diputar ke belakang akibat gagal retryable berulang.
+  if (allowQueue && hasBlockingOfflineActions()) {
+    return enqueue();
+  }
 
   inflightActionCount++;
   try {
@@ -741,18 +796,19 @@ export async function sendOrQueueActionWithResult(
     }
     const data = await res.json();
     if (data && data.success === true) {
-      if (sentOfflinePhotoRef) {
+      const hasPhotoWarning = typeof data.photoWarning === 'string' && Boolean(data.photoWarning.trim());
+      // AMS-14: hanya hapus foto offline lokal bila server mengonfirmasi unggahan foto berhasil tanpa peringatan.
+      if (sentOfflinePhotoRef && !hasPhotoWarning) {
         deleteUnreferencedPhotos([sentOfflinePhotoRef]);
       }
       if (typeof data.dataVersion === 'number' && Number.isFinite(data.dataVersion)) {
         context.onDataVersion?.(data.dataVersion);
       }
       dispatchPhotoWarning(stamped, data.photoWarning);
-      return {
-        status: 'synced',
-        ok: true,
-        queued: false
-      };
+      const serverData = extractServerResponseData(data);
+      return serverData
+        ? { status: 'synced', ok: true, queued: false, serverData }
+        : { status: 'synced', ok: true, queued: false };
     }
     if (data?.authRequired) {
       const queuedRes = await enqueue();
@@ -839,12 +895,23 @@ async function flushQueue(
     // Hentikan bila sesi/akun berubah di tengah pengiriman antrean.
     if (normalizeUsername(context.username) !== me) break;
 
+    // Lewati item bila sudah dihapus dari penyimpanan (mis. clearOfflineQueue saat flush berjalan).
+    const latestItem = loadOfflineQueue().find(entry => entry.id === item.id);
+    if (!latestItem || classifyOfflineOwner(latestItem.username, me) !== 'current') {
+      continue;
+    }
+
     if (
       typeof item.nextRetryAt === 'number' &&
       Number.isFinite(item.nextRetryAt) &&
       Date.now() < item.nextRetryAt
     ) {
-      break; // Hormati backoff agar tidak memukul server berulang kali; urutan FIFO tetap dijaga.
+      // AMS-06: jika item sudah diputar ke belakang karena retryable berulang, lanjutkan item sehat lain;
+      // jika masih menunggu backoff awal (non-JSON/4xx/transient), tetap jaga FIFO.
+      if ((item.retryableCount || 0) >= MAX_RETRYABLE_BEFORE_ROTATE) {
+        continue;
+      }
+      break;
     }
 
     const itemOwner = typeof item.username === 'string' && item.username.trim()
@@ -968,7 +1035,9 @@ async function flushQueue(
     if (data && data.success === true) {
       synced++;
       updateQueue(new Set([item.id])); // simpan per item agar aman bila tab tertutup di tengah jalan
-      if (sentOfflinePhotoRef) {
+      const hasPhotoWarning = typeof data.photoWarning === 'string' && Boolean(data.photoWarning.trim());
+      // AMS-14: jangan hapus foto lokal bila server melaporkan photoWarning (unggah Drive gagal).
+      if (sentOfflinePhotoRef && !hasPhotoWarning) {
         deleteUnreferencedPhotos([sentOfflinePhotoRef]);
       }
       if (!sessionChanged && typeof data.dataVersion === 'number' && Number.isFinite(data.dataVersion)) {
@@ -985,7 +1054,20 @@ async function flushQueue(
       break;
     }
     if (!data || data.success !== false || data.retryable) {
-      break; // respons tidak valid / server sibuk: urutan tetap dijaga
+      // AMS-06: setelah gagal retryable berulang, beri backoff dan putar item bermasalah ke belakang antrean
+      // tanpa menghapusnya agar item sehat di belakangnya tetap dapat tersinkronisasi.
+      const nextRetryable = (item.retryableCount || 0) + 1;
+      const backoffMs = HTTP_RETRY_BACKOFF_MS[Math.min(nextRetryable - 1, HTTP_RETRY_BACKOFF_MS.length - 1)];
+      if (nextRetryable >= MAX_RETRYABLE_BEFORE_ROTATE) {
+        rotateQueueItemToBack(item.id, nextRetryable, backoffMs);
+        if (sessionChanged) break;
+        continue;
+      }
+      updateQueue(
+        new Set(),
+        new Map([[item.id, { attempts: item.attempts || 0, retryableCount: nextRetryable, nextRetryAt: Date.now() + backoffMs }]])
+      );
+      break;
     }
     // Ditolak permanen: catat dengan pemilik ASLI lalu pindahkan ke dead-letter agar TIDAK memblokir item di belakangnya.
     const saved = reportRejected(item.payload, data?.message || 'Ditolak server.', data?.code, itemOwner);
@@ -1006,6 +1088,17 @@ export function hasPendingOfflineActions(): boolean {
   if (!me) return false;
   return loadOfflineQueue().some(
     item => classifyOfflineOwner(item.username, me) === 'current'
+  );
+}
+
+/** Cek apakah akun saat ini punya antrean aktif yang belum diputar ke belakang karena retryable berulang (GAP-02). */
+export function hasBlockingOfflineActions(): boolean {
+  const me = normalizeUsername(context.username);
+  if (!me) return false;
+  return loadOfflineQueue().some(
+    item =>
+      classifyOfflineOwner(item.username, me) === 'current' &&
+      (item.retryableCount || 0) < MAX_RETRYABLE_BEFORE_ROTATE
   );
 }
 
@@ -1111,6 +1204,51 @@ export function formatDeadLetterSummary(items?: OfflineRejection[], maxPreview =
     lines.push(`...dan ${list.length - maxPreview} aksi lainnya.`);
   }
   return lines.join('\n');
+}
+
+/** Ekspor catatan aksi offline yang ditolak (dead-letter) milik akun aktif sebagai JSON agar dapat diaudit (AMS-07). */
+export function exportDeadLettersJson(onlyCurrentUser = true): string {
+  const items = onlyCurrentUser ? getDeadLettersForCurrentUser() : loadDeadLetters();
+  return JSON.stringify(
+    {
+      exportedAt: new Date().toISOString(),
+      total: items.length,
+      items: items.map(item => ({
+        ...item,
+        payload: stripInlineBase64Photo(item.payload)
+      }))
+    },
+    null,
+    2
+  );
+}
+
+/** Kembalikan satu item dead-letter milik akun aktif ke antrean offline untuk dicoba ulang (AMS-07). */
+export function retryDeadLetterItem(target: { at: string; action: string }): boolean {
+  const me = normalizeUsername(context.username);
+  if (!me) return false;
+  const allDead = loadDeadLetters();
+  const idx = allDead.findIndex(
+    item =>
+      classifyOfflineOwner(item.username, me) === 'current' &&
+      item.at === target.at &&
+      item.action === target.action
+  );
+  if (idx === -1) return false;
+  const queue = loadOfflineQueue();
+  if (queue.length >= MAX_QUEUE_SIZE) return false;
+  const [deadItem] = allDead.splice(idx, 1);
+  queue.push({
+    id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    createdAt: new Date().toISOString(),
+    payload: deadItem.payload,
+    username: deadItem.username || context.username,
+    attempts: 0,
+    retryableCount: 0
+  });
+  if (!saveOfflineQueue(queue)) return false;
+  trySaveDeadLetters(allDead);
+  return true;
 }
 
 /** Bersihkan antrean aksi offline yang belum terkirim (default: hanya milik akun saat ini). */

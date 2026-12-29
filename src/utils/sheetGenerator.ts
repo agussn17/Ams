@@ -1,6 +1,6 @@
 import ExcelJS from 'exceljs';
 import { Customer, MeterRecord, PaymentTransaction, SystemSettings } from '../types';
-import { formatPeriode, formatTanggal, isRevisionLogMethod, sanitizeSpreadsheetFormulaValue } from './formatters';
+import { formatPeriode, formatTanggal, isRevisionLogMethod, sanitizeFileNameSegment, sanitizeSpreadsheetFormulaValue } from './formatters';
 import { filterTransactionsByPeriod } from './periodReports';
 
 function sanitizeExcelCell(value: unknown): string | number | boolean | null {
@@ -239,7 +239,7 @@ export async function downloadGoogleSheetsTemplate(
   ]);
 
   // Generate filename & download
-  const fileName = `AIR_Management_System_Template_${displayPeriode.replace(/\s+/g, '_')}.xlsx`;
+  const fileName = `AIR_Management_System_Template_${sanitizeFileNameSegment(displayPeriode, 'Periode')}.xlsx`;
   await downloadWorkbookAsXlsx(wb, fileName);
 }
 
@@ -410,7 +410,7 @@ export async function exportLaporanPeriodToExcel(
     trxNumFormats
   );
 
-  await downloadWorkbookAsXlsx(wb, `Laporan_Air_${displayPeriode.replace(/\s+/g, '_')}.xlsx`);
+  await downloadWorkbookAsXlsx(wb, `Laporan_Air_${sanitizeFileNameSegment(displayPeriode, 'Periode')}.xlsx`);
 }
 
 export interface MultiPeriodExportItem {
@@ -534,5 +534,5 @@ export async function exportAllPeriodsToExcel(
     });
   });
 
-  await downloadWorkbookAsXlsx(wb, `Laporan_Lengkap_Semua_Bulan_${namaUsaha.replace(/\s+/g, '_')}.xlsx`);
+  await downloadWorkbookAsXlsx(wb, `Laporan_Lengkap_Semua_Bulan_${sanitizeFileNameSegment(namaUsaha, 'AIR')}.xlsx`);
 }

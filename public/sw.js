@@ -1,5 +1,6 @@
-const PAGE_CACHE = 'air-pages-v6';
-const ASSET_CACHE = 'air-assets-v6';
+const PAGE_CACHE = 'air-pages-v8';
+const ASSET_CACHE = 'air-assets-v8';
+const NAV_TIMEOUT_MS = 8000;
 const CACHE_PREFIX = 'air-';
 const MAX_FONT_CACHE_ENTRIES = 30;
 const CRITICAL_PRECACHE_ASSETS = ['/init.js', '/offline.html'];
@@ -12,8 +13,9 @@ const OPTIONAL_PRECACHE_ASSETS = [
   '/favicon.png'
 ];
 const CORE_SHELL_ASSETS = /*__PRECACHE_CORE__*/[];
+const OPTIONAL_FIELD_VIEW_ASSETS = /*__PRECACHE_FIELD__*/[];
 const PRECACHE_ASSETS = Array.from(
-  new Set([...CRITICAL_PRECACHE_ASSETS, ...OPTIONAL_PRECACHE_ASSETS, ...CORE_SHELL_ASSETS])
+  new Set([...CRITICAL_PRECACHE_ASSETS, ...OPTIONAL_PRECACHE_ASSETS, ...CORE_SHELL_ASSETS, ...OPTIONAL_FIELD_VIEW_ASSETS])
 );
 
 async function trimFontCache(cache, maxEntries) {
@@ -38,7 +40,7 @@ self.addEventListener('install', (event) => {
       caches.open(ASSET_CACHE).then((cache) =>
         Promise.all([
           cache.addAll(criticalAssets),
-          ...OPTIONAL_PRECACHE_ASSETS.map((asset) => cache.add(asset).catch(() => {}))
+          ...OPTIONAL_PRECACHE_ASSETS.concat(OPTIONAL_FIELD_VIEW_ASSETS).map((asset) => cache.add(asset).catch(() => {}))
         ])
       ),
       caches.open(PAGE_CACHE).then((cache) => cache.add('/'))
@@ -107,8 +109,10 @@ self.addEventListener('fetch', (event) => {
   if (request.mode === 'navigate' || request.destination === 'document') {
     event.respondWith((async () => {
       const cache = await caches.open(PAGE_CACHE);
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timeoutId = controller ? setTimeout(() => controller.abort(), NAV_TIMEOUT_MS) : null;
       try {
-        const response = await fetch(request);
+        const response = await fetch(request, controller ? { signal: controller.signal } : undefined);
         const contentType = response.headers.get('content-type') || '';
         if (response.ok && contentType.indexOf('text/html') !== -1) {
           event.waitUntil(
@@ -126,6 +130,8 @@ self.addEventListener('fetch', (event) => {
         const offlineFallback = await assetCache.match('/offline.html');
         if (offlineFallback) return offlineFallback;
         throw error;
+      } finally {
+        if (timeoutId !== null) clearTimeout(timeoutId);
       }
     })());
     return;

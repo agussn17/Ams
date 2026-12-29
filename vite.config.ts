@@ -39,6 +39,7 @@ interface MissingStaticDep {
 function precacheCoreShellPlugin(): Plugin {
   let outDir = 'dist';
   let coreShellAssets: string[] = [];
+  let fieldViewAssets: string[] = [];
   let requiredLocalAssets: Array<{ entryChunk: string; assetPath: string; importerChain: string[] }> = [];
 
   return {
@@ -151,8 +152,45 @@ function precacheCoreShellPlugin(): Plugin {
         );
       }
 
+      const FIELD_VIEW_NAMES = [
+        'DashboardView',
+        'InputMeterView',
+        'PembayaranView',
+        'DataPelangganView',
+      ];
+      const fieldCollected = new Set<string>();
+      const visitFieldChunk = (fileName: string) => {
+        if (!fileName || isExternalAssetUrl(fileName)) return;
+        const item = bundle[fileName];
+        if (!item || item.type !== 'chunk') return;
+        const chunkPath = `/${item.fileName.replace(/^\/+/, '')}`;
+        if (getPrecacheExclusionReason(chunkPath)) return;
+        if (fieldCollected.has(chunkPath) || collected.has(chunkPath)) return;
+        fieldCollected.add(chunkPath);
+        const importedCss = item.viteMetadata?.importedCss;
+        if (importedCss) {
+          for (const cssFile of importedCss) {
+            if (isExternalAssetUrl(cssFile)) continue;
+            const cssPath = `/${cssFile.replace(/^\/+/, '')}`;
+            if (bundle[cssFile] && !getPrecacheExclusionReason(cssPath) && !collected.has(cssPath)) {
+              fieldCollected.add(cssPath);
+            }
+          }
+        }
+        for (const importedFile of item.imports) {
+          visitFieldChunk(importedFile);
+        }
+      };
+      for (const [chunkFile, item] of Object.entries(bundle)) {
+        if (item.type !== 'chunk') continue;
+        if (FIELD_VIEW_NAMES.some((name) => item.name === name || chunkFile.includes(`/${name}-`))) {
+          visitFieldChunk(chunkFile);
+        }
+      }
+
       requiredLocalAssets = requiredEntries;
       coreShellAssets = Array.from(collected).sort();
+      fieldViewAssets = Array.from(fieldCollected).sort();
     },
     closeBundle() {
       const swPath = path.join(outDir, 'sw.js');
@@ -196,7 +234,14 @@ function precacheCoreShellPlugin(): Plugin {
         );
       }
 
-      const injected = swSource.replace(placeholder, JSON.stringify(injectedAssets));
+      const fieldPlaceholder = '/*__PRECACHE_FIELD__*/[]';
+      if (!swSource.includes(fieldPlaceholder)) {
+        this.error(`[precacheCoreShellPlugin] Placeholder ${fieldPlaceholder} tidak ditemukan di ${swPath}`);
+      }
+
+      const injected = swSource
+        .replace(placeholder, JSON.stringify(injectedAssets))
+        .replace(fieldPlaceholder, JSON.stringify(Array.from(new Set(fieldViewAssets)).sort()));
       fs.writeFileSync(swPath, injected, 'utf8');
     },
   };

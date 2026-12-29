@@ -11,6 +11,7 @@ interface PeriodeRolloverModalProps {
   meterRecords: MeterRecord[];
   pendingSyncCount?: number;
   pendingRevisionCount?: number;
+  deadLetterCount?: number;
   isSyncing?: boolean;
   onConfirmRollover: (newPeriodName: string) => void | Promise<void>;
   onClose: () => void;
@@ -20,6 +21,7 @@ export const PeriodeRolloverModal: React.FC<PeriodeRolloverModalProps> = ({
   settings,
   pendingSyncCount = 0,
   pendingRevisionCount = 0,
+  deadLetterCount = 0,
   isSyncing = false,
   onConfirmRollover,
   onClose
@@ -47,6 +49,7 @@ export const PeriodeRolloverModal: React.FC<PeriodeRolloverModalProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const hasUnsyncedActions =
     (pendingSyncCount || 0) > 0 ||
+    (deadLetterCount || 0) > 0 ||
     Boolean(isSyncing) ||
     hasAnyPendingOfflineActions() ||
     hasInflightActions();

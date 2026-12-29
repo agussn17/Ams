@@ -520,4 +520,14 @@ export function sanitizeSpreadsheetFormulaValue(raw: string): string {
   return raw;
 }
 
+/** Bersihkan segmen nama file unduhan (PDF/Excel) dari karakter ilegal sistem file. */
+export function sanitizeFileNameSegment(raw?: string | null, fallback = 'AIR'): string {
+  const cleaned = String(raw || '')
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .replace(/\s+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return cleaned || fallback;
+}
+
 

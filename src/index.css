@@ -194,32 +194,6 @@
     box-shadow: none !important;
     border-radius: 0 !important;
   }
-  html:has(#printable-report),
-  body:has(#printable-report) {
-    height: auto !important;
-    overflow: visible !important;
-    background: white !important;
-    margin: 0 !important;
-    padding: 0 !important;
-  }
-  body:has(#printable-report) :not(#printable-report):not(#printable-report *):not(:has(#printable-report)) {
-    display: none !important;
-  }
-  body:has(#printable-report) *:has(#printable-report) {
-    position: static !important;
-    display: block !important;
-    width: 100% !important;
-    max-width: none !important;
-    height: auto !important;
-    max-height: none !important;
-    margin: 0 !important;
-    padding: 0 !important;
-    overflow: visible !important;
-    background: white !important;
-    border: 0 !important;
-    box-shadow: none !important;
-    transform: none !important;
-  }
   #printable-report {
     position: static !important;
     width: 100% !important;

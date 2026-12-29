@@ -286,7 +286,11 @@ export function reconstructReportForMonthKey(
 
     const meterKini = isImmediatePrevious && curMeter ? curMeter.meterLalu : 0;
     const meterLalu = meterKini;
-    const status = sisaTagihan <= 0 ? 'LUNAS' : 'BELUM LUNAS';
+    const hasReliableSource = custActiveTxs.length > 0 || isImmediatePrevious;
+    const meterStatus: MeterRecord['status'] = !hasReliableSource
+      ? 'BELUM INPUT'
+      : (sisaTagihan <= 0 ? 'LUNAS' : 'BELUM LUNAS');
+    const customerStatus: Customer['status'] = sisaTagihan <= 0 ? 'LUNAS' : 'BELUM LUNAS';
 
     reconstructedMeters.push({
       id,
@@ -298,19 +302,21 @@ export function reconstructReportForMonthKey(
       biayaAir: 0,
       tunggakanLalu: totalTagihan,
       totalTagihan,
-      status,
+      status: meterStatus,
       terbayar: paidInMonth,
       sisaTagihan,
       isRecorded: paidInMonth > 0 || (isImmediatePrevious && meterKini > 0)
     });
 
-    reconstructedCustomers.push({
-      id,
-      nama,
-      meterAwal: meterKini,
-      tunggakan: sisaTagihan,
-      status
-    });
+    if (hasReliableSource) {
+      reconstructedCustomers.push({
+        id,
+        nama,
+        meterAwal: meterKini,
+        tunggakan: sisaTagihan,
+        status: customerStatus
+      });
+    }
   });
 
   return {

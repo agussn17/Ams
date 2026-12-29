@@ -280,16 +280,13 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
         setSaveErrorMsg('Catatan meter sudah tersimpan. Hubungi Admin jika diperlukan revisi.');
         return;
       }
-      onReviseMeter(
-        selectedCustomerId,
-        numMeterKini,
-        meterLalu,
-        'Koreksi cepat dari Form Catat',
-        photoRemoved ? '' : fotoMeter,
-        currentUserName
-      );
-      setPhotoRemoved(false);
       setSaveErrorMsg('');
+      handleOpenRevision(activeMeterRecord);
+      onShowToast?.(
+        'Catatan meter sudah tersimpan. Masukkan alasan koreksi pada jendela Revisi Meter.',
+        'info',
+        'Gunakan Revisi Meter'
+      );
     } else {
       onSaveMeter(selectedCustomerId, numMeterKini, fotoMeter);
       setSaveErrorMsg('');

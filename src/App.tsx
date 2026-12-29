@@ -33,7 +33,7 @@ import {
   sendOrQueueActionWithResult, flushOfflineActions, setOfflineContext, hasPendingOfflineActions,
   hasAnyPendingOfflineActions, hasInflightActions, clearOfflineDeadLetters, clearOfflineQueue,
   getPendingOfflineCountForCurrentUser, getDeadLetterCountForCurrentUser,
-  getDeadLettersForCurrentUser, formatDeadLetterSummary,
+  getDeadLettersForCurrentUser, formatDeadLetterSummary, exportDeadLettersJson, retryDeadLetterItem,
   getUnownedOfflineQueueCount, isOfflinePhotoRefReferenced, cleanupOrphanOfflinePhotos,
   readQueueAndDeadLetterPhotoRefsSafe,
   OFFLINE_QUEUE_CHANGED_EVENT, OFFLINE_DEAD_LETTER_CHANGED_EVENT,
@@ -2193,7 +2193,12 @@ export default function App() {
   const [backendApiVersion, setBackendApiVersion] = useState<number | null>(null);
   const [isCheckingApiVersion, setIsCheckingApiVersion] = useState(false);
   const backendApiVersionRef = useRef<number | null>(null);
+  const [serverDataVersionState, setServerDataVersionState] = useState<number | null>(null);
   const serverDataVersionRef = useRef<number | null>(null);
+  const syncServerDataVersion = useCallback((v: number | null) => {
+    serverDataVersionRef.current = v;
+    setServerDataVersionState(v);
+  }, []);
   const pendingVersionPullRef = useRef<boolean>(false);
   const lastPullTimestampRef = useRef<number>(0);
   const lastStorageQuotaToastRef = useRef<number>(0);
@@ -2979,7 +2984,6 @@ export default function App() {
       sessionStorage.removeItem(STORAGE_KEY_CURRENT_USER);
       [
         STORAGE_KEY_CURRENT_USER,
-        STORAGE_KEY_USERS,
         STORAGE_KEY_CUSTOMERS,
         STORAGE_KEY_METERS,
         STORAGE_KEY_TRANSACTIONS,
@@ -3009,7 +3013,8 @@ export default function App() {
     setHasAllHistoryLoaded(false);
     setHasOlderHistory(false);
     setCurrentUser(null);
-    setUsers([]);
+    // AMS-10: pertahankan verifier login offline (STORAGE_KEY_USERS, batas 7 hari di LoginView)
+    // saat sesi berakhir atau logout agar petugas di lapangan tetap bisa masuk saat offline.
     setCustomers(INITIAL_CUSTOMERS);
     setMeterRecords(INITIAL_METER_RECORDS);
     setTransactions(INITIAL_TRANSACTIONS);
@@ -3441,6 +3446,10 @@ export default function App() {
         }
         if (!resData || resData.success === false) {
           return { success: false, message: (resData && resData.message) || 'Gagal mengganti password.' };
+        }
+        if (resData.reloginRequired) {
+          window.dispatchEvent(new Event('auth-expired'));
+          return { success: true, message: resData.message || 'Password berhasil diperbarui. Silakan login kembali.' };
         }
         if (typeof resData.token === 'string' && resData.token) {
           setCurrentUser(prev => (prev ? { ...prev, token: resData.token } : prev));
@@ -4376,11 +4385,39 @@ export default function App() {
     }));
     const actionUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
     const sessionEpochBefore = sessionEpochRef.current;
-    const result = await sendOrQueueActionWithResult(syncConfig.webAppUrl, currentUser?.token, {
-      action: 'updateCustomer', id: normalizedCustomer.id, nama: normalizedCustomer.nama,
-      meterAwal: normalizedCustomer.meterAwal, tunggakan: normalizedCustomer.tunggakan, status: normalizedCustomer.status,
-      alasan: cleanAlasan
-    });
+    const prevMeterAwal = existingCustomer ? Number(existingCustomer.meterAwal) || 0 : undefined;
+    const prevTunggakan = existingCustomer ? Number(existingCustomer.tunggakan) || 0 : undefined;
+    const customerPayload: Record<string, any> = {
+      action: 'updateCustomer',
+      id: normalizedCustomer.id,
+      nama: normalizedCustomer.nama,
+      status: normalizedCustomer.status,
+      alasan: cleanAlasan,
+      ...(serverDataVersionRef.current !== null ? { expectedDataVersion: serverDataVersionRef.current } : {})
+    };
+    // AMS-02: kirim meterAwal/tunggakan beserta nilai sebelumnya agar perubahan tak sengaja tidak menimpa pembayaran terbaru di server.
+    if (prevMeterAwal !== undefined) {
+      customerPayload.prevMeterAwal = prevMeterAwal;
+      if (normalizedCustomer.meterAwal !== prevMeterAwal) {
+        customerPayload.meterAwal = normalizedCustomer.meterAwal;
+      }
+    } else {
+      customerPayload.meterAwal = normalizedCustomer.meterAwal;
+    }
+    if (prevTunggakan !== undefined) {
+      customerPayload.prevTunggakan = prevTunggakan;
+      if (normalizedCustomer.tunggakan !== prevTunggakan) {
+        customerPayload.tunggakan = normalizedCustomer.tunggakan;
+      }
+    } else {
+      customerPayload.tunggakan = normalizedCustomer.tunggakan;
+    }
+    const result = await sendOrQueueActionWithResult(
+      syncConfig.webAppUrl,
+      currentUser?.token,
+      customerPayload,
+      { allowQueue: false }
+    );
     const sameSession = isSameActiveAsyncSession(
       sessionEpochBefore,
       actionUsername,
@@ -4906,6 +4943,7 @@ export default function App() {
         idPelanggan: normalizedTx.idPelanggan,
         jumlahBayar: normalizedTx.jumlahBayar,
         metode: normalizedTx.metode,
+        periode: settings.periodeAktif,
         kasir: normalizedTx.kasir || currentUser?.namaLengkap || 'Kasir Web',
         keterangan: normalizedTx.keterangan
       });
@@ -4913,12 +4951,65 @@ export default function App() {
       if (!isSameActiveUser()) return;
 
       if (result.status === 'synced') {
-        const syncedTx: PaymentTransaction = { ...normalizedTx, isOfflineCreated: false };
-        setTransactions(prev => prev.map(t => t.noTransaksi === txNo ? { ...t, isOfflineCreated: false } : t));
+        const srv = result.serverData;
+        const confirmedAmount = srv?.jumlahBayar !== undefined ? srv.jumlahBayar : bayar;
+        const confirmedRemaining = srv?.sisaTunggakan !== undefined ? srv.sisaTunggakan : normalizedTx.sisaTunggakan;
+        const confirmedStatus = (srv?.statusPembayaran === 'LUNAS' || srv?.statusPembayaran === 'CICILAN'
+          ? srv.statusPembayaran
+          : normalizedTx.statusPembayaran) as PaymentTransaction['statusPembayaran'];
+        const confirmedTxNo = srv?.noTransaksi || normalizedTx.noTransaksi;
+        const syncedTx: PaymentTransaction = {
+          ...normalizedTx,
+          noTransaksi: confirmedTxNo,
+          jumlahBayar: confirmedAmount,
+          sisaTunggakan: confirmedRemaining,
+          statusPembayaran: confirmedStatus,
+          isOfflineCreated: false
+        };
+        const amountDelta = confirmedAmount - bayar;
+        const hasBalanceDrift = amountDelta !== 0 || confirmedRemaining !== computedSisa;
+        const reconciledCustStatus: Customer['status'] = confirmedRemaining > 0 ? 'BELUM LUNAS' : 'LUNAS';
+        if (hasBalanceDrift) {
+          if (pendingBalanceDraftRef.current) {
+            pendingBalanceDraftRef.current = {
+              transactions: pendingBalanceDraftRef.current.transactions.map(t => t.noTransaksi === txNo ? { ...t, ...syncedTx } : t),
+              customers: pendingBalanceDraftRef.current.customers.map(c =>
+                String(c.id || '').trim().toUpperCase() === targetUpper
+                  ? { ...c, tunggakan: confirmedRemaining, status: reconciledCustStatus }
+                  : c
+              ),
+              meterRecords: pendingBalanceDraftRef.current.meterRecords.map(m => {
+                if (String(m.id || '').trim().toUpperCase() !== targetUpper) return m;
+                const mTerbayar = Math.max(0, (Number(m.terbayar) || 0) + amountDelta);
+                const mStatus: MeterRecord['status'] = confirmedRemaining > 0
+                  ? 'BELUM LUNAS'
+                  : (m.isRecorded ? 'LUNAS' : 'BELUM INPUT');
+                return { ...m, terbayar: mTerbayar, sisaTagihan: confirmedRemaining, status: mStatus };
+              })
+            };
+          }
+          setCustomers(prev => prev.map(c =>
+            String(c.id || '').trim().toUpperCase() === targetUpper
+              ? { ...c, tunggakan: confirmedRemaining, status: reconciledCustStatus }
+              : c
+          ));
+          setMeterRecords(prev => prev.map(m => {
+            if (String(m.id || '').trim().toUpperCase() !== targetUpper) return m;
+            const mTerbayar = Math.max(0, (Number(m.terbayar) || 0) + amountDelta);
+            const mStatus: MeterRecord['status'] = confirmedRemaining > 0
+              ? 'BELUM LUNAS'
+              : (m.isRecorded ? 'LUNAS' : 'BELUM INPUT');
+            return { ...m, terbayar: mTerbayar, sisaTagihan: confirmedRemaining, status: mStatus };
+          }));
+        }
+        setTransactions(prev => prev.map(t => t.noTransaksi === txNo ? { ...t, ...syncedTx } : t));
         setLastConfirmedPayment(syncedTx);
+        const changeSuffix = srv?.kembalian && srv.kembalian > 0
+          ? ` • Kembalian ${formatRupiah(srv.kembalian)}`
+          : '';
         showCenterPopup(
           'Pembayaran Berhasil',
-          `${syncedTx.namaPelanggan} • ${formatRupiah(bayar)} (${syncedTx.statusPembayaran})`,
+          `${syncedTx.namaPelanggan} • ${formatRupiah(confirmedAmount)} (${confirmedStatus})${changeSuffix}`,
           'success'
         );
         return;
@@ -5100,7 +5191,22 @@ export default function App() {
         isOfflinePhotoRef(oldFotoRef) &&
         (fotoMeter === '' || (fotoMeter !== undefined && resolvedFotoMeter !== oldFotoRef))
       );
-      const result = await sendOrQueueActionWithResult(syncConfig.webAppUrl, currentUser?.token, { action: 'reviseMeter', actionId: requestId, id, meterKiniBaru: newMeterKini, meterKini: newMeterKini, meterLalu: newMeterLalu, alasan: reason, reason, petugas: petugas || currentUser?.namaLengkap || 'Admin', fotoMeter: resolvedFotoMeter, konfirmasiLonjakan });
+      const expectedMeterKini = latestMeterForRevision?.meterKini ?? existingRec?.meterKini;
+      const result = await sendOrQueueActionWithResult(syncConfig.webAppUrl, currentUser?.token, {
+        action: 'reviseMeter',
+        actionId: requestId,
+        id,
+        periode: settings.periodeAktif,
+        ...(expectedMeterKini !== undefined ? { expectedMeterKini } : {}),
+        meterKiniBaru: newMeterKini,
+        meterKini: newMeterKini,
+        meterLalu: newMeterLalu,
+        alasan: reason,
+        reason,
+        petugas: petugas || currentUser?.namaLengkap || 'Admin',
+        fotoMeter: resolvedFotoMeter,
+        konfirmasiLonjakan
+      });
       if (result.status === 'synced' && shouldCleanOldPhoto && oldFotoRef && !isOfflinePhotoRefReferenced(oldFotoRef)) {
         void deleteOfflineMeterPhoto(oldFotoRef);
       }
@@ -5263,7 +5369,23 @@ export default function App() {
     if (!options?.skipRemote) {
       const actionUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
       const sessionEpochBefore = sessionEpochRef.current;
-      void sendOrQueueActionWithResult(syncConfig.webAppUrl, currentUser?.token, { action: 'resetMeter', id, alasan: reason, reason }).then((result) => {
+      const resetRequestId = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      void sendOrQueueActionWithResult(
+        syncConfig.webAppUrl,
+        currentUser?.token,
+        {
+          action: 'resetMeter',
+          actionId: resetRequestId,
+          id,
+          periode: settings.periodeAktif,
+          ...(prevMeterSnapshot?.meterKini !== undefined ? { expectedMeterKini: prevMeterSnapshot.meterKini } : {}),
+          alasan: reason,
+          reason
+        },
+        { allowQueue: false }
+      ).then((result) => {
         const sameSession = isSameActiveAsyncSession(
           sessionEpochBefore,
           actionUsername,
@@ -5906,7 +6028,7 @@ export default function App() {
     }
   };
 
-  const handleApproveRevisionRequest = async (idAjuan: string, catatanAdmin?: string) => {
+  const handleApproveRevisionRequest = async (idAjuan: string, catatanAdmin?: string, konfirmasiLonjakan = false) => {
     if (!requireAdminAction('persetujuan pengajuan revisi')) return;
     if (!requireWritableBackend('menyetujui pengajuan revisi')) return;
     const activeUrl = (syncConfig.webAppUrl || '').trim();
@@ -5934,7 +6056,8 @@ export default function App() {
     const result = await sendOrQueueActionWithResult(syncConfig.webAppUrl, currentUser?.token, {
       action: 'approveRevisionRequest',
       idAjuan,
-      catatanAdmin: cleanNote
+      catatanAdmin: cleanNote,
+      ...(konfirmasiLonjakan ? { konfirmasiLonjakan: true } : {})
     });
     if (result.status !== 'synced') {
       if (result.status === 'queued') {
@@ -5946,6 +6069,16 @@ export default function App() {
       setRevisionRequests(prev =>
         prev.map(r => r.idAjuan === idAjuan ? { ...r, status: 'PENDING', adminNama: undefined, adminTimestamp: undefined, catatanAdmin: undefined } : r)
       );
+      if (result.code === 'LONJAKAN' && !konfirmasiLonjakan) {
+        requestConfirm(
+          'Konfirmasi Lonjakan Pemakaian',
+          `${result.message || 'Pemakaian pada revisi meter melebihi batas wajar.'}\n\nTetap setujui pengajuan revisi untuk ${req.namaPelanggan} (${req.targetId})?`,
+          () => { void handleApproveRevisionRequest(idAjuan, catatanAdmin, true); },
+          'Ya, Setujui Lonjakan',
+          true
+        );
+        return;
+      }
       if (!result.authRequired) {
         showToast(result.message || 'Persetujuan pengajuan gagal dikirim ke server.', 'error', 'Gagal Menyetujui');
       }
@@ -6093,16 +6226,22 @@ export default function App() {
     setTransactions(prev => [adjustmentTx, ...prev]);
     const actionUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
     const sessionEpochBefore = sessionEpochRef.current;
-    const result = await sendOrQueueActionWithResult(syncConfig.webAppUrl, currentUser?.token, {
-      action: 'reconcileCash',
-      noTransaksi,
-      targetKas: cleanTarget,
-      kategori: cleanKategori,
-      alasan: cleanAlasan,
-      keterangan,
-      petugas,
-      konfirmasiSelisihBesar: isOverSelisihLimit && konfirmasiSelisihBesar === true
-    });
+    const result = await sendOrQueueActionWithResult(
+      syncConfig.webAppUrl,
+      currentUser?.token,
+      {
+        action: 'reconcileCash',
+        noTransaksi,
+        targetKas: cleanTarget,
+        expectedTotalKasTercatat: activeTotal,
+        kategori: cleanKategori,
+        alasan: cleanAlasan,
+        keterangan,
+        petugas,
+        konfirmasiSelisihBesar: isOverSelisihLimit && konfirmasiSelisihBesar === true
+      },
+      { allowQueue: false }
+    );
     const sameSession = isSameActiveAsyncSession(
       sessionEpochBefore,
       actionUsername,
@@ -6156,6 +6295,10 @@ export default function App() {
     if (!requireWritableBackend('menutup periode bulanan')) return;
     if (pendingSyncCount > 0 || isAutoSyncing || hasAnyPendingOfflineActions() || hasInflightActions()) {
       showToast('Tutup periode dibatalkan karena masih ada antrean offline (termasuk antrean akun lain atau karantina) atau proses sinkronisasi yang sedang berjalan.', 'warning', 'Sinkronisasi Belum Selesai');
+      return;
+    }
+    if (getDeadLetterCountForCurrentUser() > 0) {
+      showToast('Tutup periode dibatalkan karena masih ada aksi offline yang ditolak server. Periksa dan selesaikan daftar aksi ditolak terlebih dahulu.', 'warning', 'Aksi Ditolak Belum Selesai');
       return;
     }
     const pendingRevisionCount = revisionRequests.filter(r => r.status === 'PENDING').length;
@@ -6290,7 +6433,11 @@ export default function App() {
       transactions: latestSnapshot.transactions,
       periodReports: latestSnapshot.periodReports,
       syncConfig: backupSyncConfig,
-      exportedAt: latestSnapshot.savedAt
+      exportedAt: latestSnapshot.savedAt,
+      historyScope: hasOlderHistory ? 'partial_recent' : 'complete',
+      historyRangeNote: hasOlderHistory
+        ? 'Sebagian (3 bulan terakhir). Muat seluruh riwayat sebelum mengekspor untuk cadangan lengkap.'
+        : 'Lengkap'
     };
     const periodSlug = (latestSnapshot.settings.periodeAktif || 'Backup').replace(/\s+/g, '_');
     const resolvedName = fileName || `Backup_AIR_System_${periodSlug}_${new Date().toISOString().slice(0, 10)}.json`;
@@ -6309,6 +6456,14 @@ export default function App() {
 
   const handleExportJson = (includeSyncUrl = false) => {
     triggerJsonBackupDownload(undefined, true, includeSyncUrl);
+    if (hasOlderHistory) {
+      showToast(
+        'File JSON berhasil diunduh, tetapi hanya memuat riwayat terbaru (3 bulan terakhir). Muat semua riwayat di menu Riwayat/Laporan untuk cadangan lengkap.',
+        'warning',
+        'Export Sebagian'
+      );
+      return;
+    }
     showToast(
       includeSyncUrl
         ? 'File JSON cadangan (termasuk URL koneksi Apps Script) berhasil diunduh.'
@@ -6464,6 +6619,12 @@ export default function App() {
     if (!adminPassword) {
       return { success: false, message: 'Password Admin wajib diisi.' };
     }
+    if (hasAnyPendingOfflineActions()) {
+      return {
+        success: false,
+        message: 'Reset dibatalkan karena masih ada antrean data offline di perangkat ini (termasuk milik akun lain atau item karantina). Selesaikan sinkronisasi terlebih dahulu.'
+      };
+    }
 
     const activeUrl = (syncConfig.webAppUrl || '').trim();
     const hasRemote = isValidGasWebAppUrl(activeUrl);
@@ -6520,9 +6681,41 @@ export default function App() {
       if (!sessionToken) {
         return { success: false, message: 'Sesi login tidak aktif. Silakan login ulang terlebih dahulu.' };
       }
-      // Unduh cadangan JSON SEBELUM permintaan reset menghapus data di server & perangkat
-      backupFileName = triggerJsonBackupDownload(formatResetBackupFilename(), false, true);
       try {
+        // Tahap 1: verifikasi password Admin di server sebelum mengunduh file cadangan penuh ke perangkat
+        const { ok: verifyOk, status: verifyStatus, data: verifyData } = await fetchJsonWithTimeout<any>(
+          activeUrl,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({
+              action: 'resetAllData',
+              sessionToken,
+              adminUsername: currentUser.username,
+              adminPassword,
+              verifyOnly: true
+            })
+          },
+          FETCH_TIMEOUT_MS.short,
+          { requireOk: true }
+        );
+        if (!isSameSession()) {
+          return { success: false, message: 'Sesi telah berubah. Reset data dibatalkan.' };
+        }
+        if (!verifyOk) {
+          throw new Error(`HTTP ${verifyStatus}`);
+        }
+        if (verifyData && verifyData.authRequired) {
+          window.dispatchEvent(new Event('auth-expired'));
+          return { success: false, message: verifyData.message || 'Sesi login telah berakhir. Silakan login kembali.' };
+        }
+        if (!verifyData || verifyData.status !== 'success') {
+          return { success: false, message: (verifyData && verifyData.message) || deniedMsg };
+        }
+
+        // Tahap 2: unduh cadangan JSON lokal SEBELUM server menghapus data
+        backupFileName = triggerJsonBackupDownload(formatResetBackupFilename(), false, true);
+
         const { ok, status, data: resData } = await fetchJsonWithTimeout<any>(
           activeUrl,
           {
@@ -6731,28 +6924,69 @@ export default function App() {
                   dan gagal disinkronkan. Tarik ulang data server untuk menyelaraskan tampilan.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  const deadItems = getDeadLettersForCurrentUser();
-                  const summary = formatDeadLetterSummary(deadItems);
-                  requestConfirm(
-                    'Konfirmasi Hapus Daftar Aksi Ditolak',
-                    `Tindakan ini akan menghapus ${deadItems.length || deadLetterCount} catatan aksi offline yang ditolak (beserta foto yatim terkait) lalu menarik ulang data terbaru dari server.\n\n${summary}`,
-                    () => {
-                      clearOfflineDeadLetters();
-                      setDeadLetterCount(getDeadLetterCountForCurrentUser());
-                      void pullLatestDataFromCloud({ force: true, silent: false });
-                    },
-                    'Hapus & Tarik Ulang',
-                    true
-                  );
-                }}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold shrink-0 transition-colors"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>Tarik Ulang Data Server</span>
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const deadItems = getDeadLettersForCurrentUser();
+                    let moved = 0;
+                    for (const item of deadItems) {
+                      if (retryDeadLetterItem({ at: item.at, action: item.action })) {
+                        moved++;
+                      }
+                    }
+                    setDeadLetterCount(getDeadLetterCountForCurrentUser());
+                    if (moved > 0) {
+                      showToast(`${moved} aksi dikembalikan ke antrean untuk dikirim ulang.`, 'info', 'Coba Ulang Antrean');
+                      void flushOfflineActions(syncConfig.webAppUrl, currentUser?.token);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-200 border border-emerald-500/40 font-semibold shrink-0 transition-colors"
+                >
+                  <span>Coba Ulang</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const json = exportDeadLettersJson();
+                    const blob = new Blob([json], { type: 'application/json' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `Aksi_Ditolak_AMS_${new Date().toISOString().slice(0, 10)}.json`;
+                    a.className = 'hidden';
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-200 border border-amber-500/40 font-semibold shrink-0 transition-colors"
+                >
+                  <span>Unduh Daftar</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const deadItems = getDeadLettersForCurrentUser();
+                    const summary = formatDeadLetterSummary(deadItems);
+                    requestConfirm(
+                      'Konfirmasi Hapus Daftar Aksi Ditolak',
+                      `Tindakan ini akan menghapus ${deadItems.length || deadLetterCount} catatan aksi offline yang ditolak (beserta foto yatim terkait) lalu menarik ulang data terbaru dari server.\n\n${summary}`,
+                      () => {
+                        clearOfflineDeadLetters();
+                        setDeadLetterCount(getDeadLetterCountForCurrentUser());
+                        void pullLatestDataFromCloud({ force: true, silent: false });
+                      },
+                      'Hapus & Tarik Ulang',
+                      true
+                    );
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold shrink-0 transition-colors"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Tarik Ulang Data Server</span>
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -6854,10 +7088,10 @@ export default function App() {
       </div>
       <Suspense fallback={null}>
         {isReceiptModalOpen && activeReceiptTx && <ReceiptModal transaction={activeReceiptTx} meterRecord={meterRecords.find(m => String(m.id || '').trim().toUpperCase() === String(activeReceiptTx.idPelanggan || '').trim().toUpperCase())} settings={settings} onClose={() => setIsReceiptModalOpen(false)} />}
-        {isAdmin && isRolloverModalOpen && <PeriodeRolloverModal settings={settings} customers={customers} meterRecords={meterRecords} pendingSyncCount={pendingSyncCount} pendingRevisionCount={revisionRequests.filter(r => r.status === 'PENDING').length} isSyncing={isAutoSyncing} onConfirmRollover={handleConfirmRollover} onClose={() => setIsRolloverModalOpen(false)} />}
+        {isAdmin && isRolloverModalOpen && <PeriodeRolloverModal settings={settings} customers={customers} meterRecords={meterRecords} pendingSyncCount={pendingSyncCount} pendingRevisionCount={revisionRequests.filter(r => r.status === 'PENDING').length} deadLetterCount={deadLetterCount} isSyncing={isAutoSyncing} onConfirmRollover={handleConfirmRollover} onClose={() => setIsRolloverModalOpen(false)} />}
         <UserGuideModal isOpen={isGuideModalOpen} onClose={() => setIsGuideModalOpen(false)} />
         {isAdmin && <CashReconciliationModal isOpen={isReconciliationModalOpen} onClose={() => setIsReconciliationModalOpen(false)} transactions={transactions} settings={settings} onReconcileCash={handleReconcileCash} />}
-        {isAdmin && <SyncModal isOpen={isSyncModalOpen} onClose={() => setIsSyncModalOpen(false)} syncConfig={syncConfig} onUpdateSyncConfig={handleUpdateSyncConfig} customers={customers} meterRecords={meterRecords} transactions={transactions} settings={settings} onApplySyncedData={handleApplySyncedData} onDownloadSheet={handleDownloadSheet} authToken={currentUser.token} userRole={currentUser.role} isBackendOutdated={isBackendOutdated} onApiVersionDetected={updateBackendApiVersion} expectedDataVersion={serverDataVersionRef.current} onPushSuccess={() => { setPendingLocalRestore(false); }} />}
+        {isAdmin && <SyncModal isOpen={isSyncModalOpen} onClose={() => setIsSyncModalOpen(false)} syncConfig={syncConfig} onUpdateSyncConfig={handleUpdateSyncConfig} customers={customers} meterRecords={meterRecords} transactions={transactions} settings={settings} onApplySyncedData={handleApplySyncedData} onDownloadSheet={handleDownloadSheet} authToken={currentUser.token} userRole={currentUser.role} isBackendOutdated={isBackendOutdated} onApiVersionDetected={updateBackendApiVersion} onDataVersionDetected={syncServerDataVersion} expectedDataVersion={serverDataVersionState ?? serverDataVersionRef.current} onPushSuccess={() => { setPendingLocalRestore(false); }} />}
       </Suspense>
       {centerPopup.isOpen && (
         <div

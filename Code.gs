@@ -28,6 +28,7 @@ function onOpen() {
     .addSeparator()
     .addItem("🔄 Tutup Periode Bulanan (Ganti Bulan)", "konfirmasiTutupPeriode")
     .addItem("⚡ Sinkronkan Ulang Semua Data", "sinkronkanSemuaData")
+    .addItem("📂 Rapikan Folder Drive (BANYU_DATA)", "rapikanFolderDriveBanyu")
     .addItem("🧹 Bersihkan Foto Arsip (>12 Bulan)", "dialogBersihkanFotoArsipLama")
     .addSeparator()
     .addItem("👥 Cek / Setup Sheet Pengguna (USERS)", "bukaAtauSetupSheetUsers")
@@ -46,7 +47,18 @@ var MAX_METER_READING = 9999999;
 var MAX_PHOTO_BYTES = 400 * 1024;
 var MAX_PHOTO_BASE64_CHARS = 546140;
 var DEFAULT_BATAS_LONJAKAN = 40;
-var FOTO_ROOT_FOLDER_NAME = "FOTO METER AIR";
+var DRIVE_ROOT_FOLDER_NAME = "BANYU_DATA";
+var FOTO_SUBFOLDER_NAME = "FOTO METER";
+var BACKUP_SUBFOLDER_NAME = "BACKUP";
+var LEGACY_FOTO_ROOT_FOLDER_NAME = "FOTO METER AIR";
+var FOTO_ROOT_FOLDER_NAME = DRIVE_ROOT_FOLDER_NAME;
+var BACKUP_CATEGORY_FOLDERS = {
+  Harian: "Harian",
+  "Tutup Periode": "Tutup Periode",
+  Migrasi: "Migrasi",
+  Manual: "Manual",
+  Reset: "Reset"
+};
 var AUDIT_LOG_HEADERS = [
   "Timestamp", "RequestId", "Username", "Role", "Aksi",
   "EntityType", "EntityId", "Sebelum", "Sesudah", "Alasan", "Meta"
@@ -501,6 +513,252 @@ function validasiFotoBase64_(fotoDataUrl) {
   return { ok: true, bytes: bytes, mimeType: detected.mimeType, ext: detected.ext };
 }
 
+function sanitizeDriveCacheKey_(raw) {
+  return String(raw || "DEFAULT").trim().toUpperCase().replace(/[^A-Z0-9]+/g, "_").slice(0, 60);
+}
+
+function getOrCreateDriveFolderCached_(parentFolder, folderName, propKey) {
+  var cache = null;
+  var props = null;
+  try { cache = CacheService.getScriptCache(); } catch (eC) {}
+  try { props = PropertiesService.getScriptProperties(); } catch (eP) {}
+
+  var cachedId = "";
+  if (cache && propKey) {
+    try { cachedId = String(cache.get(propKey) || "").trim(); } catch (eCG) {}
+  }
+  if (!cachedId && props && propKey) {
+    try { cachedId = String(props.getProperty(propKey) || "").trim(); } catch (ePG) {}
+  }
+
+  if (cachedId) {
+    try {
+      var byId = DriveApp.getFolderById ? DriveApp.getFolderById(cachedId) : null;
+      if (byId && (!byId.isTrashed || !byId.isTrashed())) {
+        if (cache && propKey) {
+          try { cache.put(propKey, cachedId, 21600); } catch (eCP) {}
+        }
+        return byId;
+      }
+    } catch (eById) {}
+  }
+
+  var container = parentFolder || DriveApp;
+  var iter = container.getFoldersByName(folderName);
+  var folder = null;
+  while (iter && iter.hasNext && iter.hasNext()) {
+    var candidate = iter.next();
+    if (!candidate.isTrashed || !candidate.isTrashed()) {
+      folder = candidate;
+      break;
+    }
+  }
+  if (!folder) {
+    folder = container.createFolder(folderName);
+  }
+
+  var newId = folder && folder.getId ? String(folder.getId() || "").trim() : "";
+  if (newId && propKey) {
+    if (cache) {
+      try { cache.put(propKey, newId, 21600); } catch (eCP2) {}
+    }
+    if (props) {
+      try { props.setProperty(propKey, newId); } catch (ePP2) {}
+    }
+  }
+  return folder;
+}
+
+function getBanyuRootFolder_() {
+  return getOrCreateDriveFolderCached_(null, DRIVE_ROOT_FOLDER_NAME, "BANYU_DRV_ROOT");
+}
+
+function getBanyuPhotoFolder_(periodeText) {
+  var root = getBanyuRootFolder_();
+  var fotoRoot = getOrCreateDriveFolderCached_(root, FOTO_SUBFOLDER_NAME, "BANYU_DRV_FOTO_ROOT");
+  var periodName = formatPeriodeCode(periodeText) || "Umum";
+  var periodKey = "BANYU_DRV_FOTO_" + sanitizeDriveCacheKey_(periodName);
+  return getOrCreateDriveFolderCached_(fotoRoot, periodName, periodKey);
+}
+
+function getBanyuBackupFolder_(category) {
+  var safeCat = BACKUP_CATEGORY_FOLDERS[category] || "Manual";
+  var root = getBanyuRootFolder_();
+  var backupRoot = getOrCreateDriveFolderCached_(root, BACKUP_SUBFOLDER_NAME, "BANYU_DRV_BACKUP_ROOT");
+  var catKey = "BANYU_DRV_BACKUP_" + sanitizeDriveCacheKey_(safeCat);
+  return getOrCreateDriveFolderCached_(backupRoot, safeCat, catKey);
+}
+
+function buatBackupSpreadsheet_(ss, backupName, category) {
+  var sourceFile = DriveApp.getFileById(ss.getId());
+  var targetFolder = null;
+  try {
+    targetFolder = getBanyuBackupFolder_(category);
+  } catch (errFolder) {
+    console.error("Peringatan folder backup Drive (" + category + "): " + errFolder);
+  }
+  if (targetFolder) {
+    try {
+      return sourceFile.makeCopy(backupName, targetFolder);
+    } catch (errCopyDest) {
+      var fallbackCopy = sourceFile.makeCopy(backupName);
+      if (fallbackCopy && fallbackCopy.moveTo) {
+        try { fallbackCopy.moveTo(targetFolder); } catch (errMove) {}
+      }
+      return fallbackCopy;
+    }
+  }
+  return sourceFile.makeCopy(backupName);
+}
+
+function simpanLinkFotoMeterDeferred_(idPelanggan, targetRowHint, expectedMeterKini, fotoUrl, saveMeterCacheKey) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheetInput = ss ? ss.getSheetByName("INPUT METER") : null;
+  if (!sheetInput) return { ok: false, reason: "NO_SHEET" };
+
+  var targetUpper = String(idPelanggan || "").trim().toUpperCase();
+  var matchedRow = -1;
+  var lastRow = sheetInput.getLastRow();
+  if (targetRowHint >= 2 && targetRowHint <= lastRow) {
+    var hintId = String(sheetInput.getRange(targetRowHint, 1).getValue() || "").trim().toUpperCase();
+    if (hintId === targetUpper) {
+      matchedRow = targetRowHint;
+    }
+  }
+  if (matchedRow === -1 && lastRow >= 2) {
+    var idCol = sheetInput.getRange(2, 1, lastRow - 1, 1).getValues();
+    for (var i = 0; i < idCol.length; i++) {
+      if (String(idCol[i][0] || "").trim().toUpperCase() === targetUpper) {
+        matchedRow = i + 2;
+        break;
+      }
+    }
+  }
+  if (matchedRow === -1) return { ok: false, reason: "ROW_MISSING" };
+
+  var curMeterRaw = sheetInput.getRange(matchedRow, 4).getValue();
+  if (curMeterRaw === "" || curMeterRaw === null || Number(curMeterRaw) !== Number(expectedMeterKini)) {
+    return { ok: false, reason: "METER_CHANGED" };
+  }
+
+  if (String(sheetInput.getRange(1, 11).getValue() || "").trim() === "") {
+    sheetInput.getRange(1, 11).setValue("LINK FOTO")
+      .setFontWeight("bold").setBackground("#0f172a").setFontColor("#38bdf8").setHorizontalAlignment("center");
+  }
+  sheetInput.getRange(matchedRow, 11).setValue(fotoUrl);
+  SpreadsheetApp.flush();
+
+  if (saveMeterCacheKey) {
+    try {
+      var cache = CacheService.getScriptCache();
+      var rawCached = cache.get(saveMeterCacheKey);
+      if (rawCached) {
+        var parsed = JSON.parse(rawCached);
+        parsed.fotoUrl = fotoUrl;
+        cache.put(saveMeterCacheKey, JSON.stringify(parsed), 21600);
+      }
+    } catch (eUpdCache) {}
+  }
+  return { ok: true, row: matchedRow };
+}
+
+function rapikanFolderDriveBanyu() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var movedBackups = 0;
+  var movedPhotos = 0;
+  var seenFileIds = {};
+
+  var moveBackupFile = function(file) {
+    if (!file || !file.moveTo) return;
+    var fid = file.getId ? file.getId() : "";
+    if (fid && seenFileIds[fid]) return;
+    if (fid) seenFileIds[fid] = true;
+    if (ss && ss.getId && fid === ss.getId()) return;
+
+    var fname = String(file.getName() || "");
+    var category = "";
+    if (/^BACKUP_HARIAN_AMS_/.test(fname)) category = "Harian";
+    else if (/^BACKUP_TUTUP_PERIODE_/.test(fname)) category = "Tutup Periode";
+    else if (/^BACKUP_MIGRASI_V2_/.test(fname)) category = "Migrasi";
+    else if (/^BACKUP_AIR_RESET_/.test(fname)) category = "Reset";
+    else if (/^BACKUP_AIR_/.test(fname)) category = "Manual";
+    if (!category) return;
+
+    var targetFolder = getBanyuBackupFolder_(category);
+    if (!targetFolder) return;
+    file.moveTo(targetFolder);
+    movedBackups++;
+  };
+
+  try {
+    if (ss && ss.getId) {
+      var parents = DriveApp.getFileById(ss.getId()).getParents();
+      while (parents && parents.hasNext && parents.hasNext()) {
+        var parentFolder = parents.next();
+        var filesIter = parentFolder.getFiles();
+        while (filesIter && filesIter.hasNext && filesIter.hasNext()) {
+          moveBackupFile(filesIter.next());
+        }
+      }
+    }
+  } catch (errMoveBackups) {
+    console.error("Peringatan rapikan backup Drive: " + errMoveBackups);
+  }
+
+  try {
+    var legacyIter = DriveApp.getFoldersByName(LEGACY_FOTO_ROOT_FOLDER_NAME);
+    while (legacyIter && legacyIter.hasNext && legacyIter.hasNext()) {
+      var legacyRoot = legacyIter.next();
+      if (legacyRoot.isTrashed && legacyRoot.isTrashed()) continue;
+      var periodIter = legacyRoot.getFolders ? legacyRoot.getFolders() : null;
+      while (periodIter && periodIter.hasNext && periodIter.hasNext()) {
+        var oldPeriodFolder = periodIter.next();
+        var periodName = String(oldPeriodFolder.getName() || "").trim() || "Umum";
+        var newPeriodFolder = getBanyuPhotoFolder_(periodName);
+        var pFiles = oldPeriodFolder.getFiles ? oldPeriodFolder.getFiles() : null;
+        while (pFiles && pFiles.hasNext && pFiles.hasNext()) {
+          var pf = pFiles.next();
+          if (pf.moveTo) {
+            pf.moveTo(newPeriodFolder);
+            movedPhotos++;
+          }
+        }
+        try {
+          if (oldPeriodFolder.getFiles && !oldPeriodFolder.getFiles().hasNext() && oldPeriodFolder.setTrashed) {
+            oldPeriodFolder.setTrashed(true);
+          }
+        } catch (errTrashOldPeriod) {}
+      }
+      var looseFiles = legacyRoot.getFiles ? legacyRoot.getFiles() : null;
+      if (looseFiles && looseFiles.hasNext && looseFiles.hasNext()) {
+        var generalFolder = getBanyuPhotoFolder_("Umum");
+        while (looseFiles.hasNext()) {
+          var lf = looseFiles.next();
+          if (lf.moveTo) {
+            lf.moveTo(generalFolder);
+            movedPhotos++;
+          }
+        }
+      }
+      try {
+        var emptyFolders = !legacyRoot.getFolders || !legacyRoot.getFolders().hasNext();
+        var emptyFiles = !legacyRoot.getFiles || !legacyRoot.getFiles().hasNext();
+        if (emptyFolders && emptyFiles && legacyRoot.setTrashed) {
+          legacyRoot.setTrashed(true);
+        }
+      } catch (errTrashLegacy) {}
+    }
+  } catch (errMovePhotos) {
+    console.error("Peringatan rapikan foto Drive: " + errMovePhotos);
+  }
+
+  var summary = "Struktur folder " + DRIVE_ROOT_FOLDER_NAME + " siap. Dipindahkan: " + movedBackups + " file backup, " + movedPhotos + " file foto.";
+  try {
+    SpreadsheetApp.getUi().alert("📂 Drive Berhasil Dirapikan", summary, SpreadsheetApp.getUi().ButtonSet.OK);
+  } catch (errUi) {}
+  return { success: true, movedBackups: movedBackups, movedPhotos: movedPhotos, message: summary };
+}
+
 function simpanFotoMeterKeDrive(idPelanggan, namaPelanggan, periodeText, fotoDataUrl, preValidated) {
   if (!preValidated && (!fotoDataUrl || String(fotoDataUrl).indexOf("data:image/") !== 0)) return "";
   try {
@@ -510,12 +768,7 @@ function simpanFotoMeterKeDrive(idPelanggan, namaPelanggan, periodeText, fotoDat
       return "";
     }
 
-    var rootFolders = DriveApp.getFoldersByName(FOTO_ROOT_FOLDER_NAME);
-    var rootFolder = rootFolders.hasNext() ? rootFolders.next() : DriveApp.createFolder(FOTO_ROOT_FOLDER_NAME);
-
-    var periodName = formatPeriodeCode(periodeText) || "Umum";
-    var subFolders = rootFolder.getFoldersByName(periodName);
-    var targetFolder = subFolders.hasNext() ? subFolders.next() : rootFolder.createFolder(periodName);
+    var targetFolder = getBanyuPhotoFolder_(periodeText);
 
     var safeId = String(idPelanggan || "PLG").trim().replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 30);
     var safeNama = String(namaPelanggan || "Pelanggan").replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 30);
@@ -569,7 +822,7 @@ function pastikanKalkulasiBarisMeter_(sheetInput, row, expectedPemakaian, expect
   }
 }
 
-function catatMeterPelanggan(idPelanggan, meterKini, petugas, fotoMeter, konfirmasiLonjakan, actionId) {
+function catatMeterPelanggan(idPelanggan, meterKini, petugas, fotoMeter, konfirmasiLonjakan, actionId, opts) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sheetInput = ss.getSheetByName("INPUT METER");
   var sheetPelanggan = ss.getSheetByName("DATA PELANGGAN");
@@ -822,21 +1075,35 @@ function catatMeterPelanggan(idPelanggan, meterKini, petugas, fotoMeter, konfirm
   var periodeAktif = sheetSetting ? sheetSetting.getRange("B3").getValue() : "";
   var fotoUrl = "";
   var photoWarning = "";
+  var deferPhotoUpload = Boolean(opts && opts.deferPhotoUpload === true);
+  var pendingPhotoUpload = null;
   if (validatedPhoto && validatedPhoto.ok) {
-    fotoUrl = simpanFotoMeterKeDrive(idPelanggan, nama, periodeAktif, "", validatedPhoto);
-    if (fotoUrl) {
-      try {
-        if (String(sheetInput.getRange(1, 11).getValue() || "").trim() === "") {
-          sheetInput.getRange(1, 11).setValue("LINK FOTO")
-            .setFontWeight("bold").setBackground("#0f172a").setFontColor("#38bdf8").setHorizontalAlignment("center");
-        }
-        sheetInput.getRange(targetRow, 11).setValue(fotoUrl);
-      } catch (errPhotoWrite) {
-        hapusFotoMeterDrive_(fotoUrl);
-        throw errPhotoWrite;
-      }
+    if (deferPhotoUpload) {
+      pendingPhotoUpload = {
+        validatedPhoto: validatedPhoto,
+        idPelanggan: idPelanggan,
+        nama: nama,
+        periodeAktif: periodeAktif,
+        targetRow: targetRow,
+        meterKini: meterKini,
+        saveMeterCacheKey: saveMeterCacheKey
+      };
     } else {
-      photoWarning = "Data meter tersimpan, tetapi foto gagal diunggah ke Google Drive. Silakan coba unggah ulang lewat menu Revisi Meter.";
+      fotoUrl = simpanFotoMeterKeDrive(idPelanggan, nama, periodeAktif, "", validatedPhoto);
+      if (fotoUrl) {
+        try {
+          if (String(sheetInput.getRange(1, 11).getValue() || "").trim() === "") {
+            sheetInput.getRange(1, 11).setValue("LINK FOTO")
+              .setFontWeight("bold").setBackground("#0f172a").setFontColor("#38bdf8").setHorizontalAlignment("center");
+          }
+          sheetInput.getRange(targetRow, 11).setValue(fotoUrl);
+        } catch (errPhotoWrite) {
+          hapusFotoMeterDrive_(fotoUrl);
+          throw errPhotoWrite;
+        }
+      } else {
+        photoWarning = "Data meter tersimpan, tetapi foto gagal diunggah ke Google Drive. Silakan coba unggah ulang lewat menu Revisi Meter.";
+      }
     }
   }
 
@@ -870,6 +1137,7 @@ function catatMeterPelanggan(idPelanggan, meterKini, petugas, fotoMeter, konfirm
     }
   };
   if (photoWarning) result.photoWarning = photoWarning;
+  if (pendingPhotoUpload) result._pendingPhotoUpload = pendingPhotoUpload;
   if (saveMeterCache && saveMeterCacheKey) {
     try {
       saveMeterCache.put(
@@ -2867,7 +3135,9 @@ function eksekusiTutupPeriode(expectedPeriod, requestedPeriod, fromApi) {
     var rolloverStamp = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyyMMdd-HHmmss");
     var rolloverBackupName = "BACKUP_TUTUP_PERIODE_" + currentPeriod.replace(/\s+/g, "_") + "_" + rolloverStamp;
     try {
-      var rolloverBackupFile = DriveApp.getFileById(ss.getId()).makeCopy(rolloverBackupName);
+      var rolloverBackupFile = typeof buatBackupSpreadsheet_ === "function"
+        ? buatBackupSpreadsheet_(ss, rolloverBackupName, "Tutup Periode")
+        : DriveApp.getFileById(ss.getId()).makeCopy(rolloverBackupName);
       if (typeof bersihkanSheetUsersPadaBackup_ === "function") {
         bersihkanSheetUsersPadaBackup_(rolloverBackupFile);
       }
@@ -3033,8 +3303,31 @@ function majukanSatuBulanCode(periodeText) {
 }
 
 function sinkronkanSemuaData() {
-  SpreadsheetApp.flush();
-  SpreadsheetApp.getUi().alert("✅ Data telah berhasil disinkronkan!");
+  var ui = SpreadsheetApp.getUi();
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) {
+    ui.alert("⏳ Server Sibuk", "Proses lain sedang berlangsung. Coba lagi sesaat.", ui.ButtonSet.OK);
+    return;
+  }
+  try {
+    SpreadsheetApp.flush();
+    if (typeof clearAllDataCache_ === "function") {
+      try { clearAllDataCache_(); } catch (errCache) {}
+    }
+    var nextVer = null;
+    if (typeof naikkanDataVersion_ === "function") {
+      try { nextVer = naikkanDataVersion_(); } catch (errVer) {}
+    }
+    ui.alert(
+      "✅ Sinkronisasi Berhasil",
+      "Cache API dibersihkan" + (nextVer !== null ? " dan versi data dinaikkan ke v" + nextVer : "") + ". Perangkat akan menarik data terbaru otomatis.",
+      ui.ButtonSet.OK
+    );
+  } catch (e) {
+    ui.alert("❌ Gagal", (e && e.message) ? e.message : "Gagal menyegarkan cache dan versi data.", ui.ButtonSet.OK);
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function dialogInputMeter() {
@@ -3536,7 +3829,9 @@ function buatBackupHarianOtomatis() {
   if (!ss) throw new Error("Spreadsheet aktif tidak ditemukan.");
   var stamp = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyyMMdd-HHmmss");
   var backupName = "BACKUP_HARIAN_AMS_" + stamp;
-  var backupFile = DriveApp.getFileById(ss.getId()).makeCopy(backupName);
+  var backupFile = typeof buatBackupSpreadsheet_ === "function"
+    ? buatBackupSpreadsheet_(ss, backupName, "Harian")
+    : DriveApp.getFileById(ss.getId()).makeCopy(backupName);
   if (typeof bersihkanSheetUsersPadaBackup_ === "function") {
     bersihkanSheetUsersPadaBackup_(backupFile);
   }

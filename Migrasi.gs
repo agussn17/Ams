@@ -51,7 +51,9 @@ function migrasiV2(dryRun) {
   } else {
     var backupCopy = null;
     try {
-      backupCopy = DriveApp.getFileById(ss.getId()).makeCopy(plannedBackupName);
+      backupCopy = typeof buatBackupSpreadsheet_ === "function"
+        ? buatBackupSpreadsheet_(ss, plannedBackupName, "Migrasi")
+        : DriveApp.getFileById(ss.getId()).makeCopy(plannedBackupName);
       bersihkanSheetUsersPadaBackup_(backupCopy);
       backupName = plannedBackupName;
       steps.push("Backup dibuat: " + backupName);

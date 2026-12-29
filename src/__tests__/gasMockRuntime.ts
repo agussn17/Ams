@@ -47,7 +47,9 @@ export interface MockDriveFile {
   getSharingPermission(): string;
   setTrashed(flag: boolean): MockDriveFile;
   isTrashed(): boolean;
-  makeCopy(newName: string): MockDriveFile;
+  makeCopy(newName: string, destination?: MockDriveFolder): MockDriveFile;
+  moveTo(destination: MockDriveFolder): MockDriveFile;
+  getParents(): MockIterator<MockDriveFolder>;
   getUrl(): string;
 }
 
@@ -55,13 +57,18 @@ export interface MockDriveFolder {
   id: string;
   name: string;
   parentId?: string;
+  trashed?: boolean;
   getId(): string;
   getName(): string;
+  isTrashed(): boolean;
+  setTrashed(flag: boolean): MockDriveFolder;
+  getFolders(): MockIterator<MockDriveFolder>;
   getFoldersByName(name: string): MockIterator<MockDriveFolder>;
   createFolder(name: string): MockDriveFolder;
   createFile(blob: MockBlob): MockDriveFile;
   getFiles(): MockIterator<MockDriveFile>;
   getFilesByName(name: string): MockIterator<MockDriveFile>;
+  searchFiles(query: string): MockIterator<MockDriveFile>;
 }
 
 export interface MockIterator<T> {
@@ -1155,11 +1162,11 @@ export function createGasMockRuntime(options?: { rootDir?: string }): GasMockEnv
         return file;
       },
       isTrashed: () => file.trashed,
-      makeCopy: (newName: string) => {
+      makeCopy: (newName: string, destination?: MockDriveFolder) => {
         const copied = registerFile(newName, {
           mimeType: file.mimeType,
           bytes: file.bytes,
-          parentFolderId: file.parentFolderId
+          parentFolderId: destination ? destination.id : file.parentFolderId
         });
         if (file.spreadsheetId && spreadsheets.has(file.spreadsheetId)) {
           const orig = spreadsheets.get(file.spreadsheetId)!;
@@ -1167,6 +1174,14 @@ export function createGasMockRuntime(options?: { rootDir?: string }): GasMockEnv
           spreadsheets.set(copied.id, orig.cloneWithId(copied.id));
         }
         return copied;
+      },
+      moveTo: (destination: MockDriveFolder) => {
+        file.parentFolderId = destination.id;
+        return file;
+      },
+      getParents: () => {
+        const parent = file.parentFolderId ? driveFolders.get(file.parentFolderId) : undefined;
+        return makeIterator(parent ? [parent] : []);
       },
       getUrl: () => `https://drive.google.com/file/d/${file.id}/view`
     };
@@ -1189,10 +1204,18 @@ export function createGasMockRuntime(options?: { rootDir?: string }): GasMockEnv
       id: folderId,
       name,
       parentId,
+      trashed: false,
       getId: () => folder.id,
       getName: () => folder.name,
+      isTrashed: () => Boolean(folder.trashed),
+      setTrashed: (flag: boolean) => {
+        folder.trashed = Boolean(flag);
+        return folder;
+      },
+      getFolders: () =>
+        makeIterator(Array.from(driveFolders.values()).filter(f => f.parentId === folder.id && !f.trashed)),
       getFoldersByName: (subName: string) =>
-        makeIterator(Array.from(driveFolders.values()).filter(f => f.parentId === folder.id && f.name === subName)),
+        makeIterator(Array.from(driveFolders.values()).filter(f => f.parentId === folder.id && f.name === subName && !f.trashed)),
       createFolder: (subName: string) => registerFolder(subName, folder.id),
       createFile: (blob: MockBlob) =>
         registerFile(blob.getName(), {
@@ -1203,7 +1226,9 @@ export function createGasMockRuntime(options?: { rootDir?: string }): GasMockEnv
       getFiles: () =>
         makeIterator(Array.from(driveFiles.values()).filter(f => f.parentFolderId === folder.id && !f.trashed)),
       getFilesByName: (fName: string) =>
-        makeIterator(Array.from(driveFiles.values()).filter(f => f.parentFolderId === folder.id && f.name === fName && !f.trashed))
+        makeIterator(Array.from(driveFiles.values()).filter(f => f.parentFolderId === folder.id && f.name === fName && !f.trashed)),
+      searchFiles: (_query: string) =>
+        makeIterator(Array.from(driveFiles.values()).filter(f => f.parentFolderId === folder.id && !f.trashed))
     };
     driveFolders.set(folderId, folder);
     return folder;
@@ -1303,12 +1328,18 @@ export function createGasMockRuntime(options?: { rootDir?: string }): GasMockEnv
         if (!f) throw new Error(`Drive file not found: ${id}`);
         return f;
       },
+      getFolderById: (id: string) => {
+        const folder = driveFolders.get(id);
+        if (!folder) throw new Error(`Drive folder not found: ${id}`);
+        return folder;
+      },
       getFoldersByName: (name: string) =>
-        makeIterator(Array.from(driveFolders.values()).filter(f => !f.parentId && f.name === name)),
+        makeIterator(Array.from(driveFolders.values()).filter(f => !f.parentId && f.name === name && !f.trashed)),
       createFolder: (name: string) => registerFolder(name),
       getFilesByName: (name: string) =>
         makeIterator(Array.from(driveFiles.values()).filter(f => f.name === name && !f.trashed)),
-      getFiles: () => makeIterator(Array.from(driveFiles.values()).filter(f => !f.trashed))
+      getFiles: () => makeIterator(Array.from(driveFiles.values()).filter(f => !f.trashed)),
+      searchFiles: (_query: string) => makeIterator(Array.from(driveFiles.values()).filter(f => !f.trashed))
     },
     ScriptApp: {
       getProjectTriggers: () => triggers.slice(),

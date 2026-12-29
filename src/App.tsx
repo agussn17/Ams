@@ -2856,7 +2856,18 @@ export default function App() {
       if (hasPendingOfflineActions() || hasInflightActions()) {
         pendingVersionPullRef.current = true;
         if (!hasInflightActions() && hasPendingOfflineActions()) {
-          void flushOfflineActions(activeUrl, activeToken);
+          const flushedCount = await flushOfflineActions(activeUrl, activeToken);
+          if (cancelled) return;
+          if (flushedCount > 0) {
+            showToast(
+              `${flushedCount} data offline berhasil disinkronkan ke Google Sheets.`,
+              'success',
+              'Sinkronisasi Otomatis'
+            );
+            if (!hasPendingOfflineActions() && !hasInflightActions()) {
+              await pullLatestDataRef.current({ force: true, silent: true });
+            }
+          }
         }
         scheduleNext(BASE_POLL_MS);
         return;

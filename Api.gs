@@ -205,8 +205,10 @@ function doPost(e) {
   }
 
   var lock = LockService.getScriptLock();
+  var lockHeld = false;
   try {
     lock.waitLock(25000);
+    lockHeld = true;
   } catch (lockErr) {
     return ContentService.createTextOutput(JSON.stringify({
       success: false,
@@ -282,7 +284,8 @@ function doPost(e) {
             authMeter.session.namaLengkap || "Petugas Web",
             data.fotoMeter,
             data.konfirmasiLonjakan === true,
-            data.actionId
+            data.actionId,
+            { deferPhotoUpload: true }
           );
         }
       }
@@ -522,8 +525,60 @@ function doPost(e) {
         meta: auditInfo.meta !== undefined ? auditInfo.meta : ""
       });
     }
+    var pendingPhotoUpload = (res && res._pendingPhotoUpload) ? res._pendingPhotoUpload : null;
+    if (res && res._pendingPhotoUpload !== undefined) {
+      delete res._pendingPhotoUpload;
+    }
     if (res && res._audit !== undefined) {
       delete res._audit;
+    }
+
+    // Lepaskan LockService sebelum mengunggah foto ke Google Drive agar tidak menahan transaksi petugas lain.
+    if (pendingPhotoUpload) {
+      if (lockHeld) {
+        lock.releaseLock();
+        lockHeld = false;
+      }
+      var uploadedFotoUrl = simpanFotoMeterKeDrive(
+        pendingPhotoUpload.idPelanggan,
+        pendingPhotoUpload.nama,
+        pendingPhotoUpload.periodeAktif,
+        "",
+        pendingPhotoUpload.validatedPhoto
+      );
+      if (uploadedFotoUrl) {
+        var photoLockAcquired = false;
+        try {
+          photoLockAcquired = lock.tryLock(10000);
+          if (photoLockAcquired) {
+            var attachRes = simpanLinkFotoMeterDeferred_(
+              pendingPhotoUpload.idPelanggan,
+              pendingPhotoUpload.targetRow,
+              pendingPhotoUpload.meterKini,
+              uploadedFotoUrl,
+              pendingPhotoUpload.saveMeterCacheKey
+            );
+            if (attachRes && attachRes.ok) {
+              res.fotoUrl = uploadedFotoUrl;
+              clearAllDataCache_();
+              res.dataVersion = naikkanDataVersion_();
+            } else {
+              hapusFotoMeterDrive_(uploadedFotoUrl);
+              res.photoWarning = "Data meter tersimpan, tetapi baris meter berubah saat foto diunggah sehingga foto tidak ditempel.";
+            }
+          } else {
+            hapusFotoMeterDrive_(uploadedFotoUrl);
+            res.photoWarning = "Data meter tersimpan, tetapi server sibuk saat menyimpan link foto. Silakan unggah ulang lewat Revisi Meter.";
+          }
+        } catch (errDeferredAttach) {
+          hapusFotoMeterDrive_(uploadedFotoUrl);
+          res.photoWarning = "Data meter tersimpan, tetapi gagal menempelkan link foto ke sheet.";
+        } finally {
+          if (photoLockAcquired) lock.releaseLock();
+        }
+      } else {
+        res.photoWarning = "Data meter tersimpan, tetapi foto gagal diunggah ke Google Drive. Silakan coba unggah ulang lewat menu Revisi Meter.";
+      }
     }
     
     return ContentService.createTextOutput(JSON.stringify(res))
@@ -542,7 +597,7 @@ function doPost(e) {
       message: "Terjadi kesalahan internal pada server."
     })).setMimeType(ContentService.MimeType.JSON);
   } finally {
-    lock.releaseLock();
+    if (lockHeld) lock.releaseLock();
   }
 }
 
@@ -2229,7 +2284,9 @@ function resetAllDataApi_(data, session) {
   var resetBackupName = "BACKUP_AIR_" + stampResetBackup;
   var resetBackupFile = null;
   try {
-    resetBackupFile = DriveApp.getFileById(ss.getId()).makeCopy(resetBackupName);
+    resetBackupFile = typeof buatBackupSpreadsheet_ === "function"
+      ? buatBackupSpreadsheet_(ss, resetBackupName, "Reset")
+      : DriveApp.getFileById(ss.getId()).makeCopy(resetBackupName);
     bersihkanSheetUsersPadaBackup_(resetBackupFile);
   } catch (errResetBackup) {
     if (resetBackupFile && resetBackupFile.setTrashed) {
@@ -3143,7 +3200,9 @@ function sinkronkanSemuaDataDariApp(payload) {
     backupName = "BACKUP_AIR_" + stampBackup;
     var backupCopy = null;
     try {
-      backupCopy = DriveApp.getFileById(ss.getId()).makeCopy(backupName);
+      backupCopy = typeof buatBackupSpreadsheet_ === "function"
+        ? buatBackupSpreadsheet_(ss, backupName, "Manual")
+        : DriveApp.getFileById(ss.getId()).makeCopy(backupName);
       bersihkanSheetUsersPadaBackup_(backupCopy);
     } catch (errBackup) {
       if (backupCopy && backupCopy.setTrashed) {
@@ -3745,21 +3804,38 @@ function bersihkanBackupDriveLama_(maxKeepRecent, dailyRetentionDays) {
     }
   };
 
-  var usedParentFolders = false;
+  var usedAnyFolder = false;
   var searchQuery = "(title contains 'BACKUP_AIR_' or title contains 'BACKUP_HARIAN_AMS_' or title contains 'BACKUP_TUTUP_PERIODE_' or title contains 'BACKUP_MIGRASI_V2_') and trashed = false";
+  var collectFolderFiles = function(folder) {
+    if (!folder) return;
+    usedAnyFolder = true;
+    if (folder.searchFiles) {
+      collectFromIter(folder.searchFiles(searchQuery));
+    } else if (folder.getFiles) {
+      collectFromIter(folder.getFiles());
+    }
+  };
+  try {
+    if (typeof getBanyuBackupFolder_ === "function") {
+      var cats = ["Harian", "Tutup Periode", "Migrasi", "Manual", "Reset"];
+      for (var cIdx = 0; cIdx < cats.length; cIdx++) {
+        try {
+          collectFolderFiles(getBanyuBackupFolder_(cats[cIdx]));
+        } catch (errCatScan) {}
+      }
+    }
+  } catch (errBanyuScan) {}
   try {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     if (ss && ss.getId) {
       var parents = DriveApp.getFileById(ss.getId()).getParents();
       while (parents.hasNext()) {
-        usedParentFolders = true;
-        var folder = parents.next();
-        collectFromIter(folder.searchFiles(searchQuery));
+        collectFolderFiles(parents.next());
       }
     }
   } catch (errParent) {}
 
-  if (!usedParentFolders) {
+  if (!usedAnyFolder && DriveApp.searchFiles) {
     collectFromIter(DriveApp.searchFiles(searchQuery));
   }
 
@@ -4933,10 +5009,11 @@ function shiftMonthKeySheet_(monthKey, deltaMonths) {
   return yOut + "-" + mOut;
 }
 
-function getAllDataCacheKey_(periodeFilter, includeAllHistory) {
+function getAllDataCacheKey_(periodeFilter, includeAllHistory, versionOverride) {
   var cleanKey = String(periodeFilter || "ALL").trim().toUpperCase().replace(/[^A-Z0-9]/g, "_");
   var scopeSuffix = cleanKey === "ALL" ? (includeAllHistory === true ? "_FULL" : "_RECENT") : "";
-  return ALL_DATA_CACHE_PREFIX + getDataVersion_() + "_" + cleanKey + scopeSuffix;
+  var ver = typeof versionOverride === "number" && isFinite(versionOverride) ? versionOverride : getDataVersion_();
+  return ALL_DATA_CACHE_PREFIX + ver + "_" + cleanKey + scopeSuffix;
 }
 
 var ARCHIVED_REPORTS_CACHE_PREFIX = "AIR_ARCHIVED_REPORTS_V1_";
@@ -5337,11 +5414,13 @@ function finalizeAllDataForSession_(payloadResult, session) {
   };
 }
 
-function ambilSemuaData(periodeFilter, session, includeAllHistory) {
+function ambilSemuaData(periodeFilter, session, includeAllHistory, _retryAttempt) {
+  var retryAttempt = _retryAttempt || 0;
   var isNonAdmin = isPetugasSession_(session) || isPencatatSession_(session);
   var effectiveFilter = isNonAdmin ? "" : periodeFilter;
   var effectiveIncludeAll = !isNonAdmin && includeAllHistory === true;
-  var cacheKey = getAllDataCacheKey_(effectiveFilter, effectiveIncludeAll);
+  var startVersion = getDataVersion_();
+  var cacheKey = getAllDataCacheKey_(effectiveFilter, effectiveIncludeAll, startVersion);
   try {
     var cachedJson = readChunkedAllDataCache_(CacheService.getScriptCache(), cacheKey);
     if (cachedJson) {
@@ -5409,11 +5488,26 @@ function ambilSemuaData(periodeFilter, session, includeAllHistory) {
         var hasValidMKini = mKiniRaw !== "" && mKiniRaw !== null && mKiniRaw !== undefined && isFinite(Number(mKiniRaw));
         var isRecorded = hasValidMKini && Number(mKiniRaw) >= mLalu;
         var mKini = hasValidMKini ? Number(mKiniRaw) : mLalu;
-        var mPemakaian = Number(mData[j][4]) || Math.max(0, mKini - mLalu);
-        var mTarif = Number(mData[j][5]) || tarif;
-        var mBiayaAir = Number(mData[j][6]) || (mPemakaian * mTarif);
-        var mTunggakanLalu = Number(mData[j][7]) || 0;
-        var mTotalTagihan = Number(mData[j][8]) || (mBiayaAir + mTunggakanLalu);
+
+        var mPemakaianRaw = mData[j][4];
+        var hasValidMPemakaian = mPemakaianRaw !== "" && mPemakaianRaw !== null && mPemakaianRaw !== undefined && isFinite(Number(mPemakaianRaw));
+        var mPemakaian = hasValidMPemakaian ? Number(mPemakaianRaw) : Math.max(0, mKini - mLalu);
+
+        var mTarifRaw = mData[j][5];
+        var hasValidMTarif = mTarifRaw !== "" && mTarifRaw !== null && mTarifRaw !== undefined && isFinite(Number(mTarifRaw));
+        var mTarif = hasValidMTarif ? Number(mTarifRaw) : tarif;
+
+        var mBiayaAirRaw = mData[j][6];
+        var hasValidMBiayaAir = mBiayaAirRaw !== "" && mBiayaAirRaw !== null && mBiayaAirRaw !== undefined && isFinite(Number(mBiayaAirRaw));
+        var mBiayaAir = hasValidMBiayaAir ? Number(mBiayaAirRaw) : (mPemakaian * mTarif);
+
+        var mTunggakanLaluRaw = mData[j][7];
+        var hasValidMTunggakanLalu = mTunggakanLaluRaw !== "" && mTunggakanLaluRaw !== null && mTunggakanLaluRaw !== undefined && isFinite(Number(mTunggakanLaluRaw));
+        var mTunggakanLalu = hasValidMTunggakanLalu ? Number(mTunggakanLaluRaw) : 0;
+
+        var mTotalTagihanRaw = mData[j][8];
+        var hasValidMTotalTagihan = mTotalTagihanRaw !== "" && mTotalTagihanRaw !== null && mTotalTagihanRaw !== undefined && isFinite(Number(mTotalTagihanRaw));
+        var mTotalTagihan = hasValidMTotalTagihan ? Number(mTotalTagihanRaw) : (mBiayaAir + mTunggakanLalu);
         var mFotoUrl = String(mData[j][10] || "").trim();
 
         var sisaTagihan = 0;
@@ -5453,10 +5547,15 @@ function ambilSemuaData(periodeFilter, session, includeAllHistory) {
   
   var revisionRequests = ambilPengajuanRevisi_(ss);
 
+  var endVersion = getDataVersion_();
+  if (endVersion !== startVersion && retryAttempt < 1) {
+    return ambilSemuaData(periodeFilter, session, includeAllHistory, retryAttempt + 1);
+  }
+
   var payloadResult = {
     status: "success",
     apiVersion: API_VERSION,
-    dataVersion: getDataVersion_(),
+    dataVersion: endVersion,
     settings: settings,
     customers: customers,
     meterRecords: meterRecords,
@@ -5472,10 +5571,12 @@ function ambilSemuaData(periodeFilter, session, includeAllHistory) {
     includeAllHistory: effectiveIncludeAll
   };
 
-  try {
-    var serialized = JSON.stringify(payloadResult);
-    writeChunkedAllDataCache_(CacheService.getScriptCache(), cacheKey, serialized, ALL_DATA_CACHE_TTL);
-  } catch (e) {}
+  if (endVersion === startVersion) {
+    try {
+      var serialized = JSON.stringify(payloadResult);
+      writeChunkedAllDataCache_(CacheService.getScriptCache(), cacheKey, serialized, ALL_DATA_CACHE_TTL);
+    } catch (e) {}
+  }
 
   return finalizeAllDataForSession_(payloadResult, session);
 }

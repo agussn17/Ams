@@ -231,11 +231,15 @@ describe('Backend GAS Integration Suite (10 Pengujian Aktual Setup/Migrasi/Api/C
     expect(saveRes.success).toBe(true);
     expect(saveRes.fotoUrl).toMatch(/^https:\/\/drive\.google\.com\/file\/d\/FILE_\d+\/view$/);
 
-    // Cek file tersimpan di folder FOTO METER AIR / Desember 2026 dengan akses PRIVATE
-    const rootFolder = Array.from(env.driveFolders.values()).find(f => f.name === 'FOTO METER AIR');
+    // Cek file tersimpan di folder BANYU_DATA / FOTO METER / Desember 2026 dengan akses PRIVATE
+    const rootFolder = Array.from(env.driveFolders.values()).find(f => !f.parentId && f.name === 'BANYU_DATA');
     expect(rootFolder).toBeDefined();
+    const fotoRootFolder = Array.from(env.driveFolders.values()).find(
+      f => f.parentId === rootFolder!.id && f.name === 'FOTO METER'
+    );
+    expect(fotoRootFolder).toBeDefined();
     const periodFolder = Array.from(env.driveFolders.values()).find(
-      f => f.parentId === rootFolder!.id && f.name === 'Desember 2026'
+      f => f.parentId === fotoRootFolder!.id && f.name === 'Desember 2026'
     );
     expect(periodFolder).toBeDefined();
     const uploadedFile = Array.from(env.driveFiles.values()).find(f => f.parentFolderId === periodFolder!.id);
@@ -584,6 +588,15 @@ describe('Backend GAS Integration Suite (10 Pengujian Aktual Setup/Migrasi/Api/C
     expect(backupRes.backupName).toMatch(/^BACKUP_HARIAN_AMS_/);
 
     const backupFile = env.driveFiles.get(backupRes.backupId)!;
+    // Pastikan backup harian tersimpan rapi di BANYU_DATA / BACKUP / Harian
+    const banyuRoot = Array.from(env.driveFolders.values()).find(f => !f.parentId && f.name === 'BANYU_DATA');
+    expect(banyuRoot).toBeDefined();
+    const backupRoot = Array.from(env.driveFolders.values()).find(f => f.parentId === banyuRoot!.id && f.name === 'BACKUP');
+    expect(backupRoot).toBeDefined();
+    const harianFolder = Array.from(env.driveFolders.values()).find(f => f.parentId === backupRoot!.id && f.name === 'Harian');
+    expect(harianFolder).toBeDefined();
+    expect(backupFile.parentFolderId).toBe(harianFolder!.id);
+
     const backupSs = env.spreadsheets.get(backupFile.spreadsheetId!)!;
     const backupUsers = backupSs.getSheetByName('USERS')!;
     const passCells = backupUsers.getRange(2, 3, backupUsers.getLastRow() - 1, 1).getValues();
@@ -593,6 +606,153 @@ describe('Backend GAS Integration Suite (10 Pengujian Aktual Setup/Migrasi/Api/C
     }
     // Pastikan password asli pada spreadsheet UTAMA tetap utuh
     expect(String(env.ss.getSheetByName('USERS')!.getRange(2, 3).getValue())).toMatch(/^pbkdf2_rfc2898_sha256\$/);
+  });
+
+  it('11. Integritas Cache & Nilai Nol (Api.gs & Code.gs): tarif=0 utuh, cegah torn-read cache, & sinkronkanSemuaData naikkan versi', () => {
+    const env = createBootstrappedEnv();
+    const adminToken = env.invokePost('login', { username: 'admin', password: 'AdminPass#123' }).token;
+
+    // Tambahkan pelanggan bebas biaya (tarif = 0)
+    const addRes = env.invokePost('addCustomer', { id: 'Z001', nama: 'Warga Bebas Biaya', meterAwal: 10, tunggakan: 0 }, adminToken);
+    expect(addRes.success).toBe(true);
+
+    const sheetInput = env.ss.getSheetByName('INPUT METER')!;
+    const lastRow = sheetInput.getLastRow();
+    // Set Meter Kini = 25, Pemakaian = 15, Tarif = 0, Biaya Air = 0, Tunggakan Lalu = 0, Total Tagihan = 0
+    sheetInput.getRange(lastRow, 4).setValue(25);
+    sheetInput.getRange(lastRow, 5).setValue(15);
+    sheetInput.getRange(lastRow, 6).setValue(0);
+    sheetInput.getRange(lastRow, 7).setValue(0);
+    sheetInput.getRange(lastRow, 8).setValue(0);
+    sheetInput.getRange(lastRow, 9).setValue(0);
+
+    const allDataRes = env.invokePost('getAllData', {}, adminToken);
+    expect(allDataRes.status).toBe('success');
+    const zeroRec = allDataRes.meterRecords.find((m: any) => m.id === 'Z001');
+    expect(zeroRec).toBeDefined();
+    expect(zeroRec.tarif).toBe(0);
+    expect(zeroRec.biayaAir).toBe(0);
+    expect(zeroRec.totalTagihan).toBe(0);
+
+    // Simulasikan perubahan dataVersion di tengah pembacaan -> tidak menaruh torn snapshot di cache lama
+    const startVer = env.ctx.getDataVersion_();
+    const oldCacheKey = env.ctx.getAllDataCacheKey_('', false);
+    const cache = env.ctx.CacheService.getScriptCache();
+    cache.remove(oldCacheKey);
+    cache.remove(oldCacheKey + '_meta');
+
+    let getVerCalls = 0;
+    const origGetDataVer = env.ctx.getDataVersion_;
+    env.ctx.getDataVersion_ = () => {
+      getVerCalls += 1;
+      // Call 1: startVersion, Call 2+: endVersion sudah berubah +1
+      return getVerCalls >= 2 ? startVer + 1 : startVer;
+    };
+    const tornTestRes = env.ctx.ambilSemuaData('', { username: 'admin', role: 'admin' }, false, 1);
+    expect(tornTestRes.status).toBe('success');
+    expect(tornTestRes.dataVersion).toBe(startVer + 1);
+    expect(cache.get(oldCacheKey)).toBeNull();
+    expect(cache.get(oldCacheKey + '_meta')).toBeNull();
+    env.ctx.getDataVersion_ = origGetDataVer;
+
+    // sinkronkanSemuaData() wajib menaikkan dataVersion agar perangkat lain menarik ulang perubahan manual sheet
+    const alerts: string[] = [];
+    const origGetUi = env.ctx.SpreadsheetApp.getUi;
+    env.ctx.SpreadsheetApp.getUi = () => ({
+      ButtonSet: { OK: 'OK' },
+      alert: (title: string, msg?: string) => {
+        alerts.push(`${title}: ${msg || ''}`);
+      }
+    });
+    try {
+      const verBefore = env.ctx.getDataVersion_();
+      env.ctx.sinkronkanSemuaData();
+      const verAfter = env.ctx.getDataVersion_();
+      expect(verAfter).toBe(verBefore + 1);
+      expect(alerts.some(a => a.includes(`v${verAfter}`))).toBe(true);
+    } finally {
+      env.ctx.SpreadsheetApp.getUi = origGetUi;
+    }
+  });
+
+  it('12. Struktur Drive BANYU_DATA, Cache Folder, & Release Lock Sebelum Upload Foto (Code.gs & Api.gs)', () => {
+    const env = createBootstrappedEnv();
+    const { token: adminToken } = env.loginAs('admin', 'AdminPass#123');
+    const { token: petugasToken, user: petugasUser } = env.loginAs('petugas1', 'PetugasPass#123');
+    env.invokePost('addCustomer', { id: 'D001', nama: 'Warga Drive', meterAwal: 5, tunggakan: 0 }, adminToken);
+
+    // Lacak urutan lock vs upload foto Drive
+    const events: string[] = [];
+    const origGetScriptLock = env.ctx.LockService.getScriptLock;
+    env.ctx.LockService.getScriptLock = () => ({
+      waitLock: () => { events.push('waitLock'); },
+      tryLock: () => { events.push('tryLock'); return true; },
+      releaseLock: () => { events.push('releaseLock'); }
+    });
+    const origSimpanFoto = env.ctx.simpanFotoMeterKeDrive;
+    env.ctx.simpanFotoMeterKeDrive = (...args: any[]) => {
+      events.push('uploadDrive');
+      return origSimpanFoto(...args);
+    };
+
+    const res = env.invokePost('saveMeter', {
+      id: 'D001',
+      meterKini: 12,
+      periode: 'Desember 2026',
+      fotoMeter: VALID_PNG_DATA_URL,
+      actionId: 'MTR-DRV-LOCK-01'
+    }, petugasToken);
+    expect(res.success).toBe(true);
+    expect(res.fotoUrl).toMatch(/^https:\/\/drive\.google\.com\/file\/d\/FILE_\d+\/view$/);
+
+    // Upload Drive harus terjadi SETELAH releaseLock pertama dan SEBELUM tryLock kedua
+    const firstReleaseIdx = events.indexOf('releaseLock');
+    const uploadIdx = events.indexOf('uploadDrive');
+    const attachTryLockIdx = events.indexOf('tryLock');
+    expect(firstReleaseIdx).toBeGreaterThan(-1);
+    expect(uploadIdx).toBeGreaterThan(firstReleaseIdx);
+    expect(attachTryLockIdx).toBeGreaterThan(uploadIdx);
+    expect(events[events.length - 1]).toBe('releaseLock');
+
+    env.ctx.LockService.getScriptLock = origGetScriptLock;
+    env.ctx.simpanFotoMeterKeDrive = origSimpanFoto;
+
+    // Verifikasi folder ID tersimpan di PropertiesService (cache lintas eksekusi)
+    expect(env.ctx.PropertiesService.getScriptProperties().getProperty('BANYU_DRV_ROOT')).toBeTruthy();
+    expect(env.ctx.PropertiesService.getScriptProperties().getProperty('BANYU_DRV_FOTO_ROOT')).toBeTruthy();
+
+    // Simulasikan file lama berantakan: folder legacy FOTO METER AIR/Desember 2026 & backup lepas di folder spreadsheet
+    const mainFile = env.driveFiles.get(env.ss.id)!;
+    const oldParentFolder = env.ctx.DriveApp.createFolder('MyDriveRoot');
+    mainFile.moveTo(oldParentFolder);
+    const looseBackup = env.ctx.DriveApp.getFileById(env.ss.id).makeCopy('BACKUP_MIGRASI_V2_20261201-010203', oldParentFolder);
+    const legacyFotoRoot = env.ctx.DriveApp.createFolder('FOTO METER AIR');
+    const legacyPeriod = legacyFotoRoot.createFolder('Desember 2026');
+    const legacyPhotoFile = legacyPeriod.createFile(
+      env.ctx.Utilities.newBlob(Array.from(VALID_PNG_BYTES), 'image/png', 'OLD_FOTO.png')
+    );
+    const oldPhotoId = legacyPhotoFile.getId();
+
+    const rapikanRes = env.ctx.rapikanFolderDriveBanyu();
+    expect(rapikanRes.success).toBe(true);
+    expect(rapikanRes.movedBackups).toBe(1);
+    expect(rapikanRes.movedPhotos).toBe(1);
+
+    const banyuRoot = Array.from(env.driveFolders.values()).find(f => !f.parentId && f.name === 'BANYU_DATA')!;
+    const backupRoot = Array.from(env.driveFolders.values()).find(f => f.parentId === banyuRoot.id && f.name === 'BACKUP')!;
+    const migrasiFolder = Array.from(env.driveFolders.values()).find(f => f.parentId === backupRoot.id && f.name === 'Migrasi')!;
+    const fotoRoot = Array.from(env.driveFolders.values()).find(f => f.parentId === banyuRoot.id && f.name === 'FOTO METER')!;
+    const newPeriodFolder = Array.from(env.driveFolders.values()).find(f => f.parentId === fotoRoot.id && f.name === 'Desember 2026')!;
+
+    expect(looseBackup.parentFolderId).toBe(migrasiFolder.id);
+    expect(legacyPhotoFile.getId()).toBe(oldPhotoId);
+    expect(legacyPhotoFile.parentFolderId).toBe(newPeriodFolder.id);
+    expect(legacyFotoRoot.isTrashed()).toBe(true);
+
+    // Pastikan foto baru tetap bisa diambil lewat ambilFotoMeterApi_
+    const fetched = env.ctx.ambilFotoMeterApi_(res.fotoUrl, petugasUser);
+    expect(fetched.success).toBe(true);
+    expect(fetched.dataUrl).toBe(VALID_PNG_DATA_URL);
   });
 });
 

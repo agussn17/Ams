@@ -1,7 +1,5 @@
 import { lazy, useState, useEffect, useCallback, useRef, Suspense } from 'react';
-import {
-  Customer, MeterRecord, PaymentTransaction, SystemSettings, GoogleSyncConfig
-} from './types';
+import { PaymentTransaction, GoogleSyncConfig } from './types';
 
 import { Header } from './components/Header';
 import { AppMainContent } from './components/AppMainContent';
@@ -40,7 +38,7 @@ import { isValidGasWebAppUrl } from './utils/formatters';
 import {
   REQUIRED_API_VERSION, setWritesBlockedByApiVersion
 } from './utils/offlineSync';
-import { isOfflinePhotoRef } from './utils/offlinePhotoStore';
+
 import { CheckCircle2, Clock } from 'lucide-react';
 
 

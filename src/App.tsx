@@ -26,6 +26,7 @@ import { useOfflineQueueActions } from './hooks/useOfflineQueueActions';
 import { useSessionActions } from './hooks/useSessionActions';
 import { useCloudSyncActions } from './hooks/useCloudSyncActions';
 import { useRemoteUsersRefresh } from './hooks/useRemoteUsersRefresh';
+import { useOfflineRuntimeLifecycle } from './hooks/useOfflineRuntimeLifecycle';
 import { Navigation } from './components/Navigation';
 import { LoginView } from './components/LoginView';
 const ReceiptModal = lazy(() => import('./components/modals/ReceiptModal').then(m => ({ default: m.ReceiptModal })));
@@ -39,18 +40,13 @@ import { periodNameToKey } from './utils/periodReports';
 import { formatPeriode, formatTanggal, isValidGasWebAppUrl } from './utils/formatters';
 
 import {
-  setOfflineContext,
-  hasInflightActions,
-  getPendingOfflineCountForCurrentUser, getDeadLetterCountForCurrentUser,
-  getUnownedOfflineQueueCount, isOfflinePhotoRefReferenced,
-  readQueueAndDeadLetterPhotoRefsSafe,
+  isOfflinePhotoRefReferenced,
   REQUIRED_API_VERSION, setWritesBlockedByApiVersion
 } from './utils/offlineSync';
-import { clearPrivatePhotoCache } from './utils/photoLoader';
 import { deleteOfflineMeterPhoto, isOfflinePhotoRef } from './utils/offlinePhotoStore';
 import { CheckCircle2, Clock } from 'lucide-react';
 
-import { shouldDeleteOrphanPhotoAfterRollback, reconcileBalancesByCustomerAuthority } from './utils/appStateHelpers';
+import { reconcileBalancesByCustomerAuthority } from './utils/appStateHelpers';
 
 export * from './utils/appStateHelpers';
 
@@ -350,55 +346,13 @@ export default function App() {
 
 
 
-  const handleServerDataVersion = useCallback((version: number) => {
-    if (Number.isFinite(version)) {
-      if (serverDataVersionRef.current === null || version >= serverDataVersionRef.current) {
-        serverDataVersionRef.current = version;
-      }
-    }
-  }, []);
-
-  useEffect(() => {
-    setOfflineContext({
-      username: currentUser?.username,
-      periode: settings.periodeAktif,
-      onDataVersion: handleServerDataVersion,
-      getActivePhotoRefs: () =>
-        meterRecordsRef.current
-          .map(m => m.fotoMeter)
-          .filter((ref): ref is string => typeof ref === 'string' && isOfflinePhotoRef(ref))
-    });
-    setPendingSyncCount(getPendingOfflineCountForCurrentUser());
-    setDeadLetterCount(getDeadLetterCountForCurrentUser());
-    setUnownedQueueCount(getUnownedOfflineQueueCount());
-    if (!currentUser?.token) clearPrivatePhotoCache();
-  }, [currentUser?.username, currentUser?.token, settings.periodeAktif, handleServerDataVersion]);
-
-  useEffect(() => {
-    const pending = pendingOrphanPhotoCleanupsRef.current;
-    if (pending.size === 0) return;
-    if (hasInflightActions()) return;
-    const refRead = readQueueAndDeadLetterPhotoRefsSafe();
-    if (!refRead) return;
-    const entries = Array.from(pending.entries());
-    pending.clear();
-    for (const [candidateRef, meta] of entries) {
-      if (
-        shouldDeleteOrphanPhotoAfterRollback({
-          candidateRef,
-          oldFotoRef: meta.oldFotoRef,
-          status: meta.status,
-          postRollbackMeters: meterRecords,
-          queueFotoRefs: refRead.queueFotoRefs,
-          deadLetterFotoRefs: refRead.deadLetterFotoRefs,
-          hasInflight: false,
-          queueReadOk: true
-        })
-      ) {
-        void deleteOfflineMeterPhoto(candidateRef);
-      }
-    }
-  }, [meterRecords]);
+  useOfflineRuntimeLifecycle({
+    appState,
+    currentUser,
+    activePeriod: settings.periodeAktif,
+    meterRecords,
+    serverDataVersionRef
+  });
 
   const requestConfirmRef = useRef(requestConfirm);
   requestConfirmRef.current = requestConfirm;

@@ -1,7 +1,7 @@
 import { lazy, useState, useEffect, useCallback, useRef, Suspense } from 'react';
 import {
   Customer, MeterRecord, PaymentTransaction, SystemSettings, GoogleSyncConfig,
-  MeterRevisionLog, PaymentRevisionLog, ArchivedPeriodReport, CheckpointSnapshot,
+  ArchivedPeriodReport, CheckpointSnapshot,
   AppUser, AuthSessionUser, RevisionRequest
 } from './types';
 import {
@@ -22,8 +22,8 @@ const CashReconciliationModal = lazy(() => import('./components/modals/CashRecon
 const SyncModal = lazy(() => import('./components/modals/SyncModal').then(m => ({ default: m.SyncModal })));
 import { ConfirmModal } from './components/modals/ConfirmModal';
 import { ToastNotification } from './components/modals/ToastNotification';
-import { createSnapshotFromState, filterTransactionsByPeriod, getTxMonthKey, periodNameToKey } from './utils/periodReports';
-import { formatPeriode, formatTanggal, formatRupiah, formatNumber, isValidGasWebAppUrl } from './utils/formatters';
+import { createSnapshotFromState, filterTransactionsByPeriod, periodNameToKey } from './utils/periodReports';
+import { formatPeriode, formatTanggal, formatRupiah, isValidGasWebAppUrl } from './utils/formatters';
 import { normalizeUserRole, verifyLocalUserPassword } from './utils/auth';
 import {
   sendOrQueueActionWithResult, flushOfflineActions, setOfflineContext, hasPendingOfflineActions,
@@ -41,12 +41,10 @@ import { clearPrivatePhotoCache } from './utils/photoLoader';
 import {
   clearAllOfflineMeterPhotos,
   deleteOfflineMeterPhoto,
-  isOfflinePhotoRef,
-  saveOfflineMeterPhoto
-} from './utils/offlinePhotoStore';
+  isOfflinePhotoRef } from './utils/offlinePhotoStore';
 import { AlertTriangle, CheckCircle2, Clock, RefreshCw } from 'lucide-react';
 
-import { STORAGE_KEY_SETTINGS, STORAGE_KEY_CUSTOMERS, STORAGE_KEY_METERS, STORAGE_KEY_TRANSACTIONS, STORAGE_KEY_SYNC, STORAGE_KEY_PERIOD_REPORTS, STORAGE_KEY_CHECKPOINT, STORAGE_KEY_CURRENT_USER, STORAGE_KEY_USERS, STORAGE_KEY_REVISION_REQUESTS, safeSetLocalStorage, FETCH_TIMEOUT_MS, fetchWithTimeout, fetchJsonWithTimeout, PERSISTED_SESSION_TTL_MS, USERS_FETCH_COOLDOWN_MS, serializePersistedSession, parsePersistedSession, persistSessionEnvelopeForUser, isSameActiveAsyncSession, resolveTargetedRollbackStatus, restoreUnrecordedTariffSnapshots, restoreSingleEntityInList, restoreTransactionSnapshotInList, applyAtomicPaymentMutationRollback, canSafePullAfterSkippedRollback, isPullApplySafe, shouldDeleteOrphanPhotoAfterRollback, resolveAdminWriteFeedback, mergeRemoteUsersList, shouldRollbackOptimisticPayment, removeOptimisticTransactionById, rollbackMeterRecordPaymentDelta, registerInFlightPayment, releaseInFlightPayment, releasePendingOptimisticPayment, isPaymentTxInFlight, getUncommittedPaidDeltaForCustomer, computeRevisedMeterBilling, rollbackCustomerPaymentDeltaClamped, applySequentialMeterRevision, applySequentialPaymentRevision, applySequentialPaymentCancel, resolveSaveMeterCommitAllowed, applySafeSaveMeterRollback, reconcileBalancesByCustomerAuthority, applySequentialMeterReset } from './utils/appStateHelpers';
+import { STORAGE_KEY_SETTINGS, STORAGE_KEY_CUSTOMERS, STORAGE_KEY_METERS, STORAGE_KEY_TRANSACTIONS, STORAGE_KEY_SYNC, STORAGE_KEY_PERIOD_REPORTS, STORAGE_KEY_CHECKPOINT, STORAGE_KEY_CURRENT_USER, STORAGE_KEY_USERS, STORAGE_KEY_REVISION_REQUESTS, safeSetLocalStorage, FETCH_TIMEOUT_MS, fetchWithTimeout, fetchJsonWithTimeout, PERSISTED_SESSION_TTL_MS, USERS_FETCH_COOLDOWN_MS, serializePersistedSession, parsePersistedSession, persistSessionEnvelopeForUser, isSameActiveAsyncSession, resolveTargetedRollbackStatus, restoreUnrecordedTariffSnapshots, isPullApplySafe, shouldDeleteOrphanPhotoAfterRollback, resolveAdminWriteFeedback, mergeRemoteUsersList, removeOptimisticTransactionById, reconcileBalancesByCustomerAuthority } from './utils/appStateHelpers';
 import type { UnrecordedTariffSnapshot, PendingOptimisticPayment } from './utils/appStateHelpers';
 export * from './utils/appStateHelpers';
 

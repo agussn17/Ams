@@ -10,7 +10,9 @@ import type {
   PaymentTransaction,
   SystemSettings,
   GoogleSyncConfig,
-  AuthSessionUser
+  AuthSessionUser,
+  MeterRevisionLog,
+  PaymentRevisionLog
 } from '../types';
 import type { ToastType } from '../components/modals/ToastNotification';
 import type { BalanceDraftState, PendingOptimisticPayment } from '../utils/appStateHelpers';
@@ -37,13 +39,13 @@ import {
   applySequentialMeterReset,
   applySequentialPaymentRevision,
   applySequentialPaymentCancel,
-  isPaymentTxInFlight
+  isPaymentTxInFlight,
+  isSameActiveAsyncSession
 } from '../utils/appStateHelpers';
 import { getTxMonthKey, periodNameToKey } from '../utils/periodReports';
 import { formatPeriode, formatTanggal, formatRupiah, formatNumber } from '../utils/formatters';
-import { sendOrQueueActionWithResult, hasPendingOfflineActions, hasInflightActions } from '../utils/offlineSync';
+import { sendOrQueueActionWithResult, hasPendingOfflineActions, hasInflightActions, isOfflinePhotoRefReferenced } from '../utils/offlineSync';
 import {
-  isOfflinePhotoRefReferenced,
   deleteOfflineMeterPhoto,
   isOfflinePhotoRef,
   saveOfflineMeterPhoto
@@ -53,11 +55,6 @@ interface PullLatestDataOptions {
   force?: boolean;
   silent?: boolean;
   urlOverride?: string;
-}
-
-interface BillingActionOptions {
-  skipRemote?: boolean;
-  silent?: boolean;
 }
 
 export interface BillingActionsOptions {
@@ -1471,9 +1468,7 @@ export function useBillingActions(options: BillingActionsOptions) {
     );
   };
   return {
-    executeSaveMeter,
     handleSaveMeter,
-    executeProcessPayment,
     handleProcessPayment,
     executeReviseMeter,
     handleReviseMeter,

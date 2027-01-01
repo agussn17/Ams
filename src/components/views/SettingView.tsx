@@ -438,7 +438,152 @@ export const SettingView: React.FC<SettingViewProps> = ({
             )}
           </div>
           {!isInstalled && !canInstall && showManualInstallGuide && (
-            <SettingsGoogleAppsScriptSection
+            <div className="p-3.5 rounded-xl bg-slate-950 border border-cyan-500/30 text-xs text-slate-300 space-y-1.5">
+              <p className="font-semibold text-cyan-300">Pasang ke Layar Utama (Manual)</p>
+              <p>Android (Chrome): ketuk menu titik tiga (⋮) di pojok kanan atas, lalu pilih <span className="font-semibold text-white">Instal aplikasi</span> atau <span className="font-semibold text-white">Tambahkan ke layar utama</span>.</p>
+              <p>iPhone / iPad (Safari): ketuk tombol <span className="font-semibold text-white">Bagikan</span>, lalu pilih <span className="font-semibold text-white">Tambah ke Layar Utama</span>.</p>
+            </div>
+          )}
+        </div>
+
+        {changePasswordModal}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Page Header */}
+      <div className="bg-slate-900 border border-slate-800 p-4 sm:p-5 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg sm:text-xl font-bold text-white flex items-center gap-2">
+            <Settings className="w-5 h-5 text-cyan-400" />
+            <span>Pengaturan &amp; Manajemen Sistem</span>
+          </h2>
+          <p className="text-xs text-slate-400 mt-1">
+            Kelola tarif air, profil usaha, akun pengguna, pergantian periode bulanan, sinkronisasi, dan cadangan data.
+          </p>
+        </div>
+
+        {currentUser && onChangeOwnPassword && (
+          <button
+            type="button"
+            onClick={openChangePwModal}
+            className="self-start sm:self-auto px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-cyan-600/20 hover:border-cyan-500/40 text-cyan-300 border border-slate-700 text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <KeyRound className="w-4 h-4" />
+            <span>Ganti Password Saya</span>
+          </button>
+        )}
+      </div>
+
+      <nav className="grid grid-cols-3 gap-2 md:hidden" aria-label="Bagian pengaturan">
+        {([
+          ['operational', 'Operasional'],
+          ['business', 'Usaha & Akun'],
+          ['system', 'Sistem & Backup']
+        ] as const).map(([section, label]) => (
+          <button
+            key={section}
+            type="button"
+            onClick={() => setActiveMobileSection(section)}
+            aria-pressed={activeMobileSection === section}
+            className={`rounded-full border px-2 py-2 text-[11px] font-semibold transition-colors cursor-pointer ${
+              activeMobileSection === section
+                ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
+                : 'bg-slate-900 border-slate-800 text-slate-400'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
+
+      <SettingsOperationalActions
+        activeMobileSection={activeMobileSection}
+        isAdmin={isAdmin}
+        activePeriod={formattedActivePeriode}
+        syncConfig={syncConfig}
+        onOpenSyncModal={onOpenSyncModal}
+        onOpenRollover={onOpenRollover}
+        onOpenGuide={onOpenGuide}
+        onOpenHistory={onOpenHistory}
+        onOpenAuditLog={onOpenAuditLog}
+        canInstall={canInstall}
+        isInstalled={isInstalled}
+        onPromptInstall={() => {
+          void promptInstall();
+        }}
+        showManualInstallGuide={showManualInstallGuide}
+        onToggleManualInstallGuide={() => setShowManualInstallGuide(prev => !prev)}
+      />
+
+      {/* Main 2-Column Content */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
+        <SettingsBusinessSection
+          isVisibleOnMobile={activeMobileSection === 'business'}
+          isOpen={isBusinessAccordionOpen}
+          onToggle={() => setIsBusinessAccordionOpen(prev => !prev)}
+          currentTariff={settings.tarifDefault}
+          formSettings={formSettings}
+          onFormFieldChange={(field, value) => setFormSettings({ ...formSettings, [field]: value })}
+          activePeriod={formattedActivePeriode}
+          tariffInput={tarifInput}
+          onTariffInputChange={setTarifInput}
+          surgeLimitInput={batasLonjakanInput}
+          onSurgeLimitInputChange={setBatasLonjakanInput}
+          reconciliationLimitInput={batasSelisihInput}
+          onReconciliationLimitInputChange={setBatasSelisihInput}
+          changeReason={changeReason}
+          onChangeReason={(value) => {
+            setChangeReason(value);
+            if (settingsError) setSettingsError('');
+          }}
+          settingsError={settingsError}
+          savedSuccess={savedSuccess}
+          onSave={handleSave}
+        />
+
+        {/* Kolom Kanan: Manajemen Pengguna + Backup JSON + Google Apps Script */}
+        <div className="contents md:block md:space-y-6">
+          <SettingsUserManagementSection
+            currentUser={currentUser}
+            users={users}
+            syncConfig={syncConfig}
+            activeMobileSection={activeMobileSection}
+            onAddUser={onAddUser}
+            onUpdateUser={onUpdateUser}
+            onDeleteUser={onDeleteUser}
+            onForceLogoutUser={onForceLogoutUser}
+            onRefreshUsers={onRefreshUsers}
+            onOpenChangePassword={onChangeOwnPassword ? openChangePwModal : undefined}
+            onRequestConfirm={onRequestConfirm}
+            onShowToast={onShowToast}
+          />
+          <SettingsBackupSection
+            isVisibleOnMobile={activeMobileSection === 'system'}
+            isOpen={isBackupAccordionOpen}
+            onToggle={() => setIsBackupAccordionOpen(prev => !prev)}
+            activePeriod={formattedActivePeriode}
+            customerCount={customers.length}
+            recordedMeterCount={recordedMeterCount}
+            totalCash={totalKasTerkini}
+            archiveCount={periodReports.length}
+            includeSyncUrl={includeSyncUrlInExport}
+            onIncludeSyncUrlChange={setIncludeSyncUrlInExport}
+            onExportJson={() => onExportJson(includeSyncUrlInExport)}
+            onImportFileChange={handleFileChange}
+            onOpenResetModal={() => {
+              setResetConfirmText('');
+              setResetAdminPassword('');
+              setShowResetPassword(false);
+              setResetError(null);
+              setIsResettingData(false);
+              setIsResetModalOpen(true);
+            }}
+          />
+
+          <SettingsGoogleAppsScriptSection
             isVisibleOnMobile={activeMobileSection === 'system'}
             syncConfig={syncConfig}
             onUpdateSyncConfig={onUpdateSyncConfig}

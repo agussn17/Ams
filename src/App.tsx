@@ -50,7 +50,7 @@ import { clearPrivatePhotoCache } from './utils/photoLoader';
 import { deleteOfflineMeterPhoto, isOfflinePhotoRef } from './utils/offlinePhotoStore';
 import { CheckCircle2, Clock } from 'lucide-react';
 
-import { FETCH_TIMEOUT_MS, fetchJsonWithTimeout, USERS_FETCH_COOLDOWN_MS, isSameActiveAsyncSession, shouldDeleteOrphanPhotoAfterRollback, mergeRemoteUsersList, reconcileBalancesByCustomerAuthority } from './utils/appStateHelpers';
+import { shouldDeleteOrphanPhotoAfterRollback, reconcileBalancesByCustomerAuthority } from './utils/appStateHelpers';
 
 export * from './utils/appStateHelpers';
 

@@ -29,19 +29,19 @@ export function useAuthenticatedViewPrefetch(
         }
       }
       const loaders: Array<() => Promise<unknown>> = [
-        () => import('./components/views/DataPelangganView'),
-        () => import('./components/views/InputMeterView'),
-        () => import('./components/views/LaporanView'),
-        () => import('./components/views/SettingView')
+        () => import('../components/views/DataPelangganView'),
+        () => import('../components/views/InputMeterView'),
+        () => import('../components/views/LaporanView'),
+        () => import('../components/views/SettingView')
       ];
       if (authenticatedRole !== 'pencatat') {
-        loaders.push(() => import('./components/views/PembayaranView'));
+        loaders.push(() => import('../components/views/PembayaranView'));
       }
       if (authenticatedRole === 'admin') {
         loaders.push(
-          () => import('./components/views/RiwayatPembayaranView'),
-          () => import('./components/views/AuditLogView'),
-          () => import('./components/views/AppsScriptHubView')
+          () => import('../components/views/RiwayatPembayaranView'),
+          () => import('../components/views/AuditLogView'),
+          () => import('../components/views/AppsScriptHubView')
         );
       }
       loaders.forEach(load => {

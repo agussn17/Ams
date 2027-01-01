@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 
-const GAS_FILES = ['Setup.gs', 'Migrasi.gs', 'Code.gs', 'Api.gs'] as const;
+const GAS_FILES = ['Setup.gs', 'SheetProtection.gs', 'Migrasi.gs', 'Code.gs', 'Api.gs', 'ApiRouting.gs'] as const;
 
 export interface MockProtection {
   warningOnly: boolean;

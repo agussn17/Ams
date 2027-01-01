@@ -23,7 +23,6 @@ export function useMeterActions(options: BillingActionsOptions) {
     setCustomers,
     meterRecords,
     setMeterRecords,
-    transactions,
     syncConfig,
     currentUser,
     pendingBalanceDraftRef,

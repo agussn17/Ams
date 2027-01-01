@@ -45,7 +45,7 @@ import {
 import { AlertTriangle, CheckCircle2, Clock, RefreshCw } from 'lucide-react';
 
 import { STORAGE_KEY_SETTINGS, STORAGE_KEY_CUSTOMERS, STORAGE_KEY_METERS, STORAGE_KEY_TRANSACTIONS, STORAGE_KEY_SYNC, STORAGE_KEY_PERIOD_REPORTS, STORAGE_KEY_CHECKPOINT, STORAGE_KEY_CURRENT_USER, STORAGE_KEY_USERS, STORAGE_KEY_REVISION_REQUESTS, safeSetLocalStorage, FETCH_TIMEOUT_MS, fetchWithTimeout, fetchJsonWithTimeout, PERSISTED_SESSION_TTL_MS, USERS_FETCH_COOLDOWN_MS, serializePersistedSession, parsePersistedSession, persistSessionEnvelopeForUser, isSameActiveAsyncSession, resolveTargetedRollbackStatus, restoreUnrecordedTariffSnapshots, isPullApplySafe, shouldDeleteOrphanPhotoAfterRollback, resolveAdminWriteFeedback, mergeRemoteUsersList, removeOptimisticTransactionById, reconcileBalancesByCustomerAuthority } from './utils/appStateHelpers';
-import type { UnrecordedTariffSnapshot, PendingOptimisticPayment } from './utils/appStateHelpers';
+import type { UnrecordedTariffSnapshot } from './utils/appStateHelpers';
 export * from './utils/appStateHelpers';
 
 import { useAppState } from './hooks/useAppState';
@@ -1776,9 +1776,7 @@ export default function App() {
   });
 
   const {
-    executeSaveMeter,
     handleSaveMeter,
-    executeProcessPayment,
     handleProcessPayment,
     executeReviseMeter,
     handleReviseMeter,

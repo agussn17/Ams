@@ -8,7 +8,6 @@ import { Customer, MeterRecord, PaymentTransaction, RevisionRequest, SystemSetti
 import {
   formatPeriode,
   formatTanggal,
-  formatRupiah,
   generateWhatsAppMessage,
   isRevisionLogMethod,
   resolveMeterTarif,

@@ -1,5 +1,5 @@
 import { useCallback, useEffect } from 'react';
-import type { MutableRefObject } from 'react';
+import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import type { AuthSessionUser } from '../types';
 import type { useAppState } from './useAppState';
 import {
@@ -41,6 +41,8 @@ interface UseSessionActionsOptions {
   serverDataVersionRef: MutableRefObject<number | null>;
   pendingVersionPullRef: MutableRefObject<boolean>;
   lastPullTimestampRef: MutableRefObject<number>;
+  setHasAllHistoryLoaded: Dispatch<SetStateAction<boolean>>;
+  setHasOlderHistory: Dispatch<SetStateAction<boolean>>;
 }
 
 export function useSessionActions({
@@ -49,7 +51,9 @@ export function useSessionActions({
   requestConfirmRef,
   serverDataVersionRef,
   pendingVersionPullRef,
-  lastPullTimestampRef
+  lastPullTimestampRef,
+  setHasAllHistoryLoaded,
+  setHasOlderHistory
 }: UseSessionActionsOptions) {
   const performSessionExit = useCallback(() => {
     const activeUrl = (appState.syncConfig.webAppUrl || '').trim();
@@ -95,8 +99,8 @@ export function useSessionActions({
     appState.sessionMetaRef.current = null;
     appState.latestSettingsOpRef.current = null;
     appState.latestBulkCustomerOpRef.current = null;
-    appState.setHasAllHistoryLoaded(false);
-    appState.setHasOlderHistory(false);
+    setHasAllHistoryLoaded(false);
+    setHasOlderHistory(false);
     appState.setCurrentUser(null);
     // AMS-10: pertahankan verifier login offline (STORAGE_KEY_USERS, batas 7 hari di LoginView)
     // saat sesi berakhir atau logout agar petugas di lapangan tetap bisa masuk saat offline.

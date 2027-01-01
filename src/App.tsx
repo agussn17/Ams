@@ -635,7 +635,9 @@ export default function App() {
     requestConfirmRef,
     serverDataVersionRef,
     pendingVersionPullRef,
-    lastPullTimestampRef
+    lastPullTimestampRef,
+    setHasAllHistoryLoaded,
+    setHasOlderHistory
   });
 
   useEffect(() => {

@@ -12,7 +12,6 @@ import {
   formatPeriode,
   formatTanggal,
   formatRupiah,
-  formatNumber,
   generateWhatsAppMessage,
   isRevisionLogMethod,
   resolveMeterTarif,

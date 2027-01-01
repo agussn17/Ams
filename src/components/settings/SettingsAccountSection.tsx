@@ -1,5 +1,5 @@
 import React from 'react';
-import { Download, LogOut, ShieldCheck } from 'lucide-react';
+import { Download, KeyRound, LogOut, ShieldCheck } from 'lucide-react';
 import type { AuthSessionUser } from '../../types';
 
 interface SettingsAccountSectionProps {

@@ -24,6 +24,7 @@ import { useCloudSyncActions } from './hooks/useCloudSyncActions';
 import { useRemoteUsersRefresh } from './hooks/useRemoteUsersRefresh';
 import { useOfflineRuntimeLifecycle } from './hooks/useOfflineRuntimeLifecycle';
 import { useSyncedDataActions } from './hooks/useSyncedDataActions';
+import { useAppWriteGuards } from './hooks/useAppWriteGuards';
 import { Navigation } from './components/Navigation';
 import { LoginView } from './components/LoginView';
 const ReceiptModal = lazy(() => import('./components/modals/ReceiptModal').then(m => ({ default: m.ReceiptModal })));
@@ -244,34 +245,14 @@ export default function App() {
 
   const isAdmin = currentUser?.role === 'admin';
 
-  const requireAdminAction = (actionLabel = 'tindakan ini'): boolean => {
-    if (!isAdmin) { showToast(`Akses ditolak. Hanya Admin yang dapat menjalankan ${actionLabel}.`, 'error', 'Hak Akses Terbatas'); return false; }
-    return true;
-  };
-  const requireWritableBackend = (actionLabel = 'menyimpan perubahan'): boolean => {
-    if (isBackendOutdated) {
-      showToast(
-        `Backend Apps Script perlu diperbarui ke versi terbaru (v${REQUIRED_API_VERSION}) sebelum ${actionLabel}.`,
-        'error',
-        'Versi Backend Kedaluwarsa'
-      );
-      return false;
-    }
-    const cleanUrl = (syncConfig.webAppUrl || '').trim();
-    const isCurrentlyOnline = typeof navigator === 'undefined' || navigator.onLine;
-    // COMPAT-001: fail-closed saat online dan versi backend belum terverifikasi kompatibel.
-    if (isValidGasWebAppUrl(cleanUrl) && isCurrentlyOnline && backendApiVersionRef.current === null) {
-      showToast(
-        `Versi backend Apps Script belum terverifikasi. Periksa koneksi lalu tunggu pemeriksaan versi selesai sebelum ${actionLabel}.`,
-        'warning',
-        'Memeriksa Versi Backend'
-      );
-      void checkBackendVersion(cleanUrl);
-      return false;
-    }
-    return true;
-  };
-
+  const { requireAdminAction, requireWritableBackend } = useAppWriteGuards({
+    isAdmin,
+    isBackendOutdated,
+    webAppUrl: syncConfig.webAppUrl,
+    backendApiVersionRef,
+    checkBackendVersion,
+    showToast
+  });
 
 
   useOfflineRuntimeLifecycle({

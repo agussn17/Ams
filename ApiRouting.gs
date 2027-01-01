@@ -177,67 +177,8 @@ function doPost(e) {
     }
   }
 
-  // Layani getVersion terautentikasi SEBELUM LockService agar polling ringan tidak menghambat aksi tulis
-  if (action === "getVersion") {
-    var authVerFast = requireAuth(token, null, true, preSessionLookup);
-    var verRes = authVerFast.ok
-      ? { success: true, status: "success", dataVersion: getDataVersion_(), apiVersion: API_VERSION }
-      : authVerFast.response;
-    return ContentService.createTextOutput(JSON.stringify(verRes))
-      .setMimeType(ContentService.MimeType.JSON);
-  }
-
-  // Layani getPhoto terautentikasi SEBELUM LockService agar pembacaan foto tidak menghambat aksi tulis
-  if (action === "getPhoto") {
-    var authPhoto = requireAuth(token, null, true, preSessionLookup);
-    var photoRes = authPhoto.ok
-      ? ambilFotoMeterApi_(data.fileId || data.ref || data.id, authPhoto.session)
-      : authPhoto.response;
-    return ContentService.createTextOutput(JSON.stringify(photoRes))
-      .setMimeType(ContentService.MimeType.JSON);
-  }
-
-  // Layani getAuditLogs khusus Admin terautentikasi SEBELUM LockService agar pembacaan audit tidak menghambat aksi tulis
-  if (action === "getAuditLogs") {
-    var authAudit = requireAuth(token, "admin", true, preSessionLookup);
-    var auditRes = authAudit.ok
-      ? ambilAuditLogsApi_(data)
-      : authAudit.response;
-    return ContentService.createTextOutput(JSON.stringify(auditRes))
-      .setMimeType(ContentService.MimeType.JSON);
-  }
-
-  // Layani getAllData terautentikasi SEBELUM LockService agar pembacaan data tidak menahan aksi tulis
-  if (action === "getAllData") {
-    var authAllFast = requireAuth(token, null, true, preSessionLookup);
-    var allDataRes = authAllFast.ok
-      ? ambilSemuaData(data.periode || "", authAllFast.session, data.includeAllHistory === true)
-      : authAllFast.response;
-    return ContentService.createTextOutput(JSON.stringify(allDataRes))
-      .setMimeType(ContentService.MimeType.JSON);
-  }
-
-  // Layani endpoint baca-saja terautentikasi (getUsers, getArchivedReports, getTransactions) SEBELUM LockService
-  if (action === "getUsers") {
-    var authUsersFast = requireAuth(token, "admin", true, preSessionLookup);
-    var usersRes = authUsersFast.ok ? ambilDaftarUsers() : authUsersFast.response;
-    return ContentService.createTextOutput(JSON.stringify(usersRes))
-      .setMimeType(ContentService.MimeType.JSON);
-  }
-  if (action === "getArchivedReports") {
-    var authArchFast = requireAuth(token, "admin", true, preSessionLookup);
-    var archRes = authArchFast.ok ? ambilArchivedReportsApi_() : authArchFast.response;
-    return ContentService.createTextOutput(JSON.stringify(archRes))
-      .setMimeType(ContentService.MimeType.JSON);
-  }
-  if (action === "getTransactions") {
-    var authTxFast = requireAuth(token, null, true, preSessionLookup);
-    var txRes = authTxFast.ok
-      ? ambilTransaksiPerBulan(data.periode || "", authTxFast.session)
-      : authTxFast.response;
-    return ContentService.createTextOutput(JSON.stringify(txRes))
-      .setMimeType(ContentService.MimeType.JSON);
-  }
+  var preLockReadResponse = handlePreLockReadApiAction_(action, data, token, preSessionLookup);
+  if (preLockReadResponse) return preLockReadResponse;
 
   var lock = LockService.getScriptLock();
   var lockHeld = false;

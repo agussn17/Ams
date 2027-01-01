@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Settings,
   KeyRound,
@@ -19,6 +19,7 @@ import { filterTransactionsByPeriod } from '../../utils/periodReports';
 import { usePwaInstall } from '../../hooks/usePwaInstall';
 import { useSettingsPasswordChange } from '../../hooks/useSettingsPasswordChange';
 import { useSettingsDataReset } from '../../hooks/useSettingsDataReset';
+import { useSettingsBusinessForm } from '../../hooks/useSettingsBusinessForm';
 import { SettingsChangePasswordModal } from '../settings/SettingsChangePasswordModal';
 import { SettingsResetDataModal } from '../settings/SettingsResetDataModal';
 import { SettingsBackupSection } from '../settings/SettingsBackupSection';
@@ -78,10 +79,7 @@ interface SettingViewProps {
   onShowToast?: (message: string, type?: 'success' | 'error' | 'warning' | 'info', title?: string) => void;
 }
 
-import {
-  MAX_IMPORT_JSON_BYTES,
-  validateSystemSettingsInput
-} from '../../utils/settingsValidation';
+import { MAX_IMPORT_JSON_BYTES } from '../../utils/settingsValidation';
 export {
   MAX_IMPORT_JSON_BYTES,
   MAX_TARIF_AIR,
@@ -125,16 +123,13 @@ export const SettingView: React.FC<SettingViewProps> = ({
   const { canInstall, isInstalled, promptInstall } = usePwaInstall();
   const [showManualInstallGuide, setShowManualInstallGuide] = useState(false);
   const formattedActivePeriode = formatPeriode(settings.periodeAktif) || settings.periodeAktif;
-  const [formSettings, setFormSettings] = useState<SystemSettings>({
-    ...settings,
-    periodeAktif: formattedActivePeriode
+
+  const businessForm = useSettingsBusinessForm({
+    settings,
+    activePeriod: formattedActivePeriode,
+    onUpdateSettings,
+    onShowToast
   });
-  const [tarifInput, setTarifInput] = useState<string>(String(settings.tarifDefault ?? 0));
-  const [batasLonjakanInput, setBatasLonjakanInput] = useState<string>(String(settings.batasLonjakan ?? 40));
-  const [batasSelisihInput, setBatasSelisihInput] = useState<string>(String(settings.batasSelisihRekonsiliasi ?? 50000));
-  const [changeReason, setChangeReason] = useState<string>('');
-  const [settingsError, setSettingsError] = useState<string>('');
-  const [savedSuccess, setSavedSuccess] = useState(false);
   const [isBusinessAccordionOpen, setIsBusinessAccordionOpen] = useState(false);
   const [isBackupAccordionOpen, setIsBackupAccordionOpen] = useState(false);
   const [activeMobileSection, setActiveMobileSection] = useState<'operational' | 'business' | 'system'>('operational');
@@ -145,16 +140,6 @@ export const SettingView: React.FC<SettingViewProps> = ({
     onChangeOwnPassword,
     onShowToast
   });
-
-  useEffect(() => {
-    setFormSettings({
-      ...settings,
-      periodeAktif: formatPeriode(settings.periodeAktif) || settings.periodeAktif
-    });
-    setTarifInput(String(settings.tarifDefault ?? 0));
-    setBatasLonjakanInput(String(settings.batasLonjakan ?? 40));
-    setBatasSelisihInput(String(settings.batasSelisihRekonsiliasi ?? 50000));
-  }, [settings]);
 
   const periodActiveTransactions = useMemo(
     () => filterTransactionsByPeriod(transactions, formattedActivePeriode).filter(t => !t.isCancelled),
@@ -168,37 +153,6 @@ export const SettingView: React.FC<SettingViewProps> = ({
     () => meterRecords.filter(m => m.isRecorded || m.meterKini > m.meterLalu).length,
     [meterRecords]
   );
-
-  const handleSave = (e: React.FormEvent) => {
-    e.preventDefault();
-    const validation = validateSystemSettingsInput({
-      tarifInput,
-      batasLonjakanInput,
-      batasSelisihInput,
-      kontakHp: formSettings.kontakHp || '',
-      reason: changeReason
-    });
-    if (!validation.ok) {
-      setSettingsError(validation.message);
-      return;
-    }
-    setSettingsError('');
-    onUpdateSettings(
-      {
-        ...formSettings,
-        kontakHp: validation.kontakHp,
-        periodeAktif: formattedActivePeriode,
-        tarifDefault: validation.tarifDefault,
-        batasLonjakan: validation.batasLonjakan,
-        batasSelisihRekonsiliasi: validation.batasSelisihRekonsiliasi
-      },
-      validation.reason
-    );
-    setChangeReason('');
-    setSavedSuccess(true);
-    setTimeout(() => setSavedSuccess(false), 3000);
-    onShowToast?.('Pengaturan sistem berhasil disimpan.', 'success', 'Tersimpan');
-  };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -345,23 +299,20 @@ export const SettingView: React.FC<SettingViewProps> = ({
           isOpen={isBusinessAccordionOpen}
           onToggle={() => setIsBusinessAccordionOpen(prev => !prev)}
           currentTariff={settings.tarifDefault}
-          formSettings={formSettings}
-          onFormFieldChange={(field, value) => setFormSettings({ ...formSettings, [field]: value })}
+          formSettings={businessForm.formSettings}
+          onFormFieldChange={businessForm.onFormFieldChange}
           activePeriod={formattedActivePeriode}
-          tariffInput={tarifInput}
-          onTariffInputChange={setTarifInput}
-          surgeLimitInput={batasLonjakanInput}
-          onSurgeLimitInputChange={setBatasLonjakanInput}
-          reconciliationLimitInput={batasSelisihInput}
-          onReconciliationLimitInputChange={setBatasSelisihInput}
-          changeReason={changeReason}
-          onChangeReason={(value) => {
-            setChangeReason(value);
-            if (settingsError) setSettingsError('');
-          }}
-          settingsError={settingsError}
-          savedSuccess={savedSuccess}
-          onSave={handleSave}
+          tariffInput={businessForm.tariffInput}
+          onTariffInputChange={businessForm.setTariffInput}
+          surgeLimitInput={businessForm.surgeLimitInput}
+          onSurgeLimitInputChange={businessForm.setSurgeLimitInput}
+          reconciliationLimitInput={businessForm.reconciliationLimitInput}
+          onReconciliationLimitInputChange={businessForm.setReconciliationLimitInput}
+          changeReason={businessForm.changeReason}
+          onChangeReason={businessForm.setChangeReason}
+          settingsError={businessForm.settingsError}
+          savedSuccess={businessForm.savedSuccess}
+          onSave={businessForm.handleSave}
         />
 
         {/* Kolom Kanan: Manajemen Pengguna + Backup JSON + Google Apps Script */}

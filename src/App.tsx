@@ -4,9 +4,7 @@ import {
   ArchivedPeriodReport,
   RevisionRequest
 } from './types';
-import {
-  INITIAL_CUSTOMERS, INITIAL_METER_RECORDS, INITIAL_SETTINGS, INITIAL_TRANSACTIONS, INITIAL_PERIOD_REPORTS
-} from './constants/initialData';
+
 import { Header } from './components/Header';
 import { AppMainContent } from './components/AppMainContent';
 import { AppStatusBanners } from './components/AppStatusBanners';
@@ -25,6 +23,7 @@ import { useAuthenticatedViewPrefetch } from './hooks/useAuthenticatedViewPrefet
 import { useAppVersionPolling } from './hooks/useAppVersionPolling';
 import { useCloudHistoryActions } from './hooks/useCloudHistoryActions';
 import { useOfflineQueueActions } from './hooks/useOfflineQueueActions';
+import { useSessionActions } from './hooks/useSessionActions';
 import { Navigation } from './components/Navigation';
 import { LoginView } from './components/LoginView';
 const ReceiptModal = lazy(() => import('./components/modals/ReceiptModal').then(m => ({ default: m.ReceiptModal })));
@@ -50,7 +49,7 @@ import { clearPrivatePhotoCache } from './utils/photoLoader';
 import { deleteOfflineMeterPhoto, isOfflinePhotoRef } from './utils/offlinePhotoStore';
 import { CheckCircle2, Clock } from 'lucide-react';
 
-import { STORAGE_KEY_SETTINGS, STORAGE_KEY_CUSTOMERS, STORAGE_KEY_METERS, STORAGE_KEY_TRANSACTIONS, STORAGE_KEY_PERIOD_REPORTS, STORAGE_KEY_CHECKPOINT, STORAGE_KEY_CURRENT_USER, STORAGE_KEY_REVISION_REQUESTS, FETCH_TIMEOUT_MS, fetchWithTimeout, fetchJsonWithTimeout, USERS_FETCH_COOLDOWN_MS, isSameActiveAsyncSession, isPullApplySafe, shouldDeleteOrphanPhotoAfterRollback, mergeRemoteUsersList, reconcileBalancesByCustomerAuthority } from './utils/appStateHelpers';
+import { FETCH_TIMEOUT_MS, fetchJsonWithTimeout, USERS_FETCH_COOLDOWN_MS, isSameActiveAsyncSession, isPullApplySafe, shouldDeleteOrphanPhotoAfterRollback, mergeRemoteUsersList, reconcileBalancesByCustomerAuthority } from './utils/appStateHelpers';
 
 export * from './utils/appStateHelpers';
 
@@ -630,110 +629,14 @@ export default function App() {
     };
   }, [pendingSyncCount]);
 
-  const performSessionExit = useCallback(() => {
-    const activeUrl = (syncConfig.webAppUrl || '').trim();
-    const activeToken = currentUser?.token || '';
-    if (isValidGasWebAppUrl(activeUrl) && activeToken) {
-      void fetchWithTimeout(
-        activeUrl,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({ action: 'logout', token: activeToken })
-        },
-        FETCH_TIMEOUT_MS.logout
-      ).catch(() => {});
-    }
-    try {
-      sessionStorage.removeItem(STORAGE_KEY_CURRENT_USER);
-      [
-        STORAGE_KEY_CURRENT_USER,
-        STORAGE_KEY_CUSTOMERS,
-        STORAGE_KEY_METERS,
-        STORAGE_KEY_TRANSACTIONS,
-        STORAGE_KEY_PERIOD_REPORTS,
-        STORAGE_KEY_CHECKPOINT,
-        STORAGE_KEY_SETTINGS,
-        STORAGE_KEY_REVISION_REQUESTS,
-        'air_system_customers_v5',
-        'air_system_meters_v5',
-        'air_system_transactions_v5',
-        'air_system_period_reports_v5',
-        'air_system_checkpoint_v5'
-      ].forEach(key => localStorage.removeItem(key));
-    } catch {}
-    setOfflineContext({ username: undefined });
-    setPendingSyncCount(0);
-    setDeadLetterCount(0);
-    setUnownedQueueCount(getUnownedOfflineQueueCount());
-    clearPrivatePhotoCache();
-    serverDataVersionRef.current = null;
-    pendingVersionPullRef.current = false;
-    lastPullTimestampRef.current = 0;
-    lastUsersFetchAtRef.current = 0;
-    sessionMetaRef.current = null;
-    latestSettingsOpRef.current = null;
-    latestBulkCustomerOpRef.current = null;
-    setHasAllHistoryLoaded(false);
-    setHasOlderHistory(false);
-    setCurrentUser(null);
-    // AMS-10: pertahankan verifier login offline (STORAGE_KEY_USERS, batas 7 hari di LoginView)
-    // saat sesi berakhir atau logout agar petugas di lapangan tetap bisa masuk saat offline.
-    setCustomers(INITIAL_CUSTOMERS);
-    setMeterRecords(INITIAL_METER_RECORDS);
-    setTransactions(INITIAL_TRANSACTIONS);
-    setRevisionRequests([]);
-    setPeriodReports(INITIAL_PERIOD_REPORTS);
-    setCheckpoint(null);
-    setSettings(INITIAL_SETTINGS);
-    setTargetCustomerId('');
-    setLastConfirmedPayment(null);
-    sessionEpochRef.current += 1;
-    appliedSyncSeqRef.current += 1;
-    setPendingLocalRestore(false);
-    pendingBalanceDraftRef.current = null;
-    latestMeterOpRef.current.clear();
-    customerMeterVersionRef.current.clear();
-    customerPaymentVersionRef.current.clear();
-    inFlightPaymentsRef.current.clear();
-    pendingOptimisticPaymentsRef.current.clear();
-    pendingOrphanPhotoCleanupsRef.current.clear();
-    rolledBackTxIdsRef.current.clear();
-    setIsSubmittingPayment(false);
-    setIsReceiptModalOpen(false); setIsRolloverModalOpen(false); setIsGuideModalOpen(false); setIsReconciliationModalOpen(false); setIsSyncModalOpen(false);
-    setActiveTab('dashboard');
-  }, [syncConfig.webAppUrl, currentUser?.token]);
-
-  const handleLogout = useCallback(() => {
-    const myPending = getPendingOfflineCountForCurrentUser();
-    const myDead = getDeadLetterCountForCurrentUser();
-    const inflight = hasInflightActions();
-    if (myPending > 0 || myDead > 0 || inflight) {
-      const details: string[] = [];
-      if (myPending > 0) details.push(`${myPending} aksi offline milik akun Anda yang belum terkirim ke server`);
-      if (myDead > 0) details.push(`${myDead} item antrean gagal (dead-letter) yang perlu ditinjau`);
-      if (inflight) details.push('proses sinkronisasi yang sedang berjalan');
-      requestConfirmRef.current(
-        'Keluar dengan Data Offline Lokal',
-        `Masih ada ${details.join(' serta ')}.\n\nPerhatian: logout normal TIDAK menghapus antrean offline, dead-letter, maupun foto meter lokal di profil browser ini agar data tidak hilang. Hindari memakai profil browser bersama.`,
-        performSessionExit,
-        'Ya, Keluar & Pertahankan Data Lokal',
-        false
-      );
-      return;
-    }
-    performSessionExit();
-  }, [performSessionExit]);
-
-  useEffect(() => {
-    const handleAuthExpired = () => {
-      if (!currentUserRef.current) return;
-      showToast('Sesi login Anda telah berakhir. Data antrean offline tetap aman di perangkat; silakan login kembali.', 'warning', 'Sesi Habis');
-      performSessionExit();
-    };
-    window.addEventListener('auth-expired', handleAuthExpired);
-    return () => window.removeEventListener('auth-expired', handleAuthExpired);
-  }, [performSessionExit, showToast]);
+  const { handleLogout } = useSessionActions({
+    appState,
+    currentUserRef,
+    requestConfirmRef,
+    serverDataVersionRef,
+    pendingVersionPullRef,
+    lastPullTimestampRef
+  });
 
   useEffect(() => {
     if (activeTab !== 'setting') return;

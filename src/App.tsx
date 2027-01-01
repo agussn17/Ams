@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef, Suspense } from 'react';
+import { useState, useEffect, useCallback, useRef, Suspense } from 'react';
 import {
   Customer, MeterRecord, PaymentTransaction, SystemSettings, GoogleSyncConfig,
   MeterRevisionLog, PaymentRevisionLog, ArchivedPeriodReport, CheckpointSnapshot,
@@ -8,22 +8,9 @@ import {
   INITIAL_CUSTOMERS, INITIAL_METER_RECORDS, INITIAL_SETTINGS, INITIAL_TRANSACTIONS, INITIAL_PERIOD_REPORTS
 } from './constants/initialData';
 import { Header } from './components/Header';
+import { AppMainContent } from './components/AppMainContent';
 import { Navigation } from './components/Navigation';
 import { LoginView } from './components/LoginView';
-const DashboardView = React.lazy(() => import('./components/views/DashboardView').then(m => ({ default: m.DashboardView })));
-const DataPelangganView = React.lazy(() => import('./components/views/DataPelangganView').then(m => ({ default: m.DataPelangganView })));
-const InputMeterView = React.lazy(() => import('./components/views/InputMeterView').then(m => ({ default: m.InputMeterView })));
-const PembayaranView = React.lazy(() => import('./components/views/PembayaranView').then(m => ({ default: m.PembayaranView })));
-const LaporanView = React.lazy(() => import('./components/views/LaporanView').then(m => ({ default: m.LaporanView })));
-const RiwayatPembayaranView = React.lazy(() => import('./components/views/RiwayatPembayaranView').then(m => ({ default: m.RiwayatPembayaranView })));
-const AuditLogView = React.lazy(() => import('./components/views/AuditLogView').then(m => ({ default: m.AuditLogView })));
-const SettingView = React.lazy(() => import('./components/views/SettingView').then(m => ({ default: m.SettingView })));
-const AppsScriptHubView = React.lazy(() => import('./components/views/AppsScriptHubView').then(m => ({ default: m.AppsScriptHubView })));
-const ReceiptModal = React.lazy(() => import('./components/modals/ReceiptModal').then(m => ({ default: m.ReceiptModal })));
-const PeriodeRolloverModal = React.lazy(() => import('./components/modals/PeriodeRolloverModal').then(m => ({ default: m.PeriodeRolloverModal })));
-const UserGuideModal = React.lazy(() => import('./components/modals/UserGuideModal').then(m => ({ default: m.UserGuideModal })));
-const CashReconciliationModal = React.lazy(() => import('./components/modals/CashReconciliationModal').then(m => ({ default: m.CashReconciliationModal })));
-const SyncModal = React.lazy(() => import('./components/modals/SyncModal').then(m => ({ default: m.SyncModal })));
 import { ConfirmModal } from './components/modals/ConfirmModal';
 import { ToastNotification } from './components/modals/ToastNotification';
 import { createSnapshotFromState, filterTransactionsByPeriod, getTxMonthKey, periodNameToKey } from './utils/periodReports';
@@ -48,7 +35,6 @@ import {
   isOfflinePhotoRef,
   saveOfflineMeterPhoto
 } from './utils/offlinePhotoStore';
-import { ErrorBoundary } from './components/ErrorBoundary';
 import { AlertTriangle, CheckCircle2, Clock, RefreshCw } from 'lucide-react';
 
 import { STORAGE_KEY_SETTINGS, STORAGE_KEY_CUSTOMERS, STORAGE_KEY_METERS, STORAGE_KEY_TRANSACTIONS, STORAGE_KEY_SYNC, STORAGE_KEY_PERIOD_REPORTS, STORAGE_KEY_CHECKPOINT, STORAGE_KEY_CURRENT_USER, STORAGE_KEY_USERS, STORAGE_KEY_REVISION_REQUESTS, safeSetLocalStorage, FETCH_TIMEOUT_MS, fetchWithTimeout, fetchJsonWithTimeout, PERSISTED_SESSION_TTL_MS, USERS_FETCH_COOLDOWN_MS, serializePersistedSession, parsePersistedSession, persistSessionEnvelopeForUser, isSameActiveAsyncSession, resolveTargetedRollbackStatus, restoreUnrecordedTariffSnapshots, restoreSingleEntityInList, removeAddedRecordsById, restoreTransactionSnapshotInList, applyAtomicPaymentMutationRollback, canSafePullAfterSkippedRollback, isPullApplySafe, captureBalanceMutationSignature, evaluateReplaceMasterRollbackAllowed, mergeBulkAppendIntoDraft, shouldDeleteOrphanPhotoAfterRollback, resolveAdminWriteFeedback, mergeRemoteUsersList, shouldRollbackOptimisticPayment, removeOptimisticTransactionById, rollbackMeterRecordPaymentDelta, registerInFlightPayment, releaseInFlightPayment, releasePendingOptimisticPayment, isPaymentTxInFlight, getUncommittedPaidDeltaForCustomer, computeRevisedMeterBilling, rollbackCustomerPaymentDeltaClamped, applySequentialMeterRevision, applySequentialPaymentRevision, applySequentialPaymentCancel, resolveSaveMeterCommitAllowed, applySafeSaveMeterRollback, reconcileBalancesByCustomerAuthority, applySequentialMeterReset } from './utils/appStateHelpers';
@@ -5306,21 +5292,153 @@ export default function App() {
       </div>
       <div className="flex-1 flex w-full max-w-[1600px] mx-auto">
         <Navigation activeTab={activeTab} onSelectTab={setActiveTab} unpaidCount={unpaidCustomersCount} userRole={currentUser.role} onLogout={handleLogout} />
-        <main className="flex-1 min-w-0 w-full p-4 md:p-6 lg:p-8 pb-24 md:pb-8">
-          <ErrorBoundary resetKey={activeTab}>
-            <Suspense fallback={<div className="p-6 text-slate-400 text-sm">Memuat halaman...</div>}>
-              {activeTab === 'dashboard' && <DashboardView settings={settings} customers={customers} meterRecords={meterRecords} transactions={transactions} revisionRequests={revisionRequests} onApproveRevisionRequest={isAdmin ? handleApproveRevisionRequest : undefined} onRejectRevisionRequest={isAdmin ? handleRejectRevisionRequest : undefined} onNavigate={setActiveTab} onSelectCustomerForPayment={handleSelectCustomerForPayment} onOpenMeterModal={handleOpenMeterModal} onOpenReconciliation={() => isAdmin && setIsReconciliationModalOpen(true)} onShowToast={showToast} userRole={currentUser.role} currentUsername={currentUser.username} />}
-              {activeTab === 'pelanggan' && <DataPelangganView customers={customers} meterRecords={meterRecords} transactions={transactions} settings={settings} onAddCustomer={handleAddCustomer} onBulkAddCustomers={handleBulkAddCustomers} onUpdateCustomer={handleUpdateCustomer} onDeleteCustomer={handleDeleteCustomer} onSelectCustomerForPayment={handleSelectCustomerForPayment} onOpenMeterModal={handleOpenMeterModal} onRequestConfirm={requestConfirm} onShowToast={showToast} userRole={currentUser.role} />}
-              {activeTab === 'input_meter' && <InputMeterView customers={customers} meterRecords={meterRecords} settings={settings} onSaveMeter={handleSaveMeter} onReviseMeter={handleReviseMeter} onResetMeter={handleResetMeter} onSelectCustomerForPayment={handleSelectCustomerForPayment} initialSelectedCustomerId={targetCustomerId} transactions={transactions} revisionRequests={revisionRequests} onSubmitRevisionRequest={!isAdmin ? handleSubmitRevisionRequest : undefined} onRequestConfirm={requestConfirm} onShowToast={showToast} userRole={currentUser.role} currentUserName={currentUser.namaLengkap} webAppUrl={syncConfig.webAppUrl} authToken={currentUser.token} />}
-              {activeTab === 'pembayaran' && currentUser.role !== 'pencatat' && <PembayaranView customers={customers} meterRecords={meterRecords} transactions={transactions} revisionRequests={revisionRequests} onSubmitRevisionRequest={!isAdmin ? handleSubmitRevisionRequest : undefined} settings={settings} onProcessPayment={handleProcessPayment} lastConfirmedPayment={lastConfirmedPayment} onClearLastConfirmedPayment={() => setLastConfirmedPayment(null)} isSubmittingPayment={isSubmittingPayment} selectedCustomerId={targetCustomerId} onPrintReceipt={handlePrintReceipt} onNavigateToHistory={() => isAdmin && setActiveTab('riwayat')} onShowToast={showToast} userRole={currentUser.role} currentUserName={currentUser.namaLengkap} />}
-              {activeTab === 'laporan' && <LaporanView settings={settings} customers={customers} meterRecords={meterRecords} transactions={transactions} archivedReports={periodReports} onArchiveCurrentPeriod={handleArchiveCurrentPeriod} onShowToast={showToast} userRole={currentUser.role} onLoadAllHistory={isAdmin && Boolean((syncConfig.webAppUrl || '').trim()) ? handleLoadAllHistory : undefined} isLoadingAllHistory={isLoadingAllHistory} isLoadingArchives={isLoadingArchives} hasAllHistoryLoaded={hasAllHistoryLoaded} hasOlderHistory={hasOlderHistory} />}
-              {isAdmin && activeTab === 'riwayat' && <RiwayatPembayaranView transactions={transactions} meterRecords={meterRecords} customers={customers} settings={settings} onPrintReceipt={handlePrintReceipt} onRevisePayment={handleRevisePayment} onCancelPayment={handleCancelPayment} onOpenReconciliation={() => setIsReconciliationModalOpen(true)} onOpenAuditLog={() => setActiveTab('audit_log')} onShowToast={showToast} userRole={currentUser.role} onLoadAllHistory={Boolean((syncConfig.webAppUrl || '').trim()) ? handleLoadAllHistory : undefined} isLoadingAllHistory={isLoadingAllHistory} hasAllHistoryLoaded={hasAllHistoryLoaded} hasOlderHistory={hasOlderHistory} />}
-              {isAdmin && activeTab === 'audit_log' && <AuditLogView webAppUrl={syncConfig.webAppUrl} authToken={currentUser.token} onShowToast={showToast} />}
-              {activeTab === 'setting' && <SettingView settings={settings} customers={isAdmin ? customers : []} meterRecords={isAdmin ? meterRecords : []} transactions={isAdmin ? transactions : []} periodReports={isAdmin ? periodReports : []} onUpdateSettings={handleUpdateSettings} onExportJson={handleExportJson} onImportJson={handleImportJson} onResetDefault={isAdmin ? handleResetDefault : undefined} syncConfig={syncConfig} onUpdateSyncConfig={handleUpdateSyncConfig} onOpenSyncModal={() => isAdmin && setIsSyncModalOpen(true)} onOpenRollover={() => isAdmin && setIsRolloverModalOpen(true)} onOpenGuide={() => setIsGuideModalOpen(true)} onDownloadSheet={isAdmin ? handleDownloadSheet : undefined} onOpenAppsScriptHub={isAdmin ? () => setActiveTab('apps_script') : undefined} onOpenHistory={isAdmin ? () => setActiveTab('riwayat') : undefined} onOpenAuditLog={isAdmin ? () => setActiveTab('audit_log') : undefined} currentUser={currentUser} users={isAdmin ? users : []} onAddUser={isAdmin ? handleAddUser : undefined} onUpdateUser={isAdmin ? handleUpdateUser : undefined} onDeleteUser={isAdmin ? handleDeleteUser : undefined} onForceLogoutUser={isAdmin ? handleForceLogoutUser : undefined} onRefreshUsers={isAdmin ? handleRefreshUsers : undefined} onChangeOwnPassword={handleChangeOwnPassword} onLogout={handleLogout} onRequestConfirm={requestConfirm} onShowToast={showToast} />}
-              {isAdmin && activeTab === 'apps_script' && <AppsScriptHubView settings={settings} customers={customers} meterRecords={meterRecords} transactions={transactions} onDownloadTemplate={handleDownloadSheet} />}
-            </Suspense>
-          </ErrorBoundary>
-        </main>
+        <AppMainContent
+          activeTab={activeTab}
+          isAdmin={isAdmin}
+          dashboardProps={{
+            settings,
+            customers,
+            meterRecords,
+            transactions,
+            revisionRequests,
+            onApproveRevisionRequest: isAdmin ? handleApproveRevisionRequest : undefined,
+            onRejectRevisionRequest: isAdmin ? handleRejectRevisionRequest : undefined,
+            onNavigate: setActiveTab,
+            onSelectCustomerForPayment: handleSelectCustomerForPayment,
+            onOpenMeterModal: handleOpenMeterModal,
+            onOpenReconciliation: () => isAdmin && setIsReconciliationModalOpen(true),
+            onShowToast: showToast,
+            userRole: currentUser.role,
+            currentUsername: currentUser.username
+          }}
+          customerProps={{
+            customers,
+            meterRecords,
+            transactions,
+            settings,
+            onAddCustomer: handleAddCustomer,
+            onBulkAddCustomers: handleBulkAddCustomers,
+            onUpdateCustomer: handleUpdateCustomer,
+            onDeleteCustomer: handleDeleteCustomer,
+            onSelectCustomerForPayment: handleSelectCustomerForPayment,
+            onOpenMeterModal: handleOpenMeterModal,
+            onRequestConfirm: requestConfirm,
+            onShowToast: showToast,
+            userRole: currentUser.role
+          }}
+          meterProps={{
+            customers,
+            meterRecords,
+            settings,
+            onSaveMeter: handleSaveMeter,
+            onReviseMeter: handleReviseMeter,
+            onResetMeter: handleResetMeter,
+            onSelectCustomerForPayment: handleSelectCustomerForPayment,
+            initialSelectedCustomerId: targetCustomerId,
+            transactions,
+            revisionRequests,
+            onSubmitRevisionRequest: !isAdmin ? handleSubmitRevisionRequest : undefined,
+            onRequestConfirm: requestConfirm,
+            onShowToast: showToast,
+            userRole: currentUser.role,
+            currentUserName: currentUser.namaLengkap,
+            webAppUrl: syncConfig.webAppUrl,
+            authToken: currentUser.token
+          }}
+          paymentProps={{
+            customers,
+            meterRecords,
+            transactions,
+            revisionRequests,
+            onSubmitRevisionRequest: !isAdmin ? handleSubmitRevisionRequest : undefined,
+            settings,
+            onProcessPayment: handleProcessPayment,
+            lastConfirmedPayment,
+            onClearLastConfirmedPayment: () => setLastConfirmedPayment(null),
+            isSubmittingPayment,
+            selectedCustomerId: targetCustomerId,
+            onPrintReceipt: handlePrintReceipt,
+            onNavigateToHistory: () => isAdmin && setActiveTab('riwayat'),
+            onShowToast: showToast,
+            userRole: currentUser.role,
+            currentUserName: currentUser.namaLengkap
+          }}
+          reportProps={{
+            settings,
+            customers,
+            meterRecords,
+            transactions,
+            archivedReports: periodReports,
+            onArchiveCurrentPeriod: handleArchiveCurrentPeriod,
+            onShowToast: showToast,
+            userRole: currentUser.role,
+            onLoadAllHistory: isAdmin && Boolean((syncConfig.webAppUrl || '').trim()) ? handleLoadAllHistory : undefined,
+            isLoadingAllHistory,
+            isLoadingArchives,
+            hasAllHistoryLoaded,
+            hasOlderHistory
+          }}
+          historyProps={{
+            transactions,
+            meterRecords,
+            customers,
+            settings,
+            onPrintReceipt: handlePrintReceipt,
+            onRevisePayment: handleRevisePayment,
+            onCancelPayment: handleCancelPayment,
+            onOpenReconciliation: () => setIsReconciliationModalOpen(true),
+            onOpenAuditLog: () => setActiveTab('audit_log'),
+            onShowToast: showToast,
+            userRole: currentUser.role,
+            onLoadAllHistory: Boolean((syncConfig.webAppUrl || '').trim()) ? handleLoadAllHistory : undefined,
+            isLoadingAllHistory,
+            hasAllHistoryLoaded,
+            hasOlderHistory
+          }}
+          auditLogProps={{
+            webAppUrl: syncConfig.webAppUrl,
+            authToken: currentUser.token,
+            onShowToast: showToast
+          }}
+          settingProps={{
+            settings,
+            customers: isAdmin ? customers : [],
+            meterRecords: isAdmin ? meterRecords : [],
+            transactions: isAdmin ? transactions : [],
+            periodReports: isAdmin ? periodReports : [],
+            onUpdateSettings: handleUpdateSettings,
+            onExportJson: handleExportJson,
+            onImportJson: handleImportJson,
+            onResetDefault: isAdmin ? handleResetDefault : undefined,
+            syncConfig,
+            onUpdateSyncConfig: handleUpdateSyncConfig,
+            onOpenSyncModal: () => isAdmin && setIsSyncModalOpen(true),
+            onOpenRollover: () => isAdmin && setIsRolloverModalOpen(true),
+            onOpenGuide: () => setIsGuideModalOpen(true),
+            onDownloadSheet: isAdmin ? handleDownloadSheet : undefined,
+            onOpenAppsScriptHub: isAdmin ? () => setActiveTab('apps_script') : undefined,
+            onOpenHistory: isAdmin ? () => setActiveTab('riwayat') : undefined,
+            onOpenAuditLog: isAdmin ? () => setActiveTab('audit_log') : undefined,
+            currentUser,
+            users: isAdmin ? users : [],
+            onAddUser: isAdmin ? handleAddUser : undefined,
+            onUpdateUser: isAdmin ? handleUpdateUser : undefined,
+            onDeleteUser: isAdmin ? handleDeleteUser : undefined,
+            onForceLogoutUser: isAdmin ? handleForceLogoutUser : undefined,
+            onRefreshUsers: isAdmin ? handleRefreshUsers : undefined,
+            onChangeOwnPassword: handleChangeOwnPassword,
+            onLogout: handleLogout,
+            onRequestConfirm: requestConfirm,
+            onShowToast: showToast
+          }}
+          appsScriptHubProps={{
+            settings,
+            customers,
+            meterRecords,
+            transactions,
+            onDownloadTemplate: handleDownloadSheet
+          }}
+        />
       </div>
       <Suspense fallback={null}>
         {isReceiptModalOpen && activeReceiptTx && <ReceiptModal transaction={activeReceiptTx} meterRecord={meterRecords.find(m => String(m.id || '').trim().toUpperCase() === String(activeReceiptTx.idPelanggan || '').trim().toUpperCase())} settings={settings} onClose={() => setIsReceiptModalOpen(false)} />}

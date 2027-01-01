@@ -297,5 +297,6 @@ export const PaymentEntryForm: React.FC<PaymentEntryFormProps> = ({
                   <span>{isSubmittingPayment ? 'Menyimpan Pembayaran...' : 'Simpan Pembayaran'}</span>
                 </button>
               </form>
+            </div>
   );
 };

@@ -17,6 +17,7 @@ import { useSettingsActions } from './hooks/useSettingsActions';
 import { usePeriodActions } from './hooks/usePeriodActions';
 import { useBackupActions } from './hooks/useBackupActions';
 import { useLoginActions } from './hooks/useLoginActions';
+import { useOfflineEventListeners } from './hooks/useOfflineEventListeners';
 import { Navigation } from './components/Navigation';
 import { LoginView } from './components/LoginView';
 const ReceiptModal = lazy(() => import('./components/modals/ReceiptModal').then(m => ({ default: m.ReceiptModal })));
@@ -30,16 +31,14 @@ import { periodNameToKey } from './utils/periodReports';
 import { formatPeriode, formatTanggal, isValidGasWebAppUrl } from './utils/formatters';
 
 import {
-  sendOrQueueActionWithResult, flushOfflineActions, setOfflineContext, hasPendingOfflineActions,
+  flushOfflineActions, setOfflineContext, hasPendingOfflineActions,
   hasInflightActions, clearOfflineDeadLetters,
   getPendingOfflineCountForCurrentUser, getDeadLetterCountForCurrentUser,
   getDeadLettersForCurrentUser, formatDeadLetterSummary, exportDeadLettersJson, retryDeadLetterItem,
   getUnownedOfflineQueueCount, isOfflinePhotoRefReferenced, cleanupOrphanOfflinePhotos,
   readQueueAndDeadLetterPhotoRefsSafe,
-  OFFLINE_QUEUE_CHANGED_EVENT, OFFLINE_DEAD_LETTER_CHANGED_EVENT,
   REQUIRED_API_VERSION, parseApiVersion, setWritesBlockedByApiVersion,
-  isSnapshotUnstableResponse, canApplySnapshotResponse,
-  OfflineRejection, OfflineStorageFullDetail, OfflinePhotoWarningDetail
+  isSnapshotUnstableResponse, canApplySnapshotResponse
 } from './utils/offlineSync';
 import { clearPrivatePhotoCache } from './utils/photoLoader';
 import { deleteOfflineMeterPhoto, isOfflinePhotoRef } from './utils/offlinePhotoStore';
@@ -704,22 +703,6 @@ export default function App() {
     }
   }, [meterRecords]);
 
-  useEffect(() => {
-    const handleQueueChanged = () => {
-      setPendingSyncCount(getPendingOfflineCountForCurrentUser());
-      setUnownedQueueCount(getUnownedOfflineQueueCount());
-    };
-    const handleDeadLetterChanged = () => {
-      setDeadLetterCount(getDeadLetterCountForCurrentUser());
-    };
-    window.addEventListener(OFFLINE_QUEUE_CHANGED_EVENT, handleQueueChanged);
-    window.addEventListener(OFFLINE_DEAD_LETTER_CHANGED_EVENT, handleDeadLetterChanged);
-    return () => {
-      window.removeEventListener(OFFLINE_QUEUE_CHANGED_EVENT, handleQueueChanged);
-      window.removeEventListener(OFFLINE_DEAD_LETTER_CHANGED_EVENT, handleDeadLetterChanged);
-    };
-  }, []);
-
   const requestConfirmRef = useRef(requestConfirm);
   requestConfirmRef.current = requestConfirm;
   const pullLatestDataRef = useRef(pullLatestDataFromCloud);
@@ -744,102 +727,19 @@ export default function App() {
     });
   }, [syncConfig.webAppUrl, checkBackendVersion]);
 
-  useEffect(() => {
-    const handleRejected = (e: Event) => {
-      setDeadLetterCount(getDeadLetterCountForCurrentUser());
-      const detail = (e as CustomEvent<OfflineRejection>).detail;
-      if (
-        detail?.code === 'LONJAKAN' &&
-        detail.payload &&
-        detail.payload.konfirmasiLonjakan !== true &&
-        (detail.action === 'saveMeter' || detail.action === 'reviseMeter')
-      ) {
-        const lonjakanUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
-        const lonjakanEpochBefore = sessionEpochRef.current;
-        requestConfirmRef.current(
-          'Konfirmasi Lonjakan Pemakaian',
-          `${detail.message || 'Pemakaian melebihi batas wajar.'}\n\nJika angka meter sudah dipastikan benar, klik konfirmasi untuk mengirim ulang ke server.`,
-          () => {
-            if (
-              !isSameActiveAsyncSession(
-                lonjakanEpochBefore,
-                lonjakanUsername,
-                sessionEpochRef.current,
-                currentUserRef.current?.username
-              )
-            ) {
-              return;
-            }
-            const sendUsername = (currentUserRef.current?.username || '').trim().toLowerCase();
-            const sendEpochBefore = sessionEpochRef.current;
-            void sendOrQueueActionWithResult(syncConfigRef.current.webAppUrl, currentUserRef.current?.token, {
-              ...detail.payload,
-              konfirmasiLonjakan: true
-            }).then((result) => {
-              if (
-                !isSameActiveAsyncSession(
-                  sendEpochBefore,
-                  sendUsername,
-                  sessionEpochRef.current,
-                  currentUserRef.current?.username
-                )
-              ) {
-                return;
-              }
-              const feedback = resolveAdminWriteFeedback(result, {
-                syncedTitle: 'Data Terkirim',
-                syncedMessage: 'Konfirmasi lonjakan pemakaian berhasil disimpan ke server.',
-                queuedMessage: 'Konfirmasi lonjakan pemakaian menunggu sinkronisasi ke server.'
-              });
-              if (feedback.popup) showCenterPopup(feedback.popup.title, feedback.popup.message, feedback.popup.variant);
-              if (feedback.toast) showToast(feedback.toast.message, feedback.toast.type, feedback.toast.title);
-            });
-          },
-          'Ya, Konfirmasi & Kirim',
-          true
-        );
-        return;
-      }
-      void pullLatestDataRef.current({ force: true, silent: true });
-      showToast(
-        `${detail?.message || 'Aksi ditolak server.'} Data terbaru sedang ditarik ulang agar tampilan tetap selaras dengan Google Sheets.`,
-        'error',
-        `Data tidak tersimpan (${detail?.action || 'aksi'})`
-      );
-    };
-    const handleStorageFull = (e: Event) => {
-      const detail = (e as CustomEvent<OfflineStorageFullDetail>).detail;
-      const droppedId = detail?.droppedPhotoCustomerId?.trim().toUpperCase();
-      if (droppedId) {
-        setMeterRecords(prev =>
-          prev.map(m =>
-            m.id.trim().toUpperCase() === droppedId
-              ? { ...m, fotoMeter: undefined }
-              : m
-          )
-        );
-      }
-      showToast(
-        detail?.message || 'Penyimpanan browser penuh. Antrean data offline tidak dapat disimpan; segera hubungkan internet dan lakukan sinkronisasi.',
-        'error',
-        'Penyimpanan Perangkat Penuh'
-      );
-    };
-    const handlePhotoWarning = (e: Event) => {
-      const detail = (e as CustomEvent<OfflinePhotoWarningDetail>).detail;
-      if (detail?.message) {
-        showToast(detail.message, 'warning', 'Foto Belum Terunggah');
-      }
-    };
-    window.addEventListener('offline-rejected', handleRejected);
-    window.addEventListener('offline-storage-full', handleStorageFull);
-    window.addEventListener('offline-photo-warning', handlePhotoWarning);
-    return () => {
-      window.removeEventListener('offline-rejected', handleRejected);
-      window.removeEventListener('offline-storage-full', handleStorageFull);
-      window.removeEventListener('offline-photo-warning', handlePhotoWarning);
-    };
-  }, [showToast]);
+  useOfflineEventListeners({
+    requestConfirmRef,
+    pullLatestDataRef,
+    syncConfigRef,
+    currentUserRef,
+    sessionEpochRef,
+    setPendingSyncCount,
+    setDeadLetterCount,
+    setUnownedQueueCount,
+    setMeterRecords,
+    showToast,
+    showCenterPopup
+  });
 
   useEffect(() => {
     const activeUrl = (syncConfig.webAppUrl || '').trim();

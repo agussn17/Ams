@@ -98,9 +98,6 @@ interface SettingViewProps {
 
 import {
   MAX_IMPORT_JSON_BYTES,
-  MAX_TARIF_AIR,
-  MAX_BATAS_LONJAKAN,
-  MAX_BATAS_SELISIH_REKONSILIASI,
   validateSystemSettingsInput
 } from '../../utils/settingsValidation';
 export {

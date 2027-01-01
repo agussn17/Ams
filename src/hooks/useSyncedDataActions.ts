@@ -1,3 +1,4 @@
+import { useCallback } from 'react';
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import type {
   ArchivedPeriodReport,
@@ -54,7 +55,7 @@ export function useSyncedDataActions({
   setPendingLocalRestore,
   appliedSyncSeqRef
 }: UseSyncedDataActionsOptions) {
-  const mergeArchivedReports = (incoming: ArchivedPeriodReport[]) => {
+  const mergeArchivedReports = useCallback((incoming: ArchivedPeriodReport[]) => {
     const normalizedServerArchives: ArchivedPeriodReport[] = incoming.map(rep => ({
       ...rep,
       periode: formatPeriode(rep.periode) || rep.periode,
@@ -82,7 +83,7 @@ export function useSyncedDataActions({
         return kb.localeCompare(ka);
       });
     });
-  };
+  }, [setPeriodReports]);
 
   const handleApplySyncedData = (data: ApplySyncedDataInput) => {
     const sourceCustomers = Array.isArray(data.customers) ? data.customers : customers;

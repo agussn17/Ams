@@ -47,7 +47,7 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
 }) => (
   <>
       {/* Modal Tambah / Edit Pelanggan */}
-      {isModalOpen && (
+      {isOpen && (
         <div
           ref={dialogRef}
           role="dialog"

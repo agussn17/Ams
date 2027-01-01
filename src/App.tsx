@@ -2,7 +2,7 @@ import { lazy, useState, useEffect, useCallback, useRef, Suspense } from 'react'
 import {
   Customer, MeterRecord, PaymentTransaction, SystemSettings, GoogleSyncConfig,
   MeterRevisionLog, PaymentRevisionLog, ArchivedPeriodReport, CheckpointSnapshot,
-  AppUser, AuthSessionUser, UserRole, RevisionRequest, RevisionRequestType
+  AppUser, AuthSessionUser, RevisionRequest, RevisionRequestType
 } from './types';
 import {
   INITIAL_CUSTOMERS, INITIAL_METER_RECORDS, INITIAL_SETTINGS, INITIAL_TRANSACTIONS, INITIAL_PERIOD_REPORTS
@@ -21,7 +21,7 @@ import { ConfirmModal } from './components/modals/ConfirmModal';
 import { ToastNotification } from './components/modals/ToastNotification';
 import { createSnapshotFromState, filterTransactionsByPeriod, getTxMonthKey, periodNameToKey } from './utils/periodReports';
 import { formatPeriode, formatTanggal, formatRupiah, formatNumber, isRevisionLogMethod, isValidGasWebAppUrl } from './utils/formatters';
-import { hashPasswordLocal, normalizeUserRole, validateNewPassword, verifyLocalUserPassword } from './utils/auth';
+import { normalizeUserRole, verifyLocalUserPassword } from './utils/auth';
 import {
   sendOrQueueActionWithResult, flushOfflineActions, setOfflineContext, hasPendingOfflineActions,
   hasAnyPendingOfflineActions, hasInflightActions, clearOfflineDeadLetters, clearOfflineQueue,

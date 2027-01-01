@@ -10,6 +10,7 @@ import {
   Edit3,
   History,
   ShieldAlert,
+  AlertTriangle,
 } from 'lucide-react';
 import { Customer, MeterRecord, PaymentTransaction, RevisionRequest, SystemSettings, UserRole } from '../../types';
 import { formatPeriode, formatNumber, generateWhatsAppMessage, isFrozenMeterTarif, isSafeMeterPhotoRef, resolveMeterTarif, safeOpenWhatsApp } from '../../utils/formatters';

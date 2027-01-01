@@ -9,8 +9,8 @@ import {
   Copy,
   Check,
   Send,
-  History,
   Scale,
+  RefreshCw,
   ChevronDown
 } from 'lucide-react';
 import {
@@ -31,7 +31,7 @@ import {
   safeOpenWhatsApp,
   copyTextToClipboard
 } from '../../utils/formatters';
-import { buildAllPeriodReports, filterTransactionsByPeriod, type PeriodReportOption } from '../../utils/periodReports';
+import { buildAllPeriodReports, filterTransactionsByPeriod } from '../../utils/periodReports';
 import { ReportPrintModal } from '../modals/ReportPrintModal';
 import { ReportPaymentDetails } from '../reports/ReportPaymentDetails';
 import { ReportRecordsTable } from '../reports/ReportRecordsTable';

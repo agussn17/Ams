@@ -12,7 +12,6 @@ import {
   AlertTriangle,
   Info,
   ClipboardList,
-  Check,
   X
 } from 'lucide-react';
 import { Customer, MeterRecord, PaymentTransaction, SystemSettings, UserRole } from '../../types';
@@ -721,7 +720,6 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
         }}
         confirmPhrase={bulkConfirmPhrase}
         onConfirmPhraseChange={setBulkConfirmPhrase}
-        customerCount={customers.length}
         onClose={() => setIsBulkModalOpen(false)}
         onSave={handleSaveBulk}
       />

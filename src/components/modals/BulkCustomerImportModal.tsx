@@ -21,7 +21,6 @@ interface BulkCustomerImportModalProps {
   onReplaceAllChange: (checked: boolean) => void;
   confirmPhrase: string;
   onConfirmPhraseChange: (value: string) => void;
-  customerCount: number;
   onClose: () => void;
   onSave: () => void;
 }
@@ -37,7 +36,6 @@ export const BulkCustomerImportModal: React.FC<BulkCustomerImportModalProps> = (
   onReplaceAllChange,
   confirmPhrase,
   onConfirmPhraseChange,
-  customerCount,
   onClose,
   onSave
 }) => (

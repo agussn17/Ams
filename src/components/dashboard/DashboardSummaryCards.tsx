@@ -1,6 +1,5 @@
 import {
   AlertCircle,
-  CheckCircle2,
   ClipboardList,
   CreditCard,
   Droplets,

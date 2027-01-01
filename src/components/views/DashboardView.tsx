@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Users,
   CreditCard,
+  Droplets,
   AlertCircle,
   Receipt,
   ArrowRight,

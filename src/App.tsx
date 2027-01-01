@@ -2,7 +2,7 @@ import { lazy, useState, useEffect, useCallback, useRef, Suspense } from 'react'
 import {
   Customer, MeterRecord, PaymentTransaction, SystemSettings, GoogleSyncConfig,
   MeterRevisionLog, PaymentRevisionLog, ArchivedPeriodReport, CheckpointSnapshot,
-  AppUser, AuthSessionUser, RevisionRequest, RevisionRequestType
+  AppUser, AuthSessionUser, RevisionRequest
 } from './types';
 import {
   INITIAL_CUSTOMERS, INITIAL_METER_RECORDS, INITIAL_SETTINGS, INITIAL_TRANSACTIONS, INITIAL_PERIOD_REPORTS

@@ -16,6 +16,7 @@ import { useBillingActions } from './hooks/useBillingActions';
 import { useSettingsActions } from './hooks/useSettingsActions';
 import { usePeriodActions } from './hooks/usePeriodActions';
 import { useBackupActions } from './hooks/useBackupActions';
+import { useLoginActions } from './hooks/useLoginActions';
 import { Navigation } from './components/Navigation';
 import { LoginView } from './components/LoginView';
 const ReceiptModal = lazy(() => import('./components/modals/ReceiptModal').then(m => ({ default: m.ReceiptModal })));
@@ -27,7 +28,7 @@ import { ConfirmModal } from './components/modals/ConfirmModal';
 import { ToastNotification } from './components/modals/ToastNotification';
 import { periodNameToKey } from './utils/periodReports';
 import { formatPeriode, formatTanggal, isValidGasWebAppUrl } from './utils/formatters';
-import { normalizeUserRole } from './utils/auth';
+
 import {
   sendOrQueueActionWithResult, flushOfflineActions, setOfflineContext, hasPendingOfflineActions,
   hasInflightActions, clearOfflineDeadLetters,
@@ -137,6 +138,16 @@ export default function App() {
     dismissToast,
     requestConfirm
   } = useAppState();
+
+  const { handleLoginSuccess } = useLoginActions({
+    settings,
+    setUsers,
+    setCurrentUser,
+    setActiveTab,
+    sessionMetaRef,
+    sessionEpochRef,
+    showToast
+  });
 
   const handleApplySyncedData = (data: { customers?: Customer[]; meterRecords?: MeterRecord[]; transactions?: PaymentTransaction[]; settings?: SystemSettings; revisionRequests?: RevisionRequest[]; archivedReports?: ArchivedPeriodReport[]; }) => {
     const sourceCustomers = Array.isArray(data.customers) ? data.customers : customers;
@@ -641,63 +652,7 @@ export default function App() {
     return true;
   };
 
-  const handleLoginSuccess = (sessionUser: AuthSessionUser, passwordHash?: string) => {
-    const cleanUser: AuthSessionUser = {
-      id: String(sessionUser.id || 'U001'), username: String(sessionUser.username).trim(),
-      role: normalizeUserRole(sessionUser.role), namaLengkap: String(sessionUser.namaLengkap || sessionUser.username),
-      token: typeof sessionUser.token === 'string' ? sessionUser.token : '',
-      lastActive: sessionUser.lastActive || new Date().toISOString()
-    };
-    const loginNowMs = Date.now();
-    const loginExpiresAt = loginNowMs + PERSISTED_SESSION_TTL_MS;
-    sessionMetaRef.current = {
-      username: cleanUser.username.toLowerCase(),
-      token: cleanUser.token || '',
-      savedAt: loginNowMs,
-      expiresAt: loginExpiresAt
-    };
-    safeSetLocalStorage(
-      STORAGE_KEY_CURRENT_USER,
-      serializePersistedSession(cleanUser, loginNowMs, { savedAt: loginNowMs, expiresAt: loginExpiresAt })
-    );
-    try { sessionStorage.removeItem(STORAGE_KEY_CURRENT_USER); } catch {}
-    sessionEpochRef.current += 1;
-    setOfflineContext({ username: cleanUser.username, periode: settings.periodeAktif });
-    setCurrentUser(cleanUser);
-    const onlineLoginTs = Boolean(cleanUser.token) ? new Date().toISOString() : undefined;
-    setUsers(prev => {
-      const exists = prev.some(u => u.username.toLowerCase() === cleanUser.username.toLowerCase());
-      if (exists) {
-        return prev.map(u =>
-          u.username.toLowerCase() === cleanUser.username.toLowerCase()
-            ? {
-                ...u,
-                id: cleanUser.id,
-                role: cleanUser.role,
-                namaLengkap: cleanUser.namaLengkap,
-                passwordHash: passwordHash || u.passwordHash,
-                lastActive: cleanUser.lastActive,
-                lastOnlineLoginAt: onlineLoginTs || u.lastOnlineLoginAt
-              }
-            : u
-        );
-      }
-      return [
-        ...prev,
-        {
-          id: cleanUser.id,
-          username: cleanUser.username,
-          role: cleanUser.role,
-          namaLengkap: cleanUser.namaLengkap,
-          passwordHash: passwordHash || '',
-          lastActive: cleanUser.lastActive,
-          lastOnlineLoginAt: onlineLoginTs
-        }
-      ];
-    });
-    setActiveTab('dashboard');
-    showToast(`Selamat datang, ${cleanUser.namaLengkap}!`, 'success', 'Login Berhasil');
-  };
+
 
   const handleServerDataVersion = useCallback((version: number) => {
     if (Number.isFinite(version)) {

@@ -25,6 +25,7 @@ import { formatPeriode, formatRupiah, formatNumber, generateWhatsAppMessage, isF
 import { estimateBase64Bytes, compressMeterPhoto } from '../../utils/photoLoader';
 import { useResolvedMeterPhoto } from '../../hooks/useResolvedMeterPhoto';
 import { useModalDialog } from '../../hooks/useModalDialog';
+import { useMeterPhotoState } from '../../hooks/useMeterPhotoState';
 import { MeterRevisionModal } from '../modals/MeterRevisionModal';
 import { RevisionLogModal } from '../modals/RevisionLogModal';
 
@@ -111,24 +112,37 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
   const selectedCustomerKey = normalizeCustomerId(selectedCustomerId);
   const activeCustomer = customers.find(c => normalizeCustomerId(c.id) === selectedCustomerKey);
   const activeMeterRecord = meterRecords.find(m => normalizeCustomerId(m.id) === selectedCustomerKey);
+  const {
+    getMeterPhotoSrc,
+    fotoMeter,
+    setFotoMeter,
+    photoRemoved,
+    setPhotoRemoved,
+    photoErrorMsg,
+    setPhotoErrorMsg,
+    compressedPhotoKb,
+    setCompressedPhotoKb,
+    isCompressingPhoto,
+    setIsCompressingPhoto,
+    activePhotoModal,
+    setActivePhotoModal,
+    photoModalRef,
+    thumbPhoto,
+    modalPhoto,
+    cameraInputRef,
+    galleryInputRef,
+    resetPhotoInputs,
+    handlePhotoCapture,
+    handleRemovePhoto,
+    displayCompressedKb,
+    resetPhotoForRecord,
+    clearPhotoForUnrecorded
+  } = useMeterPhotoState({ activeMeterRecord, webAppUrl, authToken, onShowToast });
+
 
   const [inputMeterKini, setInputMeterKini] = useState<string>(
     activeMeterRecord && activeMeterRecord.isRecorded ? String(activeMeterRecord.meterKini) : ''
   );
-  const getMeterPhotoSrc = (rec?: MeterRecord) => isSafeMeterPhotoRef(rec?.fotoMeter) || isSafeMeterPhotoRef(rec?.fotoUrl);
-
-  const [fotoMeter, setFotoMeter] = useState<string | undefined>(
-    () => getMeterPhotoSrc(activeMeterRecord)
-  );
-  const [photoRemoved, setPhotoRemoved] = useState(false);
-  const [photoErrorMsg, setPhotoErrorMsg] = useState('');
-  const [compressedPhotoKb, setCompressedPhotoKb] = useState<number | null>(null);
-  const [isCompressingPhoto, setIsCompressingPhoto] = useState(false);
-  const [activePhotoModal, setActivePhotoModal] = useState<string | null>(null);
-  const photoModalRef = useModalDialog(Boolean(activePhotoModal), () => setActivePhotoModal(null));
-  const thumbPhoto = useResolvedMeterPhoto(fotoMeter, webAppUrl, authToken, true);
-  const modalPhoto = useResolvedMeterPhoto(activePhotoModal, webAppUrl, authToken, Boolean(activePhotoModal));
-
   const [saveSuccessMsg, setSaveSuccessMsg] = useState('');
   const [saveErrorMsg, setSaveErrorMsg] = useState('');
   const cameraInputRef = useRef<HTMLInputElement>(null);
@@ -171,12 +185,7 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
       !currentRecorded
     ) {
       setInputMeterKini('');
-      setFotoMeter(undefined);
-      setPhotoRemoved(false);
-      setPhotoErrorMsg('');
-      setCompressedPhotoKb(null);
-      if (cameraInputRef.current) cameraInputRef.current.value = '';
-      if (galleryInputRef.current) galleryInputRef.current.value = '';
+      clearPhotoForUnrecorded();
     } else if (
       prevMeterStateRef.current.id === selectedCustomerId &&
       !prevMeterStateRef.current.isRecorded &&
@@ -203,12 +212,7 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
     const key = normalizeCustomerId(id);
     const m = meterRecords.find(rec => normalizeCustomerId(rec.id) === key);
     setInputMeterKini(m && m.isRecorded ? String(m.meterKini) : '');
-    setFotoMeter(getMeterPhotoSrc(m));
-    setPhotoRemoved(false);
-    setPhotoErrorMsg('');
-    setCompressedPhotoKb(null);
-    if (cameraInputRef.current) cameraInputRef.current.value = '';
-    if (galleryInputRef.current) galleryInputRef.current.value = '';
+    resetPhotoForRecord(m);
     setSaveSuccessMsg('');
     setSaveErrorMsg('');
   };
@@ -258,51 +262,6 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
   const isMeterSmaller = inputMeterKini.trim() !== '' && Number.isFinite(parsedMeterKini) && parsedMeterKini < meterLalu;
   const isMeterInvalid = isMeterOutOfRange || isMeterSmaller;
   const isReadOnlyRecorded = Boolean(activeMeterRecord?.isRecorded && !isAdmin);
-
-  const resetPhotoInputs = (inputEl?: HTMLInputElement | null) => {
-    if (inputEl) inputEl.value = '';
-    if (cameraInputRef.current) cameraInputRef.current.value = '';
-    if (galleryInputRef.current) galleryInputRef.current.value = '';
-  };
-
-  const handlePhotoCapture = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const inputEl = e.target;
-    const file = inputEl.files?.[0];
-    if (!file) return;
-
-    setPhotoErrorMsg('');
-    setIsCompressingPhoto(true);
-    try {
-      const compressed = await compressMeterPhoto(file, { maxDimension: 800, quality: 0.65 });
-      setFotoMeter(compressed.dataUrl);
-      setCompressedPhotoKb(compressed.sizeKb);
-      setPhotoRemoved(false);
-      setPhotoErrorMsg('');
-    } catch (err: any) {
-      const message = err?.message || 'Gagal memproses gambar. Silakan pilih foto lain.';
-      setPhotoErrorMsg(message);
-      if (onShowToast) {
-        onShowToast(message, 'warning', 'Foto Tidak Valid');
-      }
-    } finally {
-      setIsCompressingPhoto(false);
-      resetPhotoInputs(inputEl);
-    }
-  };
-
-  const handleRemovePhoto = () => {
-    setFotoMeter(undefined);
-    setCompressedPhotoKb(null);
-    setPhotoRemoved(true);
-    setPhotoErrorMsg('');
-    resetPhotoInputs();
-  };
-
-  const displayCompressedKb =
-    compressedPhotoKb ??
-    (fotoMeter && fotoMeter.startsWith('data:image/')
-      ? Math.max(1, Math.round(estimateBase64Bytes(fotoMeter) / 1024))
-      : null);
 
   const handleSaveCurrentMeter = (e: React.FormEvent) => {
     e.preventDefault();

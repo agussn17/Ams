@@ -89,6 +89,13 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
 }) => {
   const isAdmin = userRole === 'admin';
   const isPencatat = userRole === 'pencatat';
+  const pendingMeterMap = new Map<string, RevisionRequest>();
+  revisionRequests
+    .filter(r => r.status === 'PENDING' && (r.tipe === 'REVISI_METER' || r.tipe === 'RESET_METER'))
+    .forEach(r => {
+      const key = String(r.targetId || '').trim().toUpperCase();
+      if (key && !pendingMeterMap.has(key)) pendingMeterMap.set(key, r);
+    });
   const [searchTerm, setSearchTerm] = useState('');
   const [customerSearch, setCustomerSearch] = useState('');
   const [filterMode, setFilterMode] = useState<'all' | 'unrecorded' | 'recorded' | 'revised'>('all');
@@ -317,6 +324,14 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
       onShowToast(`Pesan rincian meter untuk ${rec.nama} telah disalin & diarahkan ke WhatsApp.`, 'info');
     }
   };
+
+  const totalCount = customers.length;
+  const recordedCustomerIds = new Set(
+    meterRecords.filter(m => m.isRecorded).map(m => normalizeCustomerId(m.id))
+  );
+  const recordedCount = customers.filter(c => recordedCustomerIds.has(normalizeCustomerId(c.id))).length;
+  const unrecordedCount = totalCount - recordedCount;
+  const revisedCount = meterRecords.filter(m => m.isRevised).length;
 
   return (
     <div className="space-y-6">

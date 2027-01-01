@@ -47,6 +47,7 @@ import { useModalDialog } from '../../hooks/useModalDialog';
 import { SettingsChangePasswordModal } from '../settings/SettingsChangePasswordModal';
 import { SettingsEditUserModal } from '../settings/SettingsEditUserModal';
 import { SettingsResetDataModal } from '../settings/SettingsResetDataModal';
+import { SettingsUsersTable } from '../settings/SettingsUsersTable';
 
 interface SettingViewProps {
   settings: SystemSettings;
@@ -437,6 +438,27 @@ export const SettingView: React.FC<SettingViewProps> = ({
       );
     } else {
       void executeDeleteUser(target);
+    }
+  };
+
+  const handleForceLogoutUserClick = (target: AppUser) => {
+    if (!onForceLogoutUser) return;
+    const runForceLogout = async () => {
+      setForcingLogoutId(target.id);
+      const result = await onForceLogoutUser(target.id);
+      setForcingLogoutId(null);
+      onShowToast?.(result.message, result.success ? 'success' : 'error', result.success ? 'Logout Paksa' : 'Gagal');
+    };
+    if (onRequestConfirm) {
+      onRequestConfirm(
+        'Logout Paksa Pengguna',
+        `Putus sesi login "${target.namaLengkap}" (${target.username}) sekarang? Perangkat petugas akan otomatis keluar ke halaman login.`,
+        () => void runForceLogout(),
+        'Ya, Logout Paksa',
+        true
+      );
+    } else {
+      void runForceLogout();
     }
   };
 
@@ -1233,176 +1255,18 @@ export const SettingView: React.FC<SettingViewProps> = ({
                 </button>
               </form>
 
-              {/* Tabel Daftar Pengguna */}
-              <div className="border border-slate-800 rounded-xl overflow-hidden bg-slate-950">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs text-slate-200">
-                    <thead className="bg-slate-900/90 text-[11px] font-semibold text-slate-400 uppercase border-b border-slate-800">
-                      <tr>
-                        <th className="py-2.5 px-3 sticky left-0 z-20 bg-slate-900">ID</th>
-                        <th className="py-2.5 px-3">Username</th>
-                        <th className="py-2.5 px-3">Nama Lengkap</th>
-                        <th className="py-2.5 px-3 text-center">Role</th>
-                        <th className="py-2.5 px-3 text-center">Status</th>
-                        <th className="py-2.5 px-3 text-right">Aksi</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800/80">
-                      {users.length === 0 ? (
-                        <tr>
-                          <td colSpan={6} className="py-4 text-center text-slate-500 text-xs">
-                            Belum ada daftar pengguna.
-                          </td>
-                        </tr>
-                      ) : (
-                        users.map((u) => {
-                          const isSelf = Boolean(
-                            currentUser &&
-                              (u.id === currentUser.id ||
-                                u.username.toLowerCase() === currentUser.username.toLowerCase())
-                          );
-                          const isDeletingThis = deletingUserId === u.id;
-                          const lastActiveValue = String(u.lastActive || '').trim();
-                          const isOffline = !lastActiveValue || lastActiveValue.toUpperCase() === 'OFFLINE';
-                          const lastActiveTime = !isOffline ? new Date(lastActiveValue).getTime() : NaN;
-                          const activityAge = activityClock - lastActiveTime;
-                          const isOnline = Number.isFinite(lastActiveTime) && activityAge >= 0 && activityAge < 15 * 60 * 1000;
-                          const activityLabel = isOffline
-                            ? 'Offline'
-                            : !Number.isFinite(lastActiveTime)
-                              ? 'Belum login'
-                              : isOnline
-                                ? 'Online'
-                                : new Date(lastActiveTime).toLocaleString('id-ID', { dateStyle: 'short', timeStyle: 'short' });
+              <SettingsUsersTable
+                users={users}
+                currentUser={currentUser}
+                activityClock={activityClock}
+                deletingUserId={deletingUserId}
+                forcingLogoutId={forcingLogoutId}
+                onChangePassword={onChangeOwnPassword ? openChangePwModal : undefined}
+                onEditUser={onUpdateUser ? openEditUserModal : undefined}
+                onForceLogout={onForceLogoutUser ? handleForceLogoutUserClick : undefined}
+                onDeleteUser={onDeleteUser ? handleRequestDeleteUser : undefined}
+              />
 
-                          return (
-                            <tr key={u.id} className="hover:bg-slate-900/60">
-                              <td className="py-2 px-3 font-mono font-semibold text-cyan-400 whitespace-nowrap sticky left-0 z-10 bg-slate-950">
-                                {u.id}
-                              </td>
-                              <td className="py-2 px-3 font-mono text-white whitespace-nowrap">
-                                {u.username}
-                              </td>
-                              <td className="py-2 px-3 text-slate-300">
-                                {u.namaLengkap}
-                              </td>
-                              <td className="py-2 px-3 text-center whitespace-nowrap">
-                                <span
-                                  className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-semibold uppercase ${
-                                    u.role === 'admin'
-                                      ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30'
-                                      : u.role === 'pencatat'
-                                      ? 'bg-teal-500/15 text-teal-300 border border-teal-500/30'
-                                      : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-                                  }`}
-                                >
-                                  {u.role}
-                                </span>
-                              </td>
-                              <td className="py-2 px-3 text-center whitespace-nowrap">
-                                <span
-                                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                                    isOnline
-                                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                                      : 'bg-slate-800 text-slate-400 border border-slate-700'
-                                  }`}
-                                  title={Number.isFinite(lastActiveTime) ? new Date(lastActiveTime).toLocaleString('id-ID') : undefined}
-                                >
-                                  {isOnline && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
-                                  {activityLabel}
-                                </span>
-                              </td>
-                              <td className="py-2 px-3 text-right whitespace-nowrap">
-                                {isSelf ? (
-                                  onChangeOwnPassword ? (
-                                    <button
-                                      type="button"
-                                      onClick={openChangePwModal}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 text-[11px] font-semibold transition-colors cursor-pointer"
-                                    >
-                                      <KeyRound className="w-3 h-3" />
-                                      <span>Ganti Password</span>
-                                    </button>
-                                  ) : (
-                                    <span className="text-[11px] text-slate-500 italic">
-                                      Akun Anda
-                                    </span>
-                                  )
-                                ) : (
-                                  <div className="inline-flex items-center justify-end gap-2 sm:gap-1.5">
-                                    {onUpdateUser && (
-                                      <button
-                                        type="button"
-                                        onClick={() => openEditUserModal(u)}
-                                        disabled={isDeletingThis}
-                                        title={`Edit ${u.namaLengkap}`}
-                                        aria-label={`Edit ${u.username}`}
-                                        className="p-2 sm:p-1.5 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-400 border border-cyan-500/30 transition-colors cursor-pointer disabled:opacity-50"
-                                      >
-                                        <Pencil className="w-3.5 h-3.5" />
-                                      </button>
-                                    )}
-                                    {onForceLogoutUser && (
-                                      <button
-                                        type="button"
-                                        disabled={forcingLogoutId === u.id || isDeletingThis}
-                                        onClick={() => {
-                                          const runForceLogout = async () => {
-                                            setForcingLogoutId(u.id);
-                                            const res = await onForceLogoutUser(u.id);
-                                            setForcingLogoutId(null);
-                                            onShowToast?.(res.message, res.success ? 'success' : 'error', res.success ? 'Logout Paksa' : 'Gagal');
-                                          };
-                                          if (onRequestConfirm) {
-                                            onRequestConfirm(
-                                              'Logout Paksa Pengguna',
-                                              `Putus sesi login "${u.namaLengkap}" (${u.username}) sekarang? Perangkat petugas akan otomatis keluar ke halaman login.`,
-                                              () => void runForceLogout(),
-                                              'Ya, Logout Paksa',
-                                              true
-                                            );
-                                          } else {
-                                            void runForceLogout();
-                                          }
-                                        }}
-                                        className="p-2 sm:p-1.5 rounded-lg bg-slate-800 hover:bg-amber-600/30 text-amber-400 border border-slate-700 hover:border-amber-500/40 disabled:opacity-50 transition-colors cursor-pointer"
-                                        title="Logout Paksa Perangkat Petugas"
-                                        aria-label={`Logout paksa ${u.username}`}
-                                      >
-                                        <LogOut className="w-3.5 h-3.5" />
-                                      </button>
-                                    )}
-                                    {onDeleteUser && (
-                                      <button
-                                        type="button"
-                                        onClick={() => handleRequestDeleteUser(u)}
-                                        disabled={isDeletingThis}
-                                        title={`Hapus ${u.namaLengkap}`}
-                                        aria-label={`Hapus ${u.username}`}
-                                        className="p-2 sm:p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 transition-colors cursor-pointer disabled:opacity-50"
-                                      >
-                                        {isDeletingThis ? (
-                                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                        ) : (
-                                          <Trash2 className="w-3.5 h-3.5" />
-                                        )}
-                                      </button>
-                                    )}
-                                  </div>
-                                )}
-                              </td>
-                            </tr>
-                          );
-                        })
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-              </div>
-              )}
-            </div>
-          )}
 
           {/* Card Backup & Import JSON */}
           <div className={`${activeMobileSection === 'system' ? '' : 'hidden'} md:block bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden`}>

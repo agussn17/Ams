@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, Suspense } from 'react';
+import { lazy, useState, useEffect, useCallback, useRef, Suspense } from 'react';
 import {
   Customer, MeterRecord, PaymentTransaction, SystemSettings, GoogleSyncConfig,
   MeterRevisionLog, PaymentRevisionLog, ArchivedPeriodReport, CheckpointSnapshot,
@@ -11,6 +11,11 @@ import { Header } from './components/Header';
 import { AppMainContent } from './components/AppMainContent';
 import { Navigation } from './components/Navigation';
 import { LoginView } from './components/LoginView';
+const ReceiptModal = lazy(() => import('./components/modals/ReceiptModal').then(m => ({ default: m.ReceiptModal })));
+const PeriodeRolloverModal = lazy(() => import('./components/modals/PeriodeRolloverModal').then(m => ({ default: m.PeriodeRolloverModal })));
+const UserGuideModal = lazy(() => import('./components/modals/UserGuideModal').then(m => ({ default: m.UserGuideModal })));
+const CashReconciliationModal = lazy(() => import('./components/modals/CashReconciliationModal').then(m => ({ default: m.CashReconciliationModal })));
+const SyncModal = lazy(() => import('./components/modals/SyncModal').then(m => ({ default: m.SyncModal })));
 import { ConfirmModal } from './components/modals/ConfirmModal';
 import { ToastNotification } from './components/modals/ToastNotification';
 import { createSnapshotFromState, filterTransactionsByPeriod, getTxMonthKey, periodNameToKey } from './utils/periodReports';

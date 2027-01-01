@@ -12,7 +12,6 @@ import {
   AlertTriangle,
   Info,
   ClipboardList,
-  X
 } from 'lucide-react';
 import { Customer, MeterRecord, PaymentTransaction, SystemSettings, UserRole } from '../../types';
 import { formatPeriode, formatRupiah, formatNumber, generateWhatsAppMessage, isRevisionLogMethod, resolveMeterTarif, safeOpenWhatsApp } from '../../utils/formatters';

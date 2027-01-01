@@ -14,8 +14,6 @@ import {
 import { Customer, MeterRecord, PaymentTransaction, RevisionRequest, SystemSettings, UserRole } from '../../types';
 import { formatPeriode, formatNumber, generateWhatsAppMessage, isFrozenMeterTarif, isSafeMeterPhotoRef, resolveMeterTarif, safeOpenWhatsApp } from '../../utils/formatters';
 import { useMeterPhotoState } from '../../hooks/useMeterPhotoState';
-import { MeterRevisionModal } from '../modals/MeterRevisionModal';
-import { RevisionLogModal } from '../modals/RevisionLogModal';
 import { InputMeterRecordsTable } from './InputMeterRecordsTable';
 import { MeterEntryForm } from '../meter/MeterEntryForm';
 import { InputMeterModals, type MeterRevisionSaveHandler, type MeterResetRecordHandler } from './InputMeterModals';

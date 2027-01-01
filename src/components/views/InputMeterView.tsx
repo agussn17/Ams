@@ -5,16 +5,11 @@ import {
   AlertCircle,
   CreditCard,
   Send,
-  Camera,
-  X,
   Check,
   ChevronRight,
   Edit3,
   History,
   ShieldAlert,
-  AlertTriangle,
-  Loader2,
-  ExternalLink
 } from 'lucide-react';
 import { Customer, MeterRecord, PaymentTransaction, RevisionRequest, SystemSettings, UserRole } from '../../types';
 import { formatPeriode, formatNumber, generateWhatsAppMessage, isFrozenMeterTarif, isSafeMeterPhotoRef, resolveMeterTarif, safeOpenWhatsApp } from '../../utils/formatters';
@@ -23,6 +18,7 @@ import { MeterRevisionModal } from '../modals/MeterRevisionModal';
 import { RevisionLogModal } from '../modals/RevisionLogModal';
 import { InputMeterRecordsTable } from './InputMeterRecordsTable';
 import { MeterEntryForm } from '../meter/MeterEntryForm';
+import { InputMeterModals, type MeterRevisionSaveHandler, type MeterResetRecordHandler } from './InputMeterModals';
 
 interface InputMeterViewProps {
   customers: Customer[];
@@ -280,6 +276,23 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
   const handleOpenRevision = (rec: MeterRecord) => {
     setRevisionRecord(rec);
     setIsRevisionModalOpen(true);
+  };
+
+  const handleSaveRevision: MeterRevisionSaveHandler = (id, newKini, newLalu, reason, foto, pet) => {
+    onReviseMeter(id, newKini, newLalu, reason, foto, pet);
+    if (normalizeCustomerId(selectedCustomerId) === normalizeCustomerId(id)) {
+      setFotoMeter(foto === '' ? undefined : isSafeMeterPhotoRef(foto));
+      setPhotoRemoved(false);
+      setInputMeterKini(String(newKini));
+    }
+    setSaveSuccessMsg(`Berhasil merevisi catatan meter pelanggan ${id}.`);
+    scheduleClearSuccessMsg();
+  };
+
+  const handleResetRevisionRecord: MeterResetRecordHandler = (id, reason) => {
+    onResetMeter(id, reason);
+    setSaveSuccessMsg(`Pencatatan meter pelanggan ${id} telah dibatalkan.`);
+    scheduleClearSuccessMsg();
   };
 
   const unrecordedList = customers.filter(c => {
@@ -617,107 +630,31 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
 
       </div>
 
-      {/* Modal Revisi Meter */}
-      <MeterRevisionModal
-        isOpen={isRevisionModalOpen}
-        onClose={() => {
+      <InputMeterModals
+        isRevisionModalOpen={isRevisionModalOpen}
+        revisionRecord={revisionRecord}
+        revisionCustomer={customers.find(c => normalizeCustomerId(c.id) === normalizeCustomerId(revisionRecord?.id))}
+        settings={settings}
+        onCloseRevisionModal={() => {
           setIsRevisionModalOpen(false);
           setRevisionRecord(null);
         }}
-        record={revisionRecord}
-        customer={customers.find(c => normalizeCustomerId(c.id) === normalizeCustomerId(revisionRecord?.id))}
-        settings={settings}
-        onSaveRevision={(id, newKini, newLalu, reason, foto, pet) => {
-          onReviseMeter(id, newKini, newLalu, reason, foto, pet);
-          if (normalizeCustomerId(selectedCustomerId) === normalizeCustomerId(id)) {
-            setFotoMeter(foto === '' ? undefined : isSafeMeterPhotoRef(foto));
-            setPhotoRemoved(false);
-            setInputMeterKini(String(newKini));
-          }
-          setSaveSuccessMsg(`Berhasil merevisi catatan meter pelanggan ${id}.`);
-          scheduleClearSuccessMsg();
-        }}
-        onResetRecord={(id, reason) => {
-          onResetMeter(id, reason);
-          setSaveSuccessMsg(`Pencatatan meter pelanggan ${id} telah dibatalkan.`);
-          scheduleClearSuccessMsg();
-        }}
+        onSaveRevision={handleSaveRevision}
+        onResetRecord={handleResetRevisionRecord}
         onSubmitRevisionRequest={onSubmitRevisionRequest}
         userRole={userRole}
         webAppUrl={webAppUrl}
         authToken={authToken}
         currentUserName={currentUserName}
-      />
-
-      {/* Modal Log Revisi Data */}
-      <RevisionLogModal
-        isOpen={isLogModalOpen}
-        onClose={() => setIsLogModalOpen(false)}
+        isLogModalOpen={isLogModalOpen}
+        onCloseLogModal={() => setIsLogModalOpen(false)}
         meterRecords={meterRecords}
         transactions={transactions}
+        activePhotoModal={activePhotoModal}
+        photoModalRef={photoModalRef}
+        modalPhoto={modalPhoto}
+        onClosePhotoModal={() => setActivePhotoModal(null)}
       />
-
-      {/* Lightbox Modal untuk Preview Foto Meteran */}
-      {activePhotoModal && (
-        <div
-          ref={photoModalRef}
-          role="dialog"
-          aria-modal="true"
-          aria-label="Bukti Fisik Angka Meter"
-          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
-        >
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-lg w-full p-4 relative shadow-2xl">
-            <button
-              type="button"
-              onClick={() => setActivePhotoModal(null)}
-              aria-label="Tutup pratinjau foto"
-              className="absolute top-3 right-3 p-1.5 rounded-full bg-slate-800 text-white hover:bg-slate-700 cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
-            <h4 className="text-sm font-bold text-white mb-3 flex items-center gap-2">
-              <Camera className="w-4 h-4 text-cyan-400" />
-              <span>Bukti Fisik Angka Meter</span>
-            </h4>
-            <div className="rounded-xl overflow-hidden bg-black flex items-center justify-center min-h-[200px] max-h-[70vh]">
-              {modalPhoto.isLoading ? (
-                <div className="flex flex-col items-center gap-2 text-slate-300 text-xs py-12">
-                  <Loader2 className="w-6 h-6 text-cyan-400 animate-spin" />
-                  <span>Memuat foto...</span>
-                </div>
-              ) : modalPhoto.error ? (
-                <div className="text-center px-6 py-10 space-y-2">
-                  <AlertTriangle className="w-6 h-6 text-amber-400 mx-auto" />
-                  <p className="text-xs text-amber-300">{modalPhoto.error}</p>
-                </div>
-              ) : modalPhoto.src ? (
-                <img
-                  src={modalPhoto.src}
-                  alt="Bukti Meteran"
-                  referrerPolicy="no-referrer"
-                  onError={modalPhoto.handleImageError}
-                  className="w-full h-auto object-contain max-h-[70vh]"
-                />
-              ) : (
-                <p className="text-xs text-slate-400 py-10">Foto tidak tersedia.</p>
-              )}
-            </div>
-            {modalPhoto.driveViewUrl && (
-              <div className="mt-3 flex justify-end">
-                <a
-                  href={modalPhoto.driveViewUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-cyan-300 text-xs font-semibold transition-colors"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Buka di Google Drive</span>
-                </a>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
     </div>
   );
 };

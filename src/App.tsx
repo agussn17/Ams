@@ -41,10 +41,7 @@ import {
   OfflineRejection, OfflineStorageFullDetail, OfflinePhotoWarningDetail
 } from './utils/offlineSync';
 import { clearPrivatePhotoCache } from './utils/photoLoader';
-import {
-  clearAllOfflineMeterPhotos,
-  deleteOfflineMeterPhoto,
-  isOfflinePhotoRef } from './utils/offlinePhotoStore';
+import { deleteOfflineMeterPhoto, isOfflinePhotoRef } from './utils/offlinePhotoStore';
 import { AlertTriangle, CheckCircle2, Clock, RefreshCw } from 'lucide-react';
 
 import { STORAGE_KEY_SETTINGS, STORAGE_KEY_CUSTOMERS, STORAGE_KEY_METERS, STORAGE_KEY_TRANSACTIONS, STORAGE_KEY_SYNC, STORAGE_KEY_PERIOD_REPORTS, STORAGE_KEY_CHECKPOINT, STORAGE_KEY_CURRENT_USER, STORAGE_KEY_USERS, STORAGE_KEY_REVISION_REQUESTS, safeSetLocalStorage, FETCH_TIMEOUT_MS, fetchWithTimeout, fetchJsonWithTimeout, PERSISTED_SESSION_TTL_MS, USERS_FETCH_COOLDOWN_MS, serializePersistedSession, parsePersistedSession, persistSessionEnvelopeForUser, isSameActiveAsyncSession, isPullApplySafe, shouldDeleteOrphanPhotoAfterRollback, resolveAdminWriteFeedback, mergeRemoteUsersList, reconcileBalancesByCustomerAuthority } from './utils/appStateHelpers';
@@ -69,6 +66,7 @@ export default function App() {
     setSyncConfig,
     periodReports,
     setPeriodReports,
+    checkpoint,
     setCheckpoint,
     users,
     setUsers,

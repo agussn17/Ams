@@ -2,11 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Settings,
   Download,
-  Globe,
-  RefreshCw,
-  ChevronDown,
-  FileSpreadsheet,
-  Code2,
   LogOut,
   KeyRound,
   ShieldCheck
@@ -22,7 +17,7 @@ import {
   SystemSettings,
   UserRole
 } from '../../types';
-import { formatPeriode, isValidGasWebAppUrl } from '../../utils/formatters';
+import { formatPeriode } from '../../utils/formatters';
 import { filterTransactionsByPeriod } from '../../utils/periodReports';
 import { MIN_PASSWORD_LENGTH, validateNewPassword } from '../../utils/auth';
 import { usePwaInstall } from '../../hooks/usePwaInstall';
@@ -33,6 +28,7 @@ import { SettingsBackupSection } from '../settings/SettingsBackupSection';
 import { SettingsBusinessSection } from '../settings/SettingsBusinessSection';
 import { SettingsUserManagementSection } from '../settings/SettingsUserManagementSection';
 import { SettingsOperationalActions } from '../settings/SettingsOperationalActions';
+import { SettingsGoogleAppsScriptSection } from '../settings/SettingsGoogleAppsScriptSection';
 
 interface SettingViewProps {
   settings: SystemSettings;
@@ -141,13 +137,9 @@ export const SettingView: React.FC<SettingViewProps> = ({
   const [changeReason, setChangeReason] = useState<string>('');
   const [settingsError, setSettingsError] = useState<string>('');
   const [savedSuccess, setSavedSuccess] = useState(false);
-  const [webAppUrlInput, setWebAppUrlInput] = useState(syncConfig.webAppUrl || '');
-  const [isWebAppUrlEditable, setIsWebAppUrlEditable] = useState(false);
-  const [isGasAccordionOpen, setIsGasAccordionOpen] = useState(false);
   const [isBusinessAccordionOpen, setIsBusinessAccordionOpen] = useState(false);
   const [isBackupAccordionOpen, setIsBackupAccordionOpen] = useState(false);
   const [activeMobileSection, setActiveMobileSection] = useState<'operational' | 'business' | 'system'>('operational');
-  const [isDeveloperAccordionOpen, setIsDeveloperAccordionOpen] = useState(false);
   const [isResetModalOpen, setIsResetModalOpen] = useState(false);
   const [resetConfirmText, setResetConfirmText] = useState('');
   const [resetAdminPassword, setResetAdminPassword] = useState('');
@@ -174,10 +166,6 @@ export const SettingView: React.FC<SettingViewProps> = ({
     setBatasLonjakanInput(String(settings.batasLonjakan ?? 40));
     setBatasSelisihInput(String(settings.batasSelisihRekonsiliasi ?? 50000));
   }, [settings]);
-
-  useEffect(() => {
-    setWebAppUrlInput(syncConfig.webAppUrl || '');
-  }, [syncConfig.webAppUrl]);
 
   const periodActiveTransactions = useMemo(
     () => filterTransactionsByPeriod(transactions, formattedActivePeriode).filter(t => !t.isCancelled),
@@ -221,23 +209,6 @@ export const SettingView: React.FC<SettingViewProps> = ({
     setSavedSuccess(true);
     setTimeout(() => setSavedSuccess(false), 3000);
     onShowToast?.('Pengaturan sistem berhasil disimpan.', 'success', 'Tersimpan');
-  };
-
-  const handleSaveSync = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanedUrl = webAppUrlInput.trim();
-    if (cleanedUrl && !isValidGasWebAppUrl(cleanedUrl)) {
-      onShowToast?.('URL Web App harus menggunakan https://script.google.com/.../exec yang valid.', 'error', 'URL Tidak Valid');
-      return;
-    }
-    onUpdateSyncConfig({
-      ...syncConfig,
-      webAppUrl: cleanedUrl,
-      status: cleanedUrl ? 'connected' : 'disconnected'
-    });
-    setWebAppUrlInput(cleanedUrl);
-    setIsWebAppUrlEditable(false);
-    onShowToast?.('URL Google Apps Script berhasil disimpan.', 'success', 'Pengaturan Tersimpan');
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -467,265 +438,15 @@ export const SettingView: React.FC<SettingViewProps> = ({
             )}
           </div>
           {!isInstalled && !canInstall && showManualInstallGuide && (
-            <div className="p-3.5 rounded-xl bg-slate-950 border border-cyan-500/30 text-xs text-slate-300 space-y-1.5">
-              <p className="font-semibold text-cyan-300">Pasang ke Layar Utama (Manual)</p>
-              <p>Android (Chrome): ketuk menu titik tiga (⋮) di pojok kanan atas, lalu pilih <span className="font-semibold text-white">Instal aplikasi</span> atau <span className="font-semibold text-white">Tambahkan ke layar utama</span>.</p>
-              <p>iPhone / iPad (Safari): ketuk tombol <span className="font-semibold text-white">Bagikan</span>, lalu pilih <span className="font-semibold text-white">Tambah ke Layar Utama</span>.</p>
-            </div>
-          )}
-        </div>
-
-        {changePasswordModal}
-      </div>
-    );
-  }
-
-  return (
-    <div className="space-y-6">
-      {/* Page Header */}
-      <div className="bg-slate-900 border border-slate-800 p-4 sm:p-5 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h2 className="text-lg sm:text-xl font-bold text-white flex items-center gap-2">
-            <Settings className="w-5 h-5 text-cyan-400" />
-            <span>Pengaturan &amp; Manajemen Sistem</span>
-          </h2>
-          <p className="text-xs text-slate-400 mt-1">
-            Kelola tarif air, profil usaha, akun pengguna, pergantian periode bulanan, sinkronisasi, dan cadangan data.
-          </p>
-        </div>
-
-        {currentUser && onChangeOwnPassword && (
-          <button
-            type="button"
-            onClick={openChangePwModal}
-            className="self-start sm:self-auto px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-cyan-600/20 hover:border-cyan-500/40 text-cyan-300 border border-slate-700 text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <KeyRound className="w-4 h-4" />
-            <span>Ganti Password Saya</span>
-          </button>
-        )}
-      </div>
-
-      <nav className="grid grid-cols-3 gap-2 md:hidden" aria-label="Bagian pengaturan">
-        {([
-          ['operational', 'Operasional'],
-          ['business', 'Usaha & Akun'],
-          ['system', 'Sistem & Backup']
-        ] as const).map(([section, label]) => (
-          <button
-            key={section}
-            type="button"
-            onClick={() => setActiveMobileSection(section)}
-            aria-pressed={activeMobileSection === section}
-            className={`rounded-full border px-2 py-2 text-[11px] font-semibold transition-colors cursor-pointer ${
-              activeMobileSection === section
-                ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-300'
-                : 'bg-slate-900 border-slate-800 text-slate-400'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </nav>
-
-      <SettingsOperationalActions
-        activeMobileSection={activeMobileSection}
-        isAdmin={isAdmin}
-        activePeriod={formattedActivePeriode}
-        syncConfig={syncConfig}
-        onOpenSyncModal={onOpenSyncModal}
-        onOpenRollover={onOpenRollover}
-        onOpenGuide={onOpenGuide}
-        onOpenHistory={onOpenHistory}
-        onOpenAuditLog={onOpenAuditLog}
-        canInstall={canInstall}
-        isInstalled={isInstalled}
-        onPromptInstall={() => {
-          void promptInstall();
-        }}
-        showManualInstallGuide={showManualInstallGuide}
-        onToggleManualInstallGuide={() => setShowManualInstallGuide(prev => !prev)}
-      />
-
-      {/* Main 2-Column Content */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
-        <SettingsBusinessSection
-          isVisibleOnMobile={activeMobileSection === 'business'}
-          isOpen={isBusinessAccordionOpen}
-          onToggle={() => setIsBusinessAccordionOpen(prev => !prev)}
-          currentTariff={settings.tarifDefault}
-          formSettings={formSettings}
-          onFormFieldChange={(field, value) => setFormSettings({ ...formSettings, [field]: value })}
-          activePeriod={formattedActivePeriode}
-          tariffInput={tarifInput}
-          onTariffInputChange={setTarifInput}
-          surgeLimitInput={batasLonjakanInput}
-          onSurgeLimitInputChange={setBatasLonjakanInput}
-          reconciliationLimitInput={batasSelisihInput}
-          onReconciliationLimitInputChange={setBatasSelisihInput}
-          changeReason={changeReason}
-          onChangeReason={(value) => {
-            setChangeReason(value);
-            if (settingsError) setSettingsError('');
-          }}
-          settingsError={settingsError}
-          savedSuccess={savedSuccess}
-          onSave={handleSave}
-        />
-
-        {/* Kolom Kanan: Manajemen Pengguna + Backup JSON + Google Apps Script */}
-        <div className="contents md:block md:space-y-6">
-          <SettingsUserManagementSection
-            currentUser={currentUser}
-            users={users}
+            <SettingsGoogleAppsScriptSection
+            isVisibleOnMobile={activeMobileSection === 'system'}
             syncConfig={syncConfig}
-            activeMobileSection={activeMobileSection}
-            onAddUser={onAddUser}
-            onUpdateUser={onUpdateUser}
-            onDeleteUser={onDeleteUser}
-            onForceLogoutUser={onForceLogoutUser}
-            onRefreshUsers={onRefreshUsers}
-            onOpenChangePassword={onChangeOwnPassword ? openChangePwModal : undefined}
-            onRequestConfirm={onRequestConfirm}
+            onUpdateSyncConfig={onUpdateSyncConfig}
+            onOpenSyncModal={onOpenSyncModal}
+            onDownloadSheet={onDownloadSheet}
+            onOpenAppsScriptHub={onOpenAppsScriptHub}
             onShowToast={onShowToast}
           />
-          <SettingsBackupSection
-            isVisibleOnMobile={activeMobileSection === 'system'}
-            isOpen={isBackupAccordionOpen}
-            onToggle={() => setIsBackupAccordionOpen(prev => !prev)}
-            activePeriod={formattedActivePeriode}
-            customerCount={customers.length}
-            recordedMeterCount={recordedMeterCount}
-            totalCash={totalKasTerkini}
-            archiveCount={periodReports.length}
-            includeSyncUrl={includeSyncUrlInExport}
-            onIncludeSyncUrlChange={setIncludeSyncUrlInExport}
-            onExportJson={() => onExportJson(includeSyncUrlInExport)}
-            onImportFileChange={handleFileChange}
-            onOpenResetModal={() => {
-              setResetConfirmText('');
-              setResetAdminPassword('');
-              setShowResetPassword(false);
-              setResetError(null);
-              setIsResettingData(false);
-              setIsResetModalOpen(true);
-            }}
-          />
-
-          {/* Accordion Koneksi Google Apps Script URL */}
-          <div className={`${activeMobileSection === 'system' ? '' : 'hidden'} md:block bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden`}>
-            <button
-              type="button"
-              onClick={() => setIsGasAccordionOpen(prev => !prev)}
-              aria-expanded={isGasAccordionOpen}
-              className="w-full p-5 flex items-center justify-between gap-3 text-left hover:bg-slate-800/40 transition-colors cursor-pointer"
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-9 h-9 rounded-lg bg-slate-800 text-cyan-400 flex items-center justify-center shrink-0">
-                  <Globe className="w-4 h-4" />
-                </div>
-                <div className="min-w-0">
-                  <h3 className="font-semibold text-sm text-white">
-                    Pengaturan Google Apps Script URL
-                  </h3>
-                  <p className="text-xs text-slate-400 line-clamp-2 mt-0.5">
-                    {syncConfig.webAppUrl
-                      ? 'URL Web App terpasang · Klik untuk ubah atau lihat alat spreadsheet'
-                      : 'Opsional · Klik untuk menghubungkan URL Web App Google Sheets'}
-                  </p>
-                </div>
-              </div>
-              <ChevronDown
-                className={`w-4 h-4 text-slate-400 shrink-0 transition-transform duration-200 ${
-                  isGasAccordionOpen ? 'rotate-180' : ''
-                }`}
-              />
-            </button>
-
-            {isGasAccordionOpen && (
-              <div className="px-5 pb-5 pt-2 border-t border-slate-800 space-y-4">
-                <form onSubmit={handleSaveSync} className="space-y-3">
-                  <div>
-                    <div className="flex items-center justify-between gap-3 mb-1.5">
-                      <label className="block text-xs font-medium text-slate-300">
-                        Google Apps Script Web App URL
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => setIsWebAppUrlEditable((editable) => !editable)}
-                        className="text-[11px] font-medium text-cyan-400 hover:text-cyan-300 transition-colors cursor-pointer whitespace-nowrap"
-                      >
-                        {isWebAppUrlEditable ? 'Kunci URL' : 'Ubah URL'}
-                      </button>
-                    </div>
-                    <input
-                      type="url"
-                      placeholder="https://script.google.com/macros/s/.../exec"
-                      value={webAppUrlInput}
-                      onChange={(e) => setWebAppUrlInput(e.target.value)}
-                      readOnly={!isWebAppUrlEditable}
-                      className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3.5 py-2 text-xs text-white outline-none font-mono read-only:text-slate-400"
-                    />
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="submit"
-                      className="bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold px-4 py-2 rounded-xl transition-colors cursor-pointer"
-                    >
-                      Simpan URL
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onOpenSyncModal}
-                      className="bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-xs font-semibold px-3.5 py-2 rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      <span>Panel Sinkronisasi</span>
-                    </button>
-                  </div>
-                </form>
-
-                {(onDownloadSheet || onOpenAppsScriptHub) && (
-                  <div className="border-t border-slate-800 pt-3">
-                    <button
-                      type="button"
-                      onClick={() => setIsDeveloperAccordionOpen((open) => !open)}
-                      aria-expanded={isDeveloperAccordionOpen}
-                      className="w-full flex items-center justify-between gap-3 text-left text-xs font-semibold text-slate-300 hover:text-white transition-colors cursor-pointer"
-                    >
-                      <span>Alat Setup &amp; Developer</span>
-                      <ChevronDown className={`w-4 h-4 text-slate-400 transition-transform ${isDeveloperAccordionOpen ? 'rotate-180' : ''}`} />
-                    </button>
-                    {isDeveloperAccordionOpen && (
-                      <div className="pt-3 flex flex-wrap items-center gap-2">
-                        {onDownloadSheet && (
-                          <button
-                            type="button"
-                            onClick={onDownloadSheet}
-                            className="bg-slate-950 hover:bg-slate-800 border border-slate-800 text-emerald-400 text-xs font-medium px-3 py-2 rounded-xl flex items-center gap-1.5 transition-colors cursor-pointer"
-                          >
-                            <FileSpreadsheet className="w-3.5 h-3.5" />
-                            <span>Unduh Template Sheet (.xlsx)</span>
-                          </button>
-                        )}
-                        {onOpenAppsScriptHub && (
-                          <button
-                            type="button"
-                            onClick={onOpenAppsScriptHub}
-                            className="bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-300 text-xs font-medium px-3 py-2 rounded-xl flex items-center gap-1.5 transition-colors cursor-pointer"
-                          >
-                            <Code2 className="w-3.5 h-3.5 text-cyan-400" />
-                            <span>Lihat Kode Apps Script</span>
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
         </div>
       </div>
       <SettingsResetDataModal

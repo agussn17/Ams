@@ -7,7 +7,6 @@ import {
   CreditCard,
   Send,
   Save,
-  ArrowRight,
   Camera,
   X,
   Check,
@@ -20,7 +19,7 @@ import {
   ExternalLink
 } from 'lucide-react';
 import { Customer, MeterRecord, PaymentTransaction, RevisionRequest, SystemSettings, UserRole } from '../../types';
-import { formatPeriode, formatRupiah, formatNumber, generateWhatsAppMessage, isFrozenMeterTarif, isSafeMeterPhotoRef, resolveMeterTarif, safeOpenWhatsApp } from '../../utils/formatters';
+import { formatPeriode, formatNumber, generateWhatsAppMessage, isFrozenMeterTarif, isSafeMeterPhotoRef, resolveMeterTarif, safeOpenWhatsApp } from '../../utils/formatters';
 import { useMeterPhotoState } from '../../hooks/useMeterPhotoState';
 import { MeterRevisionModal } from '../modals/MeterRevisionModal';
 import { RevisionLogModal } from '../modals/RevisionLogModal';

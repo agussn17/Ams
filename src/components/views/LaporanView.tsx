@@ -9,9 +9,7 @@ import {
   Copy,
   Check,
   Send,
-  Scale,
   RefreshCw,
-  ChevronDown
 } from 'lucide-react';
 import {
   ArchivedPeriodReport,
@@ -23,7 +21,6 @@ import {
 } from '../../types';
 import {
   formatPeriode,
-  formatTanggal,
   formatRupiah,
   formatNumber,
   generateGroupSummaryWhatsApp,
@@ -36,6 +33,7 @@ import { ReportPrintModal } from '../modals/ReportPrintModal';
 import { ReportPaymentDetails } from '../reports/ReportPaymentDetails';
 import { ReportRecordsTable } from '../reports/ReportRecordsTable';
 import { ReportPeriodSelector } from '../reports/ReportPeriodSelector';
+import { ReportCashReconciliation } from '../reports/ReportCashReconciliation';
 
 import { resolveReportRecordRemainingBalance } from '../../utils/reportCalculations';
 export { resolveReportRecordRemainingBalance } from '../../utils/reportCalculations';
@@ -639,91 +637,16 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
         />
       )}
 
-      {/* Penyesuaian Rekonsiliasi Kas (Khusus Admin, terpisah dari Pembayaran Pelanggan) */}
       {isAdmin && reconciliationTxs.length > 0 && (
-        <div className="bg-slate-900 border border-amber-500/40 rounded-xl overflow-hidden shadow-lg">
-          <button
-            type="button"
-            onClick={() => setIsReconciliationDetailOpen(prev => !prev)}
-            aria-expanded={isReconciliationDetailOpen}
-            className={`w-full px-4 py-3 bg-amber-950/30 hover:bg-amber-950/50 transition-colors flex items-center justify-between gap-2 text-left cursor-pointer ${
-              isReconciliationDetailOpen ? 'border-b border-amber-500/30' : ''
-            }`}
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <Scale className="w-4 h-4 text-amber-400 shrink-0" />
-              <h3 className="text-xs font-bold uppercase tracking-wider text-amber-200 truncate">
-                Penyesuaian Rekonsiliasi Kas — {displayPeriode}
-              </h3>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <span className={`text-xs font-mono tabular-nums font-bold whitespace-nowrap ${
-                totalPenyesuaianKas > 0 ? 'text-emerald-400' : totalPenyesuaianKas < 0 ? 'text-rose-400' : 'text-slate-300'
-              }`}>
-                {reconciliationTxs.length} Penyesuaian
-                {isAdmin
-                  ? ` (${totalPenyesuaianKas > 0 ? '+' : totalPenyesuaianKas < 0 ? '-' : ''}${formatRupiah(Math.abs(totalPenyesuaianKas))})`
-                  : ''}
-              </span>
-              <ChevronDown
-                className={`w-4 h-4 text-amber-300 shrink-0 transition-transform duration-200 ${
-                  isReconciliationDetailOpen ? 'rotate-180' : ''
-                }`}
-              />
-            </div>
-          </button>
-          {isReconciliationDetailOpen && (
-          <>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs text-slate-200">
-              <thead className="bg-slate-950/40 text-slate-400 font-bold uppercase border-b border-slate-800">
-                <tr>
-                  <th className="py-2.5 px-3 whitespace-nowrap">No Transaksi</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">Tanggal</th>
-                  <th className="py-2.5 px-3 text-right whitespace-nowrap">Jumlah Penyesuaian</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">Petugas</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">Kategori &amp; Keterangan</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-700/50">
-                {reconciliationTxs.map(t => {
-                  const amt = Number(t.jumlahBayar) || 0;
-                  return (
-                    <tr key={t.noTransaksi} className="hover:bg-amber-500/5">
-                      <td className="py-2.5 px-3 font-mono text-amber-300">{t.noTransaksi}</td>
-                      <td className="py-2.5 px-3 font-mono text-slate-400">{formatTanggal(t.tanggal)}</td>
-                      <td className={`py-2.5 px-3 text-right font-mono font-bold ${amt >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                        {amt > 0 ? `+${formatRupiah(amt)}` : amt < 0 ? `-${formatRupiah(Math.abs(amt))}` : formatRupiah(0)}
-                      </td>
-                      <td className="py-2.5 px-3 text-slate-200">{t.kasir}</td>
-                      <td className="py-2.5 px-3 text-slate-300">{t.keterangan || '-'}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-          {isAdmin && (
-            <div className="px-4 py-2.5 bg-slate-950/60 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="text-slate-400">
-                Total Penyesuaian:{' '}
-                <strong className={`font-mono ${totalPenyesuaianKas >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                  {totalPenyesuaianKas > 0
-                    ? `+${formatRupiah(totalPenyesuaianKas)}`
-                    : totalPenyesuaianKas < 0
-                    ? `-${formatRupiah(Math.abs(totalPenyesuaianKas))}`
-                    : formatRupiah(0)}
-                </strong>
-              </span>
-              <span className="text-slate-200 font-semibold">
-                Total Kas Bersih (Pembayaran + Penyesuaian):{' '}
-                <strong className="font-mono text-emerald-400">{formatRupiah(totalKasMasuk)}</strong>
-              </span>
-            </div>
-          )}
-          </>
-          )}
-        </div>
+        <ReportCashReconciliation
+          transactions={reconciliationTxs}
+          period={displayPeriode}
+          isOpen={isReconciliationDetailOpen}
+          isAdmin={isAdmin}
+          totalAdjustment={totalPenyesuaianKas}
+          totalCash={totalKasMasuk}
+          onToggle={() => setIsReconciliationDetailOpen(prev => !prev)}
+        />
       )}
 
       {/* Modal Preview Cetak A4 / Download PDF */}

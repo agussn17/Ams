@@ -36,6 +36,7 @@ import {
 type AppState = ReturnType<typeof useAppState>;
 type AppStorageSyncOptions = Pick<AppState, 'users' | 'setUsers' | 'settings' | 'setSettings' | 'customers' | 'setCustomers' | 'meterRecords' | 'setMeterRecords' | 'transactions' | 'setTransactions' | 'revisionRequests' | 'setRevisionRequests' | 'syncConfig' | 'setSyncConfig' | 'periodReports' | 'setPeriodReports' | 'checkpoint' | 'setCheckpoint' | 'currentUser' | 'setCurrentUser' | 'setTargetCustomerId' | 'setLastConfirmedPayment' | 'setDeadLetterCount' | 'setPendingSyncCount' | 'setUnownedQueueCount' | 'setPendingLocalRestore' | 'setIsSubmittingPayment' | 'setActiveTab' | 'sessionMetaRef' | 'storageSyncedKeysRef' | 'lastUsersFetchAtRef' | 'pendingOrphanPhotoCleanupsRef' | 'sessionEpochRef' | 'appliedSyncSeqRef' | 'latestMeterOpRef' | 'customerMeterVersionRef' | 'customerPaymentVersionRef' | 'inFlightPaymentsRef' | 'pendingOptimisticPaymentsRef' | 'rolledBackTxIdsRef' | 'pendingBalanceDraftRef' | 'showToast'> & {
   currentUserRef: MutableRefObject<AppState['currentUser']>;
+  notifyStorageQuotaFailure: (label: string) => void;
 };
 
 export function useAppStorageSync(options: AppStorageSyncOptions): void {
@@ -82,7 +83,8 @@ export function useAppStorageSync(options: AppStorageSyncOptions): void {
     rolledBackTxIdsRef,
     pendingBalanceDraftRef,
     showToast,
-    currentUserRef
+    currentUserRef,
+    notifyStorageQuotaFailure
   } = options;
 
   useEffect(() => {

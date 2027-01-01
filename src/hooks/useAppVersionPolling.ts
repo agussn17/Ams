@@ -198,5 +198,5 @@ export function useAppVersionPolling({
       window.removeEventListener('online', handleOnline);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [currentUser?.token, syncConfig.webAppUrl, updateBackendApiVersion]);
+  }, [currentUserToken, syncConfig.webAppUrl, updateBackendApiVersion]);
 }

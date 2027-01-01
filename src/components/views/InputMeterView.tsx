@@ -136,8 +136,6 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
   );
   const [saveSuccessMsg, setSaveSuccessMsg] = useState('');
   const [saveErrorMsg, setSaveErrorMsg] = useState('');
-  const cameraInputRef = useRef<HTMLInputElement>(null);
-  const galleryInputRef = useRef<HTMLInputElement>(null);
   const successTimerRef = useRef<number | null>(null);
   const prevMeterStateRef = useRef<{ id: string; isRecorded: boolean }>({
     id: selectedCustomerId,

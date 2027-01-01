@@ -37,6 +37,7 @@ import {
 } from '../../utils/formatters';
 import { buildAllPeriodReports, filterTransactionsByPeriod } from '../../utils/periodReports';
 import { ReportPrintModal } from '../modals/ReportPrintModal';
+import { ReportPaymentDetails } from '../reports/ReportPaymentDetails';
 
 import { resolveReportRecordRemainingBalance } from '../../utils/reportCalculations';
 export { resolveReportRecordRemainingBalance } from '../../utils/reportCalculations';
@@ -79,7 +80,6 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
   const [selectedPeriodId, setSelectedPeriodId] = useState<string>('ACTIVE');
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
   const [isCopiedGroup, setIsCopiedGroup] = useState(false);
-  const [isPaymentDetailOpen, setIsPaymentDetailOpen] = useState(false);
   const [isReconciliationDetailOpen, setIsReconciliationDetailOpen] = useState(false);
 
   // Build available reports: Active period + archived/reconstructed previous months (Petugas hanya periode aktif)
@@ -834,81 +834,13 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
         </div>
       </div>
 
-      {/* Rincian Pembayaran Masuk Periode Terpilih */}
       {userRole !== 'pencatat' && (
-      <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-lg">
-        <button
-          type="button"
-          onClick={() => setIsPaymentDetailOpen(prev => !prev)}
-          aria-expanded={isPaymentDetailOpen}
-          className={`w-full px-4 py-3 bg-slate-950/70 hover:bg-slate-800/50 transition-colors flex items-center justify-between gap-2 text-left cursor-pointer ${
-            isPaymentDetailOpen ? 'border-b border-slate-800' : ''
-          }`}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <History className="w-4 h-4 text-emerald-400 shrink-0" />
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-200 truncate">
-              Rincian Transaksi Pembayaran Masuk — {displayPeriode}
-            </h3>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <span className="text-xs font-mono tabular-nums font-bold text-emerald-400 whitespace-nowrap">
-              {paymentTxs.length} Transaksi{isAdmin ? ` (${formatRupiah(totalPembayaranMasuk)})` : ''}
-            </span>
-            <ChevronDown
-              className={`w-4 h-4 text-slate-400 shrink-0 transition-transform duration-200 ${
-                isPaymentDetailOpen ? 'rotate-180' : ''
-              }`}
-            />
-          </div>
-        </button>
-        {isPaymentDetailOpen && (
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs text-slate-200">
-            <thead className="bg-slate-950/40 text-slate-400 font-bold uppercase border-b border-slate-800">
-              <tr>
-                <th className="py-2.5 px-3 whitespace-nowrap">No Transaksi</th>
-                <th className="py-2.5 px-3 whitespace-nowrap">Tanggal</th>
-                <th className="py-2.5 px-3 whitespace-nowrap">Pelanggan</th>
-                <th className="py-2.5 px-3 text-right whitespace-nowrap">Jumlah Bayar</th>
-                <th className="py-2.5 px-3 text-center whitespace-nowrap">Metode</th>
-                <th className="py-2.5 px-3 whitespace-nowrap">Kasir &amp; Keterangan</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-700/50">
-              {paymentTxs.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="py-6 text-center text-slate-400 text-xs">
-                    {`Belum ada transaksi pembayaran masuk tercatat pada periode ${displayPeriode}.`}
-                  </td>
-                </tr>
-              ) : (
-                paymentTxs.map(t => (
-                  <tr key={t.noTransaksi} className="hover:bg-slate-700/20">
-                    <td className="py-2.5 px-3 font-mono text-cyan-300">{t.noTransaksi}</td>
-                    <td className="py-2.5 px-3 font-mono text-slate-400">{formatTanggal(t.tanggal)}</td>
-                    <td className="py-2.5 px-3 font-semibold text-white">
-                      {t.namaPelanggan} <span className="text-slate-400 font-mono text-[11px]">({t.idPelanggan})</span>
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono font-bold text-emerald-400">
-                      {formatRupiah(t.jumlahBayar)}
-                    </td>
-                    <td className="py-2.5 px-3 text-center">
-                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-700 text-slate-200">
-                        {t.metode}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-3 text-slate-300">
-                      {t.kasir} — {t.keterangan}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-        )}
-      </div>
+        <ReportPaymentDetails
+          period={displayPeriode}
+          transactions={paymentTxs}
+          totalAmount={totalPembayaranMasuk}
+          isAdmin={isAdmin}
+        />
       )}
 
       {/* Penyesuaian Rekonsiliasi Kas (Khusus Admin, terpisah dari Pembayaran Pelanggan) */}

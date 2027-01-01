@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import {
   Settings,
   KeyRound,
@@ -15,11 +15,11 @@ import {
   UserRole
 } from '../../types';
 import { formatPeriode } from '../../utils/formatters';
-import { filterTransactionsByPeriod } from '../../utils/periodReports';
 import { usePwaInstall } from '../../hooks/usePwaInstall';
 import { useSettingsPasswordChange } from '../../hooks/useSettingsPasswordChange';
 import { useSettingsDataReset } from '../../hooks/useSettingsDataReset';
 import { useSettingsBusinessForm } from '../../hooks/useSettingsBusinessForm';
+import { useSettingsBackup } from '../../hooks/useSettingsBackup';
 import { SettingsChangePasswordModal } from '../settings/SettingsChangePasswordModal';
 import { SettingsResetDataModal } from '../settings/SettingsResetDataModal';
 import { SettingsBackupSection } from '../settings/SettingsBackupSection';
@@ -79,7 +79,6 @@ interface SettingViewProps {
   onShowToast?: (message: string, type?: 'success' | 'error' | 'warning' | 'info', title?: string) => void;
 }
 
-import { MAX_IMPORT_JSON_BYTES } from '../../utils/settingsValidation';
 export {
   MAX_IMPORT_JSON_BYTES,
   MAX_TARIF_AIR,
@@ -133,7 +132,6 @@ export const SettingView: React.FC<SettingViewProps> = ({
   const [isBusinessAccordionOpen, setIsBusinessAccordionOpen] = useState(false);
   const [isBackupAccordionOpen, setIsBackupAccordionOpen] = useState(false);
   const [activeMobileSection, setActiveMobileSection] = useState<'operational' | 'business' | 'system'>('operational');
-  const [includeSyncUrlInExport, setIncludeSyncUrlInExport] = useState(false);
 
   const ownPasswordChange = useSettingsPasswordChange({
     currentUser,
@@ -141,47 +139,16 @@ export const SettingView: React.FC<SettingViewProps> = ({
     onShowToast
   });
 
-  const periodActiveTransactions = useMemo(
-    () => filterTransactionsByPeriod(transactions, formattedActivePeriode).filter(t => !t.isCancelled),
-    [transactions, formattedActivePeriode]
-  );
-  const totalKasTerkini = useMemo(
-    () => periodActiveTransactions.reduce((sum, t) => sum + (t.jumlahBayar || 0), 0),
-    [periodActiveTransactions]
-  );
-  const recordedMeterCount = useMemo(
-    () => meterRecords.filter(m => m.isRecorded || m.meterKini > m.meterLalu).length,
-    [meterRecords]
-  );
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > MAX_IMPORT_JSON_BYTES) {
-      onShowToast?.(
-        `Ukuran file JSON melebihi batas aman (${Math.round(MAX_IMPORT_JSON_BYTES / 1_000_000)} MB).`,
-        'error',
-        'File Terlalu Besar'
-      );
-      e.target.value = '';
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const content = event.target?.result as string;
-      if (content) {
-        onImportJson(content);
-      } else {
-        onShowToast?.('File JSON kosong atau tidak dapat dibaca.', 'error', 'Gagal Membaca File');
-      }
-    };
-    reader.onerror = () => {
-      onShowToast?.('Terjadi kesalahan saat membaca file JSON.', 'error', 'Gagal Membaca File');
-    };
-    reader.readAsText(file);
-    e.target.value = '';
-  };
+  const backup = useSettingsBackup({
+    customers,
+    meterRecords,
+    transactions,
+    periodReports,
+    activePeriod: formattedActivePeriode,
+    onExportJson,
+    onImportJson,
+    onShowToast
+  });
 
   const dataReset = useSettingsDataReset(onResetDefault);
 
@@ -336,14 +303,14 @@ export const SettingView: React.FC<SettingViewProps> = ({
             isOpen={isBackupAccordionOpen}
             onToggle={() => setIsBackupAccordionOpen(prev => !prev)}
             activePeriod={formattedActivePeriode}
-            customerCount={customers.length}
-            recordedMeterCount={recordedMeterCount}
-            totalCash={totalKasTerkini}
-            archiveCount={periodReports.length}
-            includeSyncUrl={includeSyncUrlInExport}
-            onIncludeSyncUrlChange={setIncludeSyncUrlInExport}
-            onExportJson={() => onExportJson(includeSyncUrlInExport)}
-            onImportFileChange={handleFileChange}
+            customerCount={backup.customerCount}
+            recordedMeterCount={backup.recordedMeterCount}
+            totalCash={backup.totalCash}
+            archiveCount={backup.archiveCount}
+            includeSyncUrl={backup.includeSyncUrl}
+            onIncludeSyncUrlChange={backup.setIncludeSyncUrl}
+            onExportJson={backup.handleExportJson}
+            onImportFileChange={backup.handleFileChange}
             onOpenResetModal={dataReset.open}
           />
 

@@ -1615,23 +1615,6 @@ function deteksiDivergensiPembayaran() {
   };
 }
 
-  function parseStrictAmount_(raw) {
-    if (raw === undefined || raw === null || raw === "") {
-      return { ok: true, value: 0 };
-    }
-    if (typeof raw === "number") {
-      return isFinite(raw) ? { ok: true, value: raw } : { ok: false, value: NaN };
-    }
-    if (typeof raw === "string") {
-      var trimmed = raw.trim();
-      if (trimmed === "") return { ok: true, value: 0 };
-      if (!/^-?\d+(?:\.\d+)?$/.test(trimmed)) return { ok: false, value: NaN };
-      var parsed = Number(trimmed);
-      return isFinite(parsed) ? { ok: true, value: parsed } : { ok: false, value: NaN };
-    }
-    return { ok: false, value: NaN };
-  }
-
 function rekonsiliasiKas(targetKas, keterangan, petugas, requestedNoTransaksi, kategori, kasirUsername, konfirmasiSelisihBesar, expectedTotalKasTercatat) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sheetRiwayat = ss.getSheetByName("RIWAYAT PEMBAYARAN");

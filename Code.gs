@@ -252,7 +252,59 @@ var _lastAuditEnqueueError = "";
  * T7-01 + NW-18: Helper deteksi divergensi READ-ONLY antara sheet PEMBAYARAN dan RIWAYAT PEMBAYARAN.
  * Tidak menulis/memperbaiki data apa pun secara otomatis.
  */
-ama.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+/**
+ * OPSIONAL (disarankan): panggil di akhir eksekusiTutupPeriode(), sebelum
+ * SpreadsheetApp.flush(), agar kolom H kembali menjadi formula setiap awal periode.
+ * Pemisah ';' mengikuti locale Indonesia, sama seperti Setup.gs.
+ */
+
+
+/**
+ * Pulihkan formula kolom F (=SETTING!$B$1) pada INPUT METER saat memulai periode baru.
+ */
+
+
+
+
+/**
+ * Menghapus hanya sel berisi nilai statis (bukan rumus) pada rentang tertentu
+ * agar formatting, header, dan formula utama tetap utuh.
+ */
+
+
+/**
+ * Mengosongkan seluruh baris data operasional mulai baris ke-2 ke bawah
+ * tanpa merusak header, formatting, dan rumus utama.
  * Sheet USERS, SETTING, dan AUDIT_LOG tetap dipertahankan.
  */
 

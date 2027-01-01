@@ -965,27 +965,3 @@ function sinkronkanSemuaDataDariApp(payload) {
     }
   };
 }
-
-    function parseStrictNonNegNum_(raw) {
-      if (raw === undefined || raw === null || raw === "") {
-        return { ok: true, provided: false, value: 0 };
-      }
-      if (typeof raw === "boolean" || typeof raw === "object") {
-        return { ok: false, provided: true, value: NaN };
-      }
-      if (typeof raw === "string") {
-        var trimmedRaw = raw.trim();
-        if (trimmedRaw === "") {
-          return { ok: false, provided: true, value: NaN };
-        }
-        var strNum = Number(trimmedRaw);
-        if (!isFinite(strNum) || strNum < 0) {
-          return { ok: false, provided: true, value: NaN };
-        }
-        return { ok: true, provided: true, value: strNum };
-      }
-      if (typeof raw !== "number" || !isFinite(raw) || raw < 0) {
-        return { ok: false, provided: true, value: NaN };
-      }
-      return { ok: true, provided: true, value: raw };
-    }

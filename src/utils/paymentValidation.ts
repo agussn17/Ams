@@ -36,4 +36,4 @@ export function validatePaymentAmount(
   return { ok: true, value };
 }
 
-const normalizeKey = (value?: string) => String(value || '').trim().toUpperCase();
+export const normalizeKey = (value?: string) => String(value || '').trim().toUpperCase();

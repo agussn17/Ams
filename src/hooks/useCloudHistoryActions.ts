@@ -16,10 +16,9 @@ import {
   hasPendingOfflineActions,
   hasInflightActions,
   isSnapshotUnstableResponse,
-  canApplySnapshotResponse,
-  isSameActiveAsyncSession
+  canApplySnapshotResponse
 } from '../utils/offlineSync';
-import { FETCH_TIMEOUT_MS, fetchJsonWithTimeout } from '../utils/appStateHelpers';
+import { FETCH_TIMEOUT_MS, fetchJsonWithTimeout, isSameActiveAsyncSession } from '../utils/appStateHelpers';
 import { isValidGasWebAppUrl } from '../utils/formatters';
 
 type ToastType = 'success' | 'error' | 'warning' | 'info';

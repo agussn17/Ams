@@ -16,9 +16,9 @@ import {
 } from '../../types';
 import { formatPeriode } from '../../utils/formatters';
 import { filterTransactionsByPeriod } from '../../utils/periodReports';
-import { MIN_PASSWORD_LENGTH, validateNewPassword } from '../../utils/auth';
 import { usePwaInstall } from '../../hooks/usePwaInstall';
 import { useModalDialog } from '../../hooks/useModalDialog';
+import { useSettingsPasswordChange } from '../../hooks/useSettingsPasswordChange';
 import { SettingsChangePasswordModal } from '../settings/SettingsChangePasswordModal';
 import { SettingsResetDataModal } from '../settings/SettingsResetDataModal';
 import { SettingsBackupSection } from '../settings/SettingsBackupSection';
@@ -146,14 +146,11 @@ export const SettingView: React.FC<SettingViewProps> = ({
   const [resetError, setResetError] = useState<string | null>(null);
   const [includeSyncUrlInExport, setIncludeSyncUrlInExport] = useState(false);
 
-  // State Modal Ganti Password Saya (Admin & Petugas)
-  const [isChangePwModalOpen, setIsChangePwModalOpen] = useState(false);
-  const [ownCurrentPassword, setOwnCurrentPassword] = useState('');
-  const [ownNewPassword, setOwnNewPassword] = useState('');
-  const [ownConfirmPassword, setOwnConfirmPassword] = useState('');
-  const [showOwnPasswords, setShowOwnPasswords] = useState(false);
-  const [isChangingOwnPw, setIsChangingOwnPw] = useState(false);
-  const [ownPwError, setOwnPwError] = useState<string | null>(null);
+  const ownPasswordChange = useSettingsPasswordChange({
+    currentUser,
+    onChangeOwnPassword,
+    onShowToast
+  });
 
   useEffect(() => {
     setFormSettings({
@@ -238,24 +235,6 @@ export const SettingView: React.FC<SettingViewProps> = ({
     e.target.value = '';
   };
 
-  const openChangePwModal = () => {
-    setOwnCurrentPassword('');
-    setOwnNewPassword('');
-    setOwnConfirmPassword('');
-    setShowOwnPasswords(false);
-    setOwnPwError(null);
-    setIsChangePwModalOpen(true);
-  };
-
-  const closeChangePwModal = () => {
-    if (isChangingOwnPw) return;
-    setIsChangePwModalOpen(false);
-    setOwnCurrentPassword('');
-    setOwnNewPassword('');
-    setOwnConfirmPassword('');
-    setOwnPwError(null);
-  };
-
   const closeResetModal = () => {
     if (isResettingData) return;
     setIsResetModalOpen(false);
@@ -290,74 +269,27 @@ export const SettingView: React.FC<SettingViewProps> = ({
     }
   };
 
-  const changePwDialogRef = useModalDialog(isChangePwModalOpen, closeChangePwModal, isChangingOwnPw);
   const resetDialogRef = useModalDialog(isResetModalOpen, closeResetModal, isResettingData);
-
-  const handleSubmitChangeOwnPassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!onChangeOwnPassword) return;
-    if (!ownCurrentPassword || !ownNewPassword || !ownConfirmPassword) {
-      setOwnPwError('Semua kolom password wajib diisi.');
-      return;
-    }
-    const pwCheck = validateNewPassword(ownNewPassword, currentUser?.username);
-    if (!pwCheck.ok) {
-      setOwnPwError(pwCheck.message);
-      return;
-    }
-    if (ownNewPassword === ownCurrentPassword) {
-      setOwnPwError('Password baru harus berbeda dari password saat ini.');
-      return;
-    }
-    if (ownNewPassword !== ownConfirmPassword) {
-      setOwnPwError('Konfirmasi password baru tidak cocok.');
-      return;
-    }
-
-    setIsChangingOwnPw(true);
-    setOwnPwError(null);
-    const result = await onChangeOwnPassword(ownCurrentPassword, ownNewPassword);
-    setIsChangingOwnPw(false);
-
-    if (result.success) {
-      setIsChangePwModalOpen(false);
-      setOwnCurrentPassword('');
-      setOwnNewPassword('');
-      setOwnConfirmPassword('');
-      onShowToast?.(result.message || 'Password berhasil diperbarui.', 'success', 'Password Diperbarui');
-    } else {
-      setOwnPwError(result.message);
-    }
-  };
 
   const changePasswordModal = (
     <SettingsChangePasswordModal
-      isOpen={isChangePwModalOpen}
-      dialogRef={changePwDialogRef}
+      isOpen={ownPasswordChange.isOpen}
+      dialogRef={ownPasswordChange.dialogRef}
       currentUser={currentUser}
-      isChanging={isChangingOwnPw}
-      error={ownPwError}
-      showPasswords={showOwnPasswords}
-      ownCurrentPassword={ownCurrentPassword}
-      ownNewPassword={ownNewPassword}
-      ownConfirmPassword={ownConfirmPassword}
-      minPasswordLength={MIN_PASSWORD_LENGTH}
-      onClose={closeChangePwModal}
-      onSubmit={handleSubmitChangeOwnPassword}
-      onCurrentPasswordChange={(value) => {
-        setOwnCurrentPassword(value);
-        if (ownPwError) setOwnPwError(null);
-      }}
-      onNewPasswordChange={(value) => {
-        setOwnNewPassword(value);
-        if (ownPwError) setOwnPwError(null);
-      }}
-      onConfirmPasswordChange={(value) => {
-        setOwnConfirmPassword(value);
-        if (ownPwError) setOwnPwError(null);
-      }}
-      onShowPasswordsChange={setShowOwnPasswords}
-      onClearError={() => setOwnPwError(null)}
+      isChanging={ownPasswordChange.isChanging}
+      error={ownPasswordChange.error}
+      showPasswords={ownPasswordChange.showPasswords}
+      ownCurrentPassword={ownPasswordChange.currentPassword}
+      ownNewPassword={ownPasswordChange.newPassword}
+      ownConfirmPassword={ownPasswordChange.confirmPassword}
+      minPasswordLength={ownPasswordChange.minPasswordLength}
+      onClose={ownPasswordChange.close}
+      onSubmit={ownPasswordChange.handleSubmit}
+      onCurrentPasswordChange={ownPasswordChange.setCurrentPassword}
+      onNewPasswordChange={ownPasswordChange.setNewPassword}
+      onConfirmPasswordChange={ownPasswordChange.setConfirmPassword}
+      onShowPasswordsChange={ownPasswordChange.setShowPasswords}
+      onClearError={ownPasswordChange.clearError}
     />
   );
 
@@ -365,7 +297,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
     return (
       <SettingsAccountSection
         currentUser={currentUser}
-        onChangePassword={onChangeOwnPassword ? openChangePwModal : undefined}
+        onChangePassword={onChangeOwnPassword ? ownPasswordChange.open : undefined}
         canInstall={canInstall}
         isInstalled={isInstalled}
         onPromptInstall={() => {
@@ -396,7 +328,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
         {currentUser && onChangeOwnPassword && (
           <button
             type="button"
-            onClick={openChangePwModal}
+            onClick={ownPasswordChange.open}
             className="self-start sm:self-auto px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-cyan-600/20 hover:border-cyan-500/40 text-cyan-300 border border-slate-700 text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <KeyRound className="w-4 h-4" />
@@ -484,7 +416,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
             onDeleteUser={onDeleteUser}
             onForceLogoutUser={onForceLogoutUser}
             onRefreshUsers={onRefreshUsers}
-            onOpenChangePassword={onChangeOwnPassword ? openChangePwModal : undefined}
+            onOpenChangePassword={onChangeOwnPassword ? ownPasswordChange.open : undefined}
             onRequestConfirm={onRequestConfirm}
             onShowToast={onShowToast}
           />

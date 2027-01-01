@@ -22,8 +22,6 @@ import {
   EyeOff,
   AlertCircle,
   Loader2,
-  Pencil,
-  Trash2,
   LogOut,
   KeyRound,
   ShieldCheck
@@ -1267,6 +1265,10 @@ export const SettingView: React.FC<SettingViewProps> = ({
                 onDeleteUser={onDeleteUser ? handleRequestDeleteUser : undefined}
               />
 
+              </div>
+              )}
+            </div>
+          )}
 
           {/* Card Backup & Import JSON */}
           <div className={`${activeMobileSection === 'system' ? '' : 'hidden'} md:block bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden`}>

@@ -18,7 +18,8 @@ import {
   isSnapshotUnstableResponse,
   canApplySnapshotResponse,
   parseApiVersion,
-  setWritesBlockedByApiVersion
+  setWritesBlockedByApiVersion,
+  cleanupOrphanOfflinePhotos
 } from '../utils/offlineSync';
 import {
   FETCH_TIMEOUT_MS,
@@ -27,7 +28,6 @@ import {
   isPullApplySafe
 } from '../utils/appStateHelpers';
 import { isValidGasWebAppUrl } from '../utils/formatters';
-import { cleanupOrphanOfflinePhotos } from '../utils/photoLoader';
 import { isOfflinePhotoRef } from '../utils/offlinePhotoStore';
 
 type ToastType = 'success' | 'error' | 'warning' | 'info';
@@ -52,12 +52,13 @@ interface UseCloudSyncActionsOptions {
   pendingOptimisticPaymentsRef: { current: { size: number } };
   pendingBalanceDraftRef: { current: unknown };
   lastPullTimestampRef: MutableRefObject<number>;
+  pendingVersionPullRef: MutableRefObject<boolean>;
   backendApiVersionRef: MutableRefObject<number | null>;
   hasAllHistoryLoadedRef: MutableRefObject<boolean>;
   serverDataVersionRef: MutableRefObject<number | null>;
   applySyncedDataRef: MutableRefObject<(data: ApplySyncedDataInput) => void>;
   meterRecordsRef: MutableRefObject<MeterRecord[]>;
-  setPendingLocalRestore: Dispatch<SetStateAction<boolean>>;
+  setPendingLocalRestore: (pending: boolean) => void;
   setHasOlderHistory: Dispatch<SetStateAction<boolean>>;
   setHasAllHistoryLoaded: Dispatch<SetStateAction<boolean>>;
 }
@@ -73,6 +74,7 @@ export function useCloudSyncActions({
   pendingOptimisticPaymentsRef,
   pendingBalanceDraftRef,
   lastPullTimestampRef,
+  pendingVersionPullRef,
   backendApiVersionRef,
   hasAllHistoryLoadedRef,
   serverDataVersionRef,
@@ -97,6 +99,11 @@ export function useCloudSyncActions({
   const isBackendOutdated = Boolean((webAppUrl || '').trim()) &&
     backendApiVersion !== null &&
     backendApiVersion < REQUIRED_API_VERSION;
+
+  const resetBackendApiVersion = useCallback(() => {
+    backendApiVersionRef.current = null;
+    setBackendApiVersion(null);
+  }, [backendApiVersionRef]);
 
   const checkBackendVersion = useCallback(async (targetUrl: string): Promise<number | null> => {
     const cleanUrl = (targetUrl || '').trim();
@@ -287,6 +294,7 @@ export function useCloudSyncActions({
     isAutoSyncing,
     isBackendOutdated,
     updateBackendApiVersion,
+    resetBackendApiVersion,
     checkBackendVersion,
     pullLatestDataFromCloud
   };

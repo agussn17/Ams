@@ -38,7 +38,7 @@ import { periodNameToKey } from './utils/periodReports';
 import { formatPeriode, formatTanggal, isValidGasWebAppUrl } from './utils/formatters';
 
 import {
-  flushOfflineActions, setOfflineContext, hasPendingOfflineActions,
+  setOfflineContext,
   hasInflightActions,
   getPendingOfflineCountForCurrentUser, getDeadLetterCountForCurrentUser,
   getUnownedOfflineQueueCount, isOfflinePhotoRefReferenced,
@@ -271,6 +271,7 @@ export default function App() {
     isAutoSyncing,
     isBackendOutdated,
     updateBackendApiVersion,
+    resetBackendApiVersion,
     checkBackendVersion,
     pullLatestDataFromCloud
   } = useCloudSyncActions({
@@ -284,6 +285,7 @@ export default function App() {
     pendingOptimisticPaymentsRef,
     pendingBalanceDraftRef,
     lastPullTimestampRef,
+    pendingVersionPullRef,
     backendApiVersionRef,
     hasAllHistoryLoadedRef,
     serverDataVersionRef,
@@ -428,8 +430,7 @@ export default function App() {
 
   useEffect(() => {
     const cleanUrl = (syncConfig.webAppUrl || '').trim();
-    backendApiVersionRef.current = null;
-    setBackendApiVersion(null);
+    resetBackendApiVersion();
     const hasRemote = isValidGasWebAppUrl(cleanUrl);
     const isCurrentlyOnline = typeof navigator === 'undefined' || navigator.onLine;
     setWritesBlockedByApiVersion(hasRemote && isCurrentlyOnline);
@@ -439,7 +440,7 @@ export default function App() {
         setWritesBlockedByApiVersion(false);
       }
     });
-  }, [syncConfig.webAppUrl, checkBackendVersion]);
+  }, [syncConfig.webAppUrl, checkBackendVersion, resetBackendApiVersion]);
 
   useOfflineEventListeners({
     requestConfirmRef,

@@ -17,8 +17,8 @@ import {
 import { formatPeriode } from '../../utils/formatters';
 import { filterTransactionsByPeriod } from '../../utils/periodReports';
 import { usePwaInstall } from '../../hooks/usePwaInstall';
-import { useModalDialog } from '../../hooks/useModalDialog';
 import { useSettingsPasswordChange } from '../../hooks/useSettingsPasswordChange';
+import { useSettingsDataReset } from '../../hooks/useSettingsDataReset';
 import { SettingsChangePasswordModal } from '../settings/SettingsChangePasswordModal';
 import { SettingsResetDataModal } from '../settings/SettingsResetDataModal';
 import { SettingsBackupSection } from '../settings/SettingsBackupSection';
@@ -138,12 +138,6 @@ export const SettingView: React.FC<SettingViewProps> = ({
   const [isBusinessAccordionOpen, setIsBusinessAccordionOpen] = useState(false);
   const [isBackupAccordionOpen, setIsBackupAccordionOpen] = useState(false);
   const [activeMobileSection, setActiveMobileSection] = useState<'operational' | 'business' | 'system'>('operational');
-  const [isResetModalOpen, setIsResetModalOpen] = useState(false);
-  const [resetConfirmText, setResetConfirmText] = useState('');
-  const [resetAdminPassword, setResetAdminPassword] = useState('');
-  const [showResetPassword, setShowResetPassword] = useState(false);
-  const [isResettingData, setIsResettingData] = useState(false);
-  const [resetError, setResetError] = useState<string | null>(null);
   const [includeSyncUrlInExport, setIncludeSyncUrlInExport] = useState(false);
 
   const ownPasswordChange = useSettingsPasswordChange({
@@ -235,41 +229,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
     e.target.value = '';
   };
 
-  const closeResetModal = () => {
-    if (isResettingData) return;
-    setIsResetModalOpen(false);
-    setResetConfirmText('');
-    setResetAdminPassword('');
-    setShowResetPassword(false);
-    setResetError(null);
-  };
-
-  const handleSubmitResetModal: React.FormEventHandler<HTMLFormElement> = async (e) => {
-    e.preventDefault();
-    if (resetConfirmText !== 'RESET' || resetAdminPassword.length === 0 || isResettingData || !onResetDefault) {
-      return;
-    }
-    setResetError(null);
-    setIsResettingData(true);
-    try {
-      const result = await onResetDefault(resetAdminPassword);
-      if (result.success) {
-        setIsResetModalOpen(false);
-        setResetConfirmText('');
-        setResetAdminPassword('');
-        setShowResetPassword(false);
-        setResetError(null);
-      } else {
-        setResetError(result.message || 'Verifikasi gagal: Password Admin salah atau akses ditolak.');
-      }
-    } catch (err: any) {
-      setResetError(err?.message || 'Gagal menjalankan reset data.');
-    } finally {
-      setIsResettingData(false);
-    }
-  };
-
-  const resetDialogRef = useModalDialog(isResetModalOpen, closeResetModal, isResettingData);
+  const dataReset = useSettingsDataReset(onResetDefault);
 
   const changePasswordModal = (
     <SettingsChangePasswordModal
@@ -433,14 +393,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
             onIncludeSyncUrlChange={setIncludeSyncUrlInExport}
             onExportJson={() => onExportJson(includeSyncUrlInExport)}
             onImportFileChange={handleFileChange}
-            onOpenResetModal={() => {
-              setResetConfirmText('');
-              setResetAdminPassword('');
-              setShowResetPassword(false);
-              setResetError(null);
-              setIsResettingData(false);
-              setIsResetModalOpen(true);
-            }}
+            onOpenResetModal={dataReset.open}
           />
 
           <SettingsGoogleAppsScriptSection
@@ -455,26 +408,20 @@ export const SettingView: React.FC<SettingViewProps> = ({
         </div>
       </div>
       <SettingsResetDataModal
-        isOpen={isResetModalOpen}
-        dialogRef={resetDialogRef}
-        isResetting={isResettingData}
+        isOpen={dataReset.isOpen}
+        dialogRef={dataReset.dialogRef}
+        isResetting={dataReset.isResetting}
         canReset={Boolean(onResetDefault)}
-        confirmText={resetConfirmText}
-        adminPassword={resetAdminPassword}
-        showPassword={showResetPassword}
-        error={resetError}
-        onClose={closeResetModal}
-        onSubmit={handleSubmitResetModal}
-        onConfirmTextChange={(value) => {
-          setResetConfirmText(value);
-          if (resetError) setResetError(null);
-        }}
-        onAdminPasswordChange={(value) => {
-          setResetAdminPassword(value);
-          if (resetError) setResetError(null);
-        }}
-        onToggleShowPassword={setShowResetPassword}
-        onClearError={() => setResetError(null)}
+        confirmText={dataReset.confirmText}
+        adminPassword={dataReset.adminPassword}
+        showPassword={dataReset.showPassword}
+        error={dataReset.error}
+        onClose={dataReset.close}
+        onSubmit={dataReset.handleSubmit}
+        onConfirmTextChange={dataReset.setConfirmText}
+        onAdminPasswordChange={dataReset.setAdminPassword}
+        onToggleShowPassword={dataReset.setShowPassword}
+        onClearError={dataReset.clearError}
       />
       {changePasswordModal}
     </div>

@@ -1872,7 +1872,6 @@ export default function App() {
     setSyncConfig,
     periodReports,
     setPeriodReports,
-    checkpoint,
     setCheckpoint,
     users,
     currentUser,
@@ -1906,6 +1905,8 @@ export default function App() {
     requireAdminAction,
     requireWritableBackend
   });
+
+  const unpaidCustomersCount = customers.filter(c => c.status === 'BELUM LUNAS').length;
 
   const outdatedBackendBanner = isBackendOutdated ? (
     <div

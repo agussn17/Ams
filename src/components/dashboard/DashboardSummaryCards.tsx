@@ -50,7 +50,7 @@ export function DashboardSummaryCards({
   onNavigate
 }: DashboardSummaryCardsProps) {
   return (
-      {/* KPI Cards: 2 kolom di HP, 4 kolom sejajar di Desktop */}
+      /* KPI Cards: 2 kolom di HP, 4 kolom sejajar di Desktop */
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
               {/* Total Pelanggan (Admin & Petugas) */}
               <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col justify-between">
@@ -126,7 +126,7 @@ export function DashboardSummaryCards({
                     </p>
                     <p className="mt-2 text-xs text-slate-400 flex items-center gap-1.5">
                       <TrendingUp className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                      <span className="truncate">{activePeriodTransactions.length} Transaksi · Bulan Ini</span>
+                      <span className="truncate">{activePeriodTransactionCount} Transaksi · Bulan Ini</span>
                     </p>
                   </div>
       

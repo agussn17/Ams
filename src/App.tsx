@@ -1,8 +1,6 @@
 import { lazy, useState, useEffect, useCallback, useRef, Suspense } from 'react';
 import {
-  Customer, MeterRecord, PaymentTransaction, SystemSettings, GoogleSyncConfig,
-  ArchivedPeriodReport,
-  RevisionRequest
+  Customer, MeterRecord, PaymentTransaction, SystemSettings, GoogleSyncConfig
 } from './types';
 
 import { Header } from './components/Header';
@@ -27,6 +25,7 @@ import { useSessionActions } from './hooks/useSessionActions';
 import { useCloudSyncActions } from './hooks/useCloudSyncActions';
 import { useRemoteUsersRefresh } from './hooks/useRemoteUsersRefresh';
 import { useOfflineRuntimeLifecycle } from './hooks/useOfflineRuntimeLifecycle';
+import { useSyncedDataActions } from './hooks/useSyncedDataActions';
 import { Navigation } from './components/Navigation';
 import { LoginView } from './components/LoginView';
 const ReceiptModal = lazy(() => import('./components/modals/ReceiptModal').then(m => ({ default: m.ReceiptModal })));
@@ -36,17 +35,15 @@ const CashReconciliationModal = lazy(() => import('./components/modals/CashRecon
 const SyncModal = lazy(() => import('./components/modals/SyncModal').then(m => ({ default: m.SyncModal })));
 import { ConfirmModal } from './components/modals/ConfirmModal';
 import { ToastNotification } from './components/modals/ToastNotification';
-import { periodNameToKey } from './utils/periodReports';
-import { formatPeriode, formatTanggal, isValidGasWebAppUrl } from './utils/formatters';
+import { isValidGasWebAppUrl } from './utils/formatters';
 
 import {
-  isOfflinePhotoRefReferenced,
   REQUIRED_API_VERSION, setWritesBlockedByApiVersion
 } from './utils/offlineSync';
-import { deleteOfflineMeterPhoto, isOfflinePhotoRef } from './utils/offlinePhotoStore';
+import { isOfflinePhotoRef } from './utils/offlinePhotoStore';
 import { CheckCircle2, Clock } from 'lucide-react';
 
-import { reconcileBalancesByCustomerAuthority } from './utils/appStateHelpers';
+
 
 export * from './utils/appStateHelpers';
 
@@ -149,87 +146,20 @@ export default function App() {
     showToast
   });
 
-  const handleApplySyncedData = (data: { customers?: Customer[]; meterRecords?: MeterRecord[]; transactions?: PaymentTransaction[]; settings?: SystemSettings; revisionRequests?: RevisionRequest[]; archivedReports?: ArchivedPeriodReport[]; }) => {
-    const sourceCustomers = Array.isArray(data.customers) ? data.customers : customers;
-    const sourceMeters = Array.isArray(data.meterRecords) ? data.meterRecords : meterRecords;
-    const reconciled = reconcileBalancesByCustomerAuthority({
-      customers: sourceCustomers,
-      meterRecords: sourceMeters,
-      defaultTarif:
-        data.settings?.tarifDefault !== undefined &&
-        data.settings?.tarifDefault !== null &&
-        Number.isFinite(Number(data.settings.tarifDefault)) &&
-        Number(data.settings.tarifDefault) >= 0
-          ? Number(data.settings.tarifDefault)
-          : settings.tarifDefault,
-      existingMeters: meterRecords,
-      resolvePhotos: (existing, incoming) => {
-        const fotoUrl = incoming.fotoUrl || undefined;
-        const existingRefProtected = Boolean(
-          existing?.fotoMeter &&
-          isOfflinePhotoRef(existing.fotoMeter) &&
-          isOfflinePhotoRefReferenced(existing.fotoMeter)
-        );
-        if (fotoUrl && existing?.fotoMeter && isOfflinePhotoRef(existing.fotoMeter) && !existingRefProtected) {
-          void deleteOfflineMeterPhoto(existing.fotoMeter);
-        }
-        const fotoMeter = existingRefProtected
-          ? existing?.fotoMeter
-          : fotoUrl
-            ? undefined
-            : (existing?.fotoMeter && (existing.fotoMeter.startsWith('data:image/') || isOfflinePhotoRef(existing.fotoMeter))
-              ? existing.fotoMeter
-              : undefined);
-        return { fotoUrl, fotoMeter };
-      }
-    });
-
-    pendingBalanceDraftRef.current = null;
-    setPendingLocalRestore(false);
-    setCustomers(reconciled.customers);
-    setMeterRecords(reconciled.meterRecords);
-    if (Array.isArray(data.transactions)) {
-      setTransactions(data.transactions.map(t => ({ ...t, tanggal: formatTanggal(t.tanggal) || t.tanggal })));
-    }
-    if (Array.isArray(data.revisionRequests)) {
-      setRevisionRequests(data.revisionRequests);
-    }
-    if (Array.isArray(data.archivedReports)) {
-      mergeArchivedReports(data.archivedReports);
-    }
-    if (data.settings) setSettings(prev => ({ ...prev, ...data.settings, periodeAktif: formatPeriode(data.settings?.periodeAktif) || prev.periodeAktif }));
-    appliedSyncSeqRef.current += 1;
-  };
-
-  const mergeArchivedReports = useCallback((incoming: ArchivedPeriodReport[]) => {
-    const normalizedServerArchives: ArchivedPeriodReport[] = incoming.map(rep => ({
-      ...rep,
-      periode: formatPeriode(rep.periode) || rep.periode,
-      transactions: Array.isArray(rep.transactions)
-        ? rep.transactions.map(t => ({ ...t, tanggal: formatTanggal(t.tanggal) || t.tanggal }))
-        : []
-    }));
-    setPeriodReports(prev => {
-      const mergedByKey = new Map<string, ArchivedPeriodReport>();
-      prev.forEach(rep => {
-        const k = periodNameToKey(rep.periode) || rep.id;
-        if (k) mergedByKey.set(k, rep);
-      });
-      normalizedServerArchives.forEach(rep => {
-        const k = periodNameToKey(rep.periode) || rep.id;
-        if (!k) return;
-        const existing = mergedByKey.get(k);
-        if (!existing || rep.source === 'rollover' || existing.source === 'reconstructed') {
-          mergedByKey.set(k, rep);
-        }
-      });
-      return Array.from(mergedByKey.values()).sort((a, b) => {
-        const ka = periodNameToKey(a.periode) || a.id;
-        const kb = periodNameToKey(b.periode) || b.id;
-        return kb.localeCompare(ka);
-      });
-    });
-  }, []);
+  const { handleApplySyncedData, mergeArchivedReports } = useSyncedDataActions({
+    customers,
+    meterRecords,
+    settings,
+    setCustomers,
+    setMeterRecords,
+    setTransactions,
+    setRevisionRequests,
+    setSettings,
+    setPeriodReports,
+    pendingBalanceDraftRef,
+    setPendingLocalRestore,
+    appliedSyncSeqRef
+  });
 
   const [hasAllHistoryLoaded, setHasAllHistoryLoaded] = useState(false);
   const [hasOlderHistory, setHasOlderHistory] = useState(false);

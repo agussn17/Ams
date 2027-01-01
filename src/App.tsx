@@ -9,6 +9,8 @@ import {
 } from './constants/initialData';
 import { Header } from './components/Header';
 import { AppMainContent } from './components/AppMainContent';
+import { AppStatusBanners } from './components/AppStatusBanners';
+import { AppOperationalAlerts } from './components/AppOperationalAlerts';
 import { useUserManagementActions } from './hooks/useUserManagementActions';
 import { useCustomerActions } from './hooks/useCustomerActions';
 import { useRevisionRequestActions } from './hooks/useRevisionRequestActions';
@@ -45,7 +47,7 @@ import {
 } from './utils/offlineSync';
 import { clearPrivatePhotoCache } from './utils/photoLoader';
 import { deleteOfflineMeterPhoto, isOfflinePhotoRef } from './utils/offlinePhotoStore';
-import { AlertTriangle, CheckCircle2, Clock, RefreshCw } from 'lucide-react';
+import { CheckCircle2, Clock } from 'lucide-react';
 
 import { STORAGE_KEY_SETTINGS, STORAGE_KEY_CUSTOMERS, STORAGE_KEY_METERS, STORAGE_KEY_TRANSACTIONS, STORAGE_KEY_PERIOD_REPORTS, STORAGE_KEY_CHECKPOINT, STORAGE_KEY_CURRENT_USER, STORAGE_KEY_REVISION_REQUESTS, FETCH_TIMEOUT_MS, fetchWithTimeout, fetchJsonWithTimeout, USERS_FETCH_COOLDOWN_MS, isSameActiveAsyncSession, isPullApplySafe, shouldDeleteOrphanPhotoAfterRollback, mergeRemoteUsersList, reconcileBalancesByCustomerAuthority } from './utils/appStateHelpers';
 
@@ -1192,81 +1194,77 @@ export default function App() {
     requireWritableBackend
   });
 
+  const handleRetryDeadLetters = () => {
+    const deadItems = getDeadLettersForCurrentUser();
+    let moved = 0;
+    for (const item of deadItems) {
+      if (retryDeadLetterItem({ at: item.at, action: item.action })) moved++;
+    }
+    setDeadLetterCount(getDeadLetterCountForCurrentUser());
+    if (moved > 0) {
+      showToast(`${moved} aksi dikembalikan ke antrean untuk dikirim ulang.`, 'info', 'Coba Ulang Antrean');
+      void flushOfflineActions(syncConfig.webAppUrl, currentUser?.token);
+    }
+  };
+
+  const handleExportDeadLetters = () => {
+    const json = exportDeadLettersJson();
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Aksi_Ditolak_AMS_${new Date().toISOString().slice(0, 10)}.json`;
+    a.className = 'hidden';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleClearDeadLetters = () => {
+    const deadItems = getDeadLettersForCurrentUser();
+    const summary = formatDeadLetterSummary(deadItems);
+    requestConfirm(
+      'Konfirmasi Hapus Daftar Aksi Ditolak',
+      `Tindakan ini akan menghapus ${deadItems.length || deadLetterCount} catatan aksi offline yang ditolak (beserta foto yatim terkait) lalu menarik ulang data terbaru dari server.\\n\\n${summary}`,
+      () => {
+        clearOfflineDeadLetters();
+        setDeadLetterCount(getDeadLetterCountForCurrentUser());
+        void pullLatestDataFromCloud({ force: true, silent: false });
+      },
+      'Hapus & Tarik Ulang',
+      true
+    );
+  };
+
+  const handlePullServerDataAfterRestore = () => {
+    requestConfirm(
+      'Tarik Data Server?',
+      'Data hasil restore backup lokal akan diganti dengan data terbaru dari server Google Sheets.',
+      () => { void pullLatestDataFromCloud({ force: true, silent: false }); },
+      'Ya, Tarik Data Server',
+      true
+    );
+  };
+
   const unpaidCustomersCount = customers.filter(c => c.status === 'BELUM LUNAS').length;
 
-  const outdatedBackendBanner = isBackendOutdated ? (
-    <div
-      role="alert"
-      className="w-full bg-amber-950/95 border-b border-amber-500/60 text-amber-100 px-4 sm:px-6 py-2.5"
-    >
-      <div className="w-full max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-2.5 text-xs">
-        <div className="flex items-start sm:items-center gap-2 min-w-0">
-          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
-          <p className="leading-snug">
-            <strong className="font-bold text-amber-200">Backend Apps Script perlu diperbarui ke versi terbaru</strong>{' '}
-            (terdeteksi {backendApiVersion && backendApiVersion > 0 ? `v${backendApiVersion}` : 'versi lama'}, dibutuhkan v{REQUIRED_API_VERSION}). Aksi tulis sementara dinonaktifkan.
-          </p>
-        </div>
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            disabled={isCheckingApiVersion}
-            onClick={() => void checkBackendVersion(syncConfig.webAppUrl)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-100 font-semibold disabled:opacity-50 transition-colors"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isCheckingApiVersion ? 'animate-spin' : ''}`} />
-            <span>{isCheckingApiVersion ? 'Memeriksa...' : 'Cek Ulang'}</span>
-          </button>
-          {currentUser && isAdmin && (
-            <button
-              type="button"
-              onClick={() => setActiveTab('apps_script')}
-              className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold transition-colors"
-            >
-              Buka Kode Script
-            </button>
-          )}
-        </div>
-      </div>
-    </div>
-  ) : null;
 
-  const swUpdateBanner = swUpdateAvailable ? (
-    <div
-      role="status"
-      className="w-full bg-cyan-950/95 border-b border-cyan-500/60 text-cyan-100 px-4 sm:px-6 py-2.5"
-    >
-      <div className="w-full max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-2.5 text-xs">
-        <p className="leading-snug">
-          <strong className="font-bold text-cyan-200">Versi aplikasi baru tersedia.</strong>{' '}
-          Muat ulang saat pekerjaan Anda selesai untuk mengaktifkan pembaruan.
-        </p>
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setSwUpdateAvailable(false)}
-            className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-semibold transition-colors"
-          >
-            Nanti
-          </button>
-          <button
-            type="button"
-            onClick={() => window.dispatchEvent(new Event('ams-sw-apply-update'))}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-bold transition-colors"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>Muat Ulang</span>
-          </button>
-        </div>
-      </div>
-    </div>
-  ) : null;
 
   if (!currentUser) {
     return (
       <div className="min-h-screen flex flex-col bg-slate-950">
-        {swUpdateBanner}
-        {outdatedBackendBanner}
+        <AppStatusBanners
+          swUpdateAvailable={swUpdateAvailable}
+          onDismissSwUpdate={() => setSwUpdateAvailable(false)}
+          isBackendOutdated={isBackendOutdated}
+          backendApiVersion={backendApiVersion}
+          requiredApiVersion={REQUIRED_API_VERSION}
+          isCheckingApiVersion={isCheckingApiVersion}
+          onCheckBackendVersion={() => void checkBackendVersion(syncConfig.webAppUrl)}
+          canOpenAppsScript={Boolean(currentUser && isAdmin)}
+          onOpenAppsScript={() => setActiveTab('apps_script')}
+        />
         <div className="flex-1">
           <LoginView
             webAppUrl={syncConfig.webAppUrl}
@@ -1288,144 +1286,27 @@ export default function App() {
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans">
       <div className="sticky top-0 z-40">
-        {swUpdateBanner}
-        {outdatedBackendBanner}
-        {deadLetterCount > 0 && (
-          <div
-            role="alert"
-            className="w-full bg-amber-950/95 border-b border-amber-500/60 text-amber-100 px-4 sm:px-6 py-2.5"
-          >
-            <div className="w-full max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-2.5 text-xs">
-              <div className="flex items-start sm:items-center gap-2 min-w-0">
-                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
-                <p className="leading-snug">
-                  <strong className="font-bold text-amber-200">{deadLetterCount} aksi offline ditolak server</strong>{' '}
-                  dan gagal disinkronkan. Tarik ulang data server untuk menyelaraskan tampilan.
-                </p>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const deadItems = getDeadLettersForCurrentUser();
-                    let moved = 0;
-                    for (const item of deadItems) {
-                      if (retryDeadLetterItem({ at: item.at, action: item.action })) {
-                        moved++;
-                      }
-                    }
-                    setDeadLetterCount(getDeadLetterCountForCurrentUser());
-                    if (moved > 0) {
-                      showToast(`${moved} aksi dikembalikan ke antrean untuk dikirim ulang.`, 'info', 'Coba Ulang Antrean');
-                      void flushOfflineActions(syncConfig.webAppUrl, currentUser?.token);
-                    }
-                  }}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-200 border border-emerald-500/40 font-semibold shrink-0 transition-colors"
-                >
-                  <span>Coba Ulang</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const json = exportDeadLettersJson();
-                    const blob = new Blob([json], { type: 'application/json' });
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = `Aksi_Ditolak_AMS_${new Date().toISOString().slice(0, 10)}.json`;
-                    a.className = 'hidden';
-                    document.body.appendChild(a);
-                    a.click();
-                    a.remove();
-                    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-200 border border-amber-500/40 font-semibold shrink-0 transition-colors"
-                >
-                  <span>Unduh Daftar</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const deadItems = getDeadLettersForCurrentUser();
-                    const summary = formatDeadLetterSummary(deadItems);
-                    requestConfirm(
-                      'Konfirmasi Hapus Daftar Aksi Ditolak',
-                      `Tindakan ini akan menghapus ${deadItems.length || deadLetterCount} catatan aksi offline yang ditolak (beserta foto yatim terkait) lalu menarik ulang data terbaru dari server.\n\n${summary}`,
-                      () => {
-                        clearOfflineDeadLetters();
-                        setDeadLetterCount(getDeadLetterCountForCurrentUser());
-                        void pullLatestDataFromCloud({ force: true, silent: false });
-                      },
-                      'Hapus & Tarik Ulang',
-                      true
-                    );
-                  }}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold shrink-0 transition-colors"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Tarik Ulang Data Server</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-        {unownedQueueCount > 0 && (
-          <div
-            role="alert"
-            className="w-full bg-amber-950/95 border-b border-amber-500/60 text-amber-100 px-4 sm:px-6 py-2.5"
-          >
-            <div className="w-full max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-2.5 text-xs">
-              <div className="flex items-start sm:items-center gap-2 min-w-0">
-                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
-                <p className="leading-snug">
-                  <strong className="font-bold text-amber-200">{unownedQueueCount} antrean offline tanpa pemilik akun</strong>{' '}
-                  dikarantina dan tidak dikirim otomatis demi keamanan identitas petugas. Hubungi Admin untuk pemeriksaan manual.
-                </p>
-              </div>
-            </div>
-          </div>
-        )}
-        {isAdmin && hasPendingLocalRestore && (
-          <div
-            className="w-full bg-amber-950/95 border-b border-amber-500/40 text-amber-100 px-4 py-2.5"
-            role="status"
-            aria-live="polite"
-          >
-            <div className="w-full max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-2.5 text-xs">
-              <div className="flex items-start sm:items-center gap-2 min-w-0">
-                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
-                <p className="leading-snug">
-                  <strong className="font-bold text-amber-200">Restore backup lokal belum disinkronkan.</strong>{' '}
-                  Sinkronisasi otomatis dijeda agar data lokal tidak tertimpa server tanpa persetujuan.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsSyncModalOpen(true)}
-                  className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold transition-colors cursor-pointer"
-                >
-                  Buka Sinkronisasi
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    requestConfirm(
-                      'Tarik Data Server?',
-                      'Data hasil restore backup lokal akan diganti dengan data terbaru dari server Google Sheets.',
-                      () => { void pullLatestDataFromCloud({ force: true, silent: false }); },
-                      'Ya, Tarik Data Server',
-                      true
-                    );
-                  }}
-                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-100 border border-amber-500/40 font-semibold transition-colors cursor-pointer"
-                >
-                  Tarik Data Server
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
+        <AppStatusBanners
+          swUpdateAvailable={swUpdateAvailable}
+          onDismissSwUpdate={() => setSwUpdateAvailable(false)}
+          isBackendOutdated={isBackendOutdated}
+          backendApiVersion={backendApiVersion}
+          requiredApiVersion={REQUIRED_API_VERSION}
+          isCheckingApiVersion={isCheckingApiVersion}
+          onCheckBackendVersion={() => void checkBackendVersion(syncConfig.webAppUrl)}
+          canOpenAppsScript={Boolean(currentUser && isAdmin)}
+          onOpenAppsScript={() => setActiveTab('apps_script')}
+        />
+        <AppOperationalAlerts
+          deadLetterCount={deadLetterCount}
+          unownedQueueCount={unownedQueueCount}
+          showRestoreNotice={isAdmin && hasPendingLocalRestore}
+          onRetryDeadLetters={handleRetryDeadLetters}
+          onExportDeadLetters={handleExportDeadLetters}
+          onClearDeadLetters={handleClearDeadLetters}
+          onOpenSync={() => setIsSyncModalOpen(true)}
+          onPullServerData={handlePullServerDataAfterRestore}
+        />
         <Header
           settings={settings}
           currentUser={currentUser}

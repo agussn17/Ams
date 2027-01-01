@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Users,
   CreditCard,
   Droplets,
   AlertCircle,
@@ -11,7 +10,6 @@ import {
   Clock,
   Copy,
   Check,
-  ClipboardList,
   Gauge,
   ChevronDown
 } from 'lucide-react';

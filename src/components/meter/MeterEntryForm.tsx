@@ -1,13 +1,12 @@
 import React from 'react';
 import {
   ArrowRight,
-  CheckCircle2,
   Edit3,
   Save,
   Search,
   X
 } from 'lucide-react';
-import { Customer, MeterRecord, SystemSettings } from '../../types';
+import { Customer, MeterRecord } from '../../types';
 import { formatNumber, formatRupiah } from '../../utils/formatters';
 import { MeterPhotoField } from './MeterPhotoField';
 import type { ResolvedMeterPhoto } from '../../hooks/useResolvedMeterPhoto';
@@ -186,9 +185,9 @@ export const MeterEntryForm: React.FC<MeterEntryFormProps> = ({
                   thumbPhoto={thumbPhoto}
                   cameraInputRef={cameraInputRef}
                   galleryInputRef={galleryInputRef}
-                  onPhotoCapture={handlePhotoCapture}
-                  onRemovePhoto={handleRemovePhoto}
-                  onOpenPhoto={setActivePhotoModal}
+                  onPhotoCapture={onPhotoCapture}
+                  onRemovePhoto={onRemovePhoto}
+                  onOpenPhoto={onOpenPhoto}
                 />
                 {/* Live Calculation Preview */}
                 <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800 space-y-2 text-xs">
@@ -199,7 +198,7 @@ export const MeterEntryForm: React.FC<MeterEntryFormProps> = ({
                     </span>
                   </div>
                   <div className="flex justify-between text-slate-400">
-                    <span>Tarif Air{isTarifFrozen && tarif !== settings.tarifDefault ? ' (terkunci)' : ''}</span>
+                    <span>Tarif Air{isTarifFrozen && tarif !== tarifDefault ? ' (terkunci)' : ''}</span>
                     <span className="font-mono tabular-nums text-slate-200">{formatRupiah(tarif)} / m³</span>
                   </div>
                   <div className="flex justify-between text-slate-300">

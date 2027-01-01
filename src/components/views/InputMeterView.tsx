@@ -1,12 +1,10 @@
 import React, { useState, useRef, useEffect } from 'react';
 import {
   Gauge,
-  Search,
   CheckCircle2,
   AlertCircle,
   CreditCard,
   Send,
-  Save,
   Camera,
   X,
   Check,

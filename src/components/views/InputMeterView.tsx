@@ -22,9 +22,6 @@ import {
 } from 'lucide-react';
 import { Customer, MeterRecord, PaymentTransaction, RevisionRequest, SystemSettings, UserRole } from '../../types';
 import { formatPeriode, formatRupiah, formatNumber, generateWhatsAppMessage, isFrozenMeterTarif, isSafeMeterPhotoRef, resolveMeterTarif, safeOpenWhatsApp } from '../../utils/formatters';
-import { estimateBase64Bytes, compressMeterPhoto } from '../../utils/photoLoader';
-import { useResolvedMeterPhoto } from '../../hooks/useResolvedMeterPhoto';
-import { useModalDialog } from '../../hooks/useModalDialog';
 import { useMeterPhotoState } from '../../hooks/useMeterPhotoState';
 import { MeterRevisionModal } from '../modals/MeterRevisionModal';
 import { RevisionLogModal } from '../modals/RevisionLogModal';
@@ -119,11 +116,7 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
     photoRemoved,
     setPhotoRemoved,
     photoErrorMsg,
-    setPhotoErrorMsg,
-    compressedPhotoKb,
-    setCompressedPhotoKb,
     isCompressingPhoto,
-    setIsCompressingPhoto,
     activePhotoModal,
     setActivePhotoModal,
     photoModalRef,
@@ -131,14 +124,12 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
     modalPhoto,
     cameraInputRef,
     galleryInputRef,
-    resetPhotoInputs,
     handlePhotoCapture,
     handleRemovePhoto,
     displayCompressedKb,
     resetPhotoForRecord,
     clearPhotoForUnrecorded
   } = useMeterPhotoState({ activeMeterRecord, webAppUrl, authToken, onShowToast });
-
 
   const [inputMeterKini, setInputMeterKini] = useState<string>(
     activeMeterRecord && activeMeterRecord.isRecorded ? String(activeMeterRecord.meterKini) : ''

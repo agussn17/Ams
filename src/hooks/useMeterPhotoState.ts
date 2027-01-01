@@ -37,7 +37,6 @@ export function useMeterPhotoState({
   const thumbPhoto = useResolvedMeterPhoto(fotoMeter, webAppUrl, authToken, true);
   const modalPhoto = useResolvedMeterPhoto(activePhotoModal, webAppUrl, authToken, Boolean(activePhotoModal));
 
-
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
 
@@ -86,8 +85,6 @@ export function useMeterPhotoState({
       ? Math.max(1, Math.round(estimateBase64Bytes(fotoMeter) / 1024))
       : null);
 
-
-
   const resetPhotoForRecord = (record?: MeterRecord) => {
     setFotoMeter(getMeterPhotoSrc(record));
     setPhotoRemoved(false);
@@ -111,11 +108,7 @@ export function useMeterPhotoState({
     photoRemoved,
     setPhotoRemoved,
     photoErrorMsg,
-    setPhotoErrorMsg,
-    compressedPhotoKb,
-    setCompressedPhotoKb,
     isCompressingPhoto,
-    setIsCompressingPhoto,
     activePhotoModal,
     setActivePhotoModal,
     photoModalRef,
@@ -123,7 +116,6 @@ export function useMeterPhotoState({
     modalPhoto,
     cameraInputRef,
     galleryInputRef,
-    resetPhotoInputs,
     handlePhotoCapture,
     handleRemovePhoto,
     displayCompressedKb,

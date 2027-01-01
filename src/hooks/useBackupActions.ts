@@ -67,11 +67,13 @@ export interface BackupActionsOptions {
   setSyncConfig: Dispatch<SetStateAction<GoogleSyncConfig>>;
   periodReports: ArchivedPeriodReport[];
   setPeriodReports: Dispatch<SetStateAction<ArchivedPeriodReport[]>>;
-  checkpoint: CheckpointSnapshot | null;
   setCheckpoint: Dispatch<SetStateAction<CheckpointSnapshot | null>>;
   users: AppUser[];
   currentUser: AuthSessionUser | null;
   isAdmin: boolean;
+  hasOlderHistory: boolean;
+  setHasAllHistoryLoaded: Dispatch<SetStateAction<boolean>>;
+  setHasOlderHistory: Dispatch<SetStateAction<boolean>>;
   setTargetCustomerId: Dispatch<SetStateAction<string>>;
   setIsReceiptModalOpen: Dispatch<SetStateAction<boolean>>;
   setActiveReceiptTx: Dispatch<SetStateAction<PaymentTransaction | null>>;
@@ -80,7 +82,7 @@ export interface BackupActionsOptions {
   setDeadLetterCount: Dispatch<SetStateAction<number>>;
   setIsSubmittingPayment: Dispatch<SetStateAction<boolean>>;
   setLastConfirmedPayment: Dispatch<SetStateAction<PaymentTransaction | null>>;
-  setPendingLocalRestore: Dispatch<SetStateAction<boolean>>;
+  setPendingLocalRestore: (pending: boolean) => void;
   showToast: (message: string, type?: ToastType, title?: string) => void;
   pendingBalanceDraftRef: MutableRefObject<BalanceDraftState | null>;
   sessionEpochRef: MutableRefObject<number>;
@@ -115,11 +117,13 @@ export function useBackupActions(options: BackupActionsOptions) {
     setSyncConfig,
     periodReports,
     setPeriodReports,
-    checkpoint,
     setCheckpoint,
     users,
     currentUser,
     isAdmin,
+    hasOlderHistory,
+    setHasAllHistoryLoaded,
+    setHasOlderHistory,
     setTargetCustomerId,
     setIsReceiptModalOpen,
     setActiveReceiptTx,
@@ -657,8 +661,6 @@ export function useBackupActions(options: BackupActionsOptions) {
     showToast(`Seluruh data operasional berhasil direset total. Cadangan tersimpan di ${backupFileName}.`, 'success', 'Reset Berhasil');
     return { success: true, message: 'Seluruh data operasional berhasil direset total.' };
   };
-
-  const unpaidCustomersCount = customers.filter(c => c.status === 'BELUM LUNAS').length;
   return {
     handleExportJson,
     handleImportJson,

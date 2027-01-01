@@ -1,8 +1,8 @@
 import { lazy, useState, useEffect, useCallback, useRef, Suspense } from 'react';
 import {
   Customer, MeterRecord, PaymentTransaction, SystemSettings, GoogleSyncConfig,
-  ArchivedPeriodReport, CheckpointSnapshot,
-  AppUser, AuthSessionUser, RevisionRequest
+  ArchivedPeriodReport,
+  AuthSessionUser, RevisionRequest
 } from './types';
 import {
   INITIAL_CUSTOMERS, INITIAL_METER_RECORDS, INITIAL_SETTINGS, INITIAL_TRANSACTIONS, INITIAL_PERIOD_REPORTS
@@ -25,12 +25,12 @@ const CashReconciliationModal = lazy(() => import('./components/modals/CashRecon
 const SyncModal = lazy(() => import('./components/modals/SyncModal').then(m => ({ default: m.SyncModal })));
 import { ConfirmModal } from './components/modals/ConfirmModal';
 import { ToastNotification } from './components/modals/ToastNotification';
-import { createSnapshotFromState, filterTransactionsByPeriod, periodNameToKey } from './utils/periodReports';
-import { formatPeriode, formatTanggal, formatRupiah, isValidGasWebAppUrl } from './utils/formatters';
-import { normalizeUserRole, verifyLocalUserPassword } from './utils/auth';
+import { periodNameToKey } from './utils/periodReports';
+import { formatPeriode, formatTanggal, isValidGasWebAppUrl } from './utils/formatters';
+import { normalizeUserRole } from './utils/auth';
 import {
   sendOrQueueActionWithResult, flushOfflineActions, setOfflineContext, hasPendingOfflineActions,
-  hasAnyPendingOfflineActions, hasInflightActions, clearOfflineDeadLetters, clearOfflineQueue,
+  hasInflightActions, clearOfflineDeadLetters,
   getPendingOfflineCountForCurrentUser, getDeadLetterCountForCurrentUser,
   getDeadLettersForCurrentUser, formatDeadLetterSummary, exportDeadLettersJson, retryDeadLetterItem,
   getUnownedOfflineQueueCount, isOfflinePhotoRefReferenced, cleanupOrphanOfflinePhotos,
@@ -47,7 +47,7 @@ import {
   isOfflinePhotoRef } from './utils/offlinePhotoStore';
 import { AlertTriangle, CheckCircle2, Clock, RefreshCw } from 'lucide-react';
 
-import { STORAGE_KEY_SETTINGS, STORAGE_KEY_CUSTOMERS, STORAGE_KEY_METERS, STORAGE_KEY_TRANSACTIONS, STORAGE_KEY_SYNC, STORAGE_KEY_PERIOD_REPORTS, STORAGE_KEY_CHECKPOINT, STORAGE_KEY_CURRENT_USER, STORAGE_KEY_USERS, STORAGE_KEY_REVISION_REQUESTS, safeSetLocalStorage, FETCH_TIMEOUT_MS, fetchWithTimeout, fetchJsonWithTimeout, PERSISTED_SESSION_TTL_MS, USERS_FETCH_COOLDOWN_MS, serializePersistedSession, parsePersistedSession, persistSessionEnvelopeForUser, isSameActiveAsyncSession, isPullApplySafe, shouldDeleteOrphanPhotoAfterRollback, resolveAdminWriteFeedback, mergeRemoteUsersList, removeOptimisticTransactionById, reconcileBalancesByCustomerAuthority } from './utils/appStateHelpers';
+import { STORAGE_KEY_SETTINGS, STORAGE_KEY_CUSTOMERS, STORAGE_KEY_METERS, STORAGE_KEY_TRANSACTIONS, STORAGE_KEY_SYNC, STORAGE_KEY_PERIOD_REPORTS, STORAGE_KEY_CHECKPOINT, STORAGE_KEY_CURRENT_USER, STORAGE_KEY_USERS, STORAGE_KEY_REVISION_REQUESTS, safeSetLocalStorage, FETCH_TIMEOUT_MS, fetchWithTimeout, fetchJsonWithTimeout, PERSISTED_SESSION_TTL_MS, USERS_FETCH_COOLDOWN_MS, serializePersistedSession, parsePersistedSession, persistSessionEnvelopeForUser, isSameActiveAsyncSession, isPullApplySafe, shouldDeleteOrphanPhotoAfterRollback, resolveAdminWriteFeedback, mergeRemoteUsersList, reconcileBalancesByCustomerAuthority } from './utils/appStateHelpers';
 
 export * from './utils/appStateHelpers';
 
@@ -69,7 +69,6 @@ export default function App() {
     setSyncConfig,
     periodReports,
     setPeriodReports,
-    checkpoint,
     setCheckpoint,
     users,
     setUsers,
@@ -1878,6 +1877,9 @@ export default function App() {
     users,
     currentUser,
     isAdmin,
+    hasOlderHistory,
+    setHasAllHistoryLoaded,
+    setHasOlderHistory,
     setTargetCustomerId,
     setIsReceiptModalOpen,
     setActiveReceiptTx,

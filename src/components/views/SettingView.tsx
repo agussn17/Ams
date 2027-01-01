@@ -47,6 +47,7 @@ import { usePwaInstall } from '../../hooks/usePwaInstall';
 import { useModalDialog } from '../../hooks/useModalDialog';
 import { SettingsChangePasswordModal } from '../settings/SettingsChangePasswordModal';
 import { SettingsEditUserModal } from '../settings/SettingsEditUserModal';
+import { SettingsResetDataModal } from '../settings/SettingsResetDataModal';
 
 interface SettingViewProps {
   settings: SystemSettings;
@@ -465,6 +466,31 @@ export const SettingView: React.FC<SettingViewProps> = ({
     setResetAdminPassword('');
     setShowResetPassword(false);
     setResetError(null);
+  };
+
+  const handleSubmitResetModal: React.FormEventHandler<HTMLFormElement> = async (e) => {
+    e.preventDefault();
+    if (resetConfirmText !== 'RESET' || resetAdminPassword.length === 0 || isResettingData || !onResetDefault) {
+      return;
+    }
+    setResetError(null);
+    setIsResettingData(true);
+    try {
+      const result = await onResetDefault(resetAdminPassword);
+      if (result.success) {
+        setIsResetModalOpen(false);
+        setResetConfirmText('');
+        setResetAdminPassword('');
+        setShowResetPassword(false);
+        setResetError(null);
+      } else {
+        setResetError(result.message || 'Verifikasi gagal: Password Admin salah atau akses ditolak.');
+      }
+    } catch (err: any) {
+      setResetError(err?.message || 'Gagal menjalankan reset data.');
+    } finally {
+      setIsResettingData(false);
+    }
   };
 
   const changePwDialogRef = useModalDialog(isChangePwModalOpen, closeChangePwModal, isChangingOwnPw);
@@ -1631,156 +1657,27 @@ export const SettingView: React.FC<SettingViewProps> = ({
         onClearError={() => setEditModalError(null)}
       />
 
-      {/* Modal Konfirmasi Reset Data Default */}
-      {isResetModalOpen && (
-        <div
-          ref={resetDialogRef}
-          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="reset-default-modal-title"
-        >
-          <div className="bg-slate-900 border border-rose-500/30 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-800">
-              <h4 id="reset-default-modal-title" className="text-sm font-bold text-white flex items-center gap-2">
-                <RotateCcw className="w-4 h-4 text-rose-400" />
-                <span>Reset Data Default</span>
-              </h4>
-              <button
-                type="button"
-                disabled={isResettingData}
-                onClick={closeResetModal}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer"
-                aria-label="Tutup modal reset"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (resetConfirmText !== 'RESET' || resetAdminPassword.length === 0 || isResettingData || !onResetDefault) {
-                  return;
-                }
-                setResetError(null);
-                setIsResettingData(true);
-                try {
-                  const result = await onResetDefault(resetAdminPassword);
-                  if (result.success) {
-                    setIsResetModalOpen(false);
-                    setResetConfirmText('');
-                    setResetAdminPassword('');
-                    setShowResetPassword(false);
-                    setResetError(null);
-                  } else {
-                    setResetError(result.message || 'Verifikasi gagal: Password Admin salah atau akses ditolak.');
-                  }
-                } catch (err: any) {
-                  setResetError(err?.message || 'Gagal menjalankan reset data.');
-                } finally {
-                  setIsResettingData(false);
-                }
-              }}
-              className="p-5 space-y-4"
-            >
-              <p className="text-xs text-slate-300 leading-relaxed">
-                Tindakan ini akan mengosongkan seluruh data operasional (pelanggan, input meter, pembayaran, riwayat transaksi, laporan, arsip, titik pulih lokal, dan antrean offline). Akun pengguna dan pengaturan tetap dipertahankan. Cadangan JSON akan diunduh otomatis tepat sebelum penghapusan.
-              </p>
-
-              {resetError && (
-                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                  <span>{resetError}</span>
-                </div>
-              )}
-
-              <div className="space-y-1.5">
-                <label htmlFor="reset-confirm-word" className="block text-xs font-medium text-slate-300">
-                  Ketik <span className="font-mono font-bold text-rose-400">RESET</span> untuk konfirmasi
-                </label>
-                <input
-                  id="reset-confirm-word"
-                  type="text"
-                  value={resetConfirmText}
-                  onChange={(e) => {
-                    setResetConfirmText(e.target.value);
-                    if (resetError) setResetError(null);
-                  }}
-                  disabled={isResettingData}
-                  placeholder="Ketik RESET"
-                  autoComplete="off"
-                  autoFocus
-                  className="w-full bg-slate-950 border border-slate-800 focus:border-rose-500 rounded-xl px-3.5 py-2.5 text-xs text-white font-mono placeholder-slate-500 outline-none disabled:opacity-60"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label htmlFor="reset-admin-password" className="block text-xs font-medium text-slate-300">
-                  Password Admin
-                </label>
-                <div className="relative">
-                  <input
-                    id="reset-admin-password"
-                    type={showResetPassword ? 'text' : 'password'}
-                    value={resetAdminPassword}
-                    onChange={(e) => {
-                      setResetAdminPassword(e.target.value);
-                      if (resetError) setResetError(null);
-                    }}
-                    disabled={isResettingData}
-                    placeholder="Masukkan password Admin Anda"
-                    autoComplete="current-password"
-                    className="w-full bg-slate-950 border border-slate-800 focus:border-rose-500 rounded-xl pl-3.5 pr-10 py-2.5 text-xs text-white placeholder-slate-500 outline-none disabled:opacity-60"
-                  />
-                  <button
-                    type="button"
-                    disabled={isResettingData}
-                    onClick={() => setShowResetPassword(prev => !prev)}
-                    aria-label={showResetPassword ? 'Sembunyikan password Admin' : 'Tampilkan password Admin'}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-200 disabled:opacity-50 cursor-pointer"
-                  >
-                    {showResetPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-800">
-                <button
-                  type="button"
-                  disabled={isResettingData}
-                  onClick={() => {
-                    setIsResetModalOpen(false);
-                    setResetConfirmText('');
-                    setResetAdminPassword('');
-                    setShowResetPassword(false);
-                    setResetError(null);
-                  }}
-                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 text-xs font-medium transition-colors cursor-pointer"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={resetConfirmText !== 'RESET' || resetAdminPassword.length === 0 || isResettingData || !onResetDefault}
-                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:bg-slate-700 disabled:text-slate-400 disabled:cursor-not-allowed text-white text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
-                >
-                  {isResettingData ? (
-                    <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      <span>Mereset Data...</span>
-                    </>
-                  ) : (
-                    <>
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>Ya, Reset Data</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <SettingsResetDataModal
+        isOpen={isResetModalOpen}
+        dialogRef={resetDialogRef}
+        isResetting={isResettingData}
+        confirmText={resetConfirmText}
+        adminPassword={resetAdminPassword}
+        showPassword={showResetPassword}
+        error={resetError}
+        onClose={closeResetModal}
+        onSubmit={handleSubmitResetModal}
+        onConfirmTextChange={(value) => {
+          setResetConfirmText(value);
+          if (resetError) setResetError(null);
+        }}
+        onAdminPasswordChange={(value) => {
+          setResetAdminPassword(value);
+          if (resetError) setResetError(null);
+        }}
+        onToggleShowPassword={setShowResetPassword}
+        onClearError={() => setResetError(null)}
+      />
       {changePasswordModal}
     </div>
   );

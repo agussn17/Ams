@@ -25,7 +25,7 @@ import { useMeterPhotoState } from '../../hooks/useMeterPhotoState';
 import { MeterRevisionModal } from '../modals/MeterRevisionModal';
 import { RevisionLogModal } from '../modals/RevisionLogModal';
 import { InputMeterRecordsTable } from './InputMeterRecordsTable';
-import { MeterPhotoField } from '../meter/MeterPhotoField';
+import { MeterEntryForm } from '../meter/MeterEntryForm';
 
 interface InputMeterViewProps {
   customers: Customer[];
@@ -535,161 +535,43 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
             </div>
           )}
 
-          <form onSubmit={handleSaveCurrentMeter} className="space-y-4">
-            <div>
-              <div className="flex justify-between items-center mb-1.5">
-                <label className="text-xs font-medium text-slate-300">Pilih Pelanggan</label>
-                {unrecordedCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={handleJumpToNextUnrecorded}
-                    className="text-xs text-cyan-400 hover:text-cyan-300 font-medium flex items-center gap-1 cursor-pointer"
-                  >
-                    <span>Berikutnya Belum Dicatat</span>
-                    <ArrowRight className="w-3 h-3" />
-                  </button>
-                )}
-              </div>
-              <div className="relative mb-2">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  placeholder="Cari cepat ID atau nama pelanggan..."
-                  value={customerSearch}
-                  onChange={(e) => setCustomerSearch(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-700 focus:border-cyan-500 rounded-xl pl-8 pr-8 py-2 text-xs text-white placeholder-slate-500 outline-none"
-                />
-                {customerSearch && (
-                  <button
-                    type="button"
-                    onClick={() => setCustomerSearch('')}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
-                    aria-label="Hapus pencarian pelanggan"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-              <select
-                value={selectedCustomerId}
-                onChange={(e) => handleSelectCustomer(e.target.value)}
-                className="w-full bg-slate-950 border border-slate-700 focus:border-cyan-500 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none"
-              >
-                {filteredCustomerOptions.length === 0 ? (
-                  <option value="">Pelanggan tidak ditemukan</option>
-                ) : (
-                  filteredCustomerOptions.map((c) => {
-                    const m = meterRecords.find(rec => rec.id === c.id);
-                    const isDone = m?.isRecorded;
-                    const isRev = m?.isRevised;
-                    return (
-                      <option key={c.id} value={c.id}>
-                        {isDone ? (isRev ? '[Rev] ' : '[OK] ') : '[Baru] '}{c.id} - {c.nama} (Awal: {c.meterAwal} m³)
-                      </option>
-                    );
-                  })
-                )}
-              </select>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div className="bg-slate-950 p-3 rounded-xl border border-slate-800">
-                <span className="text-[11px] text-slate-400 block mb-0.5">Meter Lalu</span>
-                <span className="font-mono tabular-nums text-lg font-bold text-slate-200">
-                  {formatNumber(meterLalu)}
-                </span>
-                <span className="text-xs text-slate-400 ml-1">m³</span>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold text-cyan-300 mb-1">
-                  Meter Kini *
-                </label>
-                <input
-                  type="number"
-                  inputMode="decimal"
-                  step="any"
-                  min={meterLalu}
-                  max={9999999}
-                  value={inputMeterKini}
-                  readOnly={Boolean(activeMeterRecord?.isRecorded && !isAdmin)}
-                  onChange={(e) => {
-                    const cleaned = e.target.value.replace(/^0+(?=\d)/, '');
-                    if (e.target.value !== cleaned) e.target.value = cleaned;
-                    setInputMeterKini(cleaned);
-                  }}
-                  placeholder="0"
-                  className="w-full bg-slate-950 border-2 border-cyan-500/50 focus:border-cyan-400 rounded-xl px-3 py-2 text-lg font-bold text-white font-mono tabular-nums outline-none text-right read-only:opacity-70 read-only:cursor-not-allowed"
-                  required
-                />
-              </div>
-            </div>
-
-            <MeterPhotoField
-              fotoMeter={fotoMeter}
-              isReadOnlyRecorded={isReadOnlyRecorded}
-              displayCompressedKb={displayCompressedKb}
-              isCompressingPhoto={isCompressingPhoto}
-              photoErrorMsg={photoErrorMsg}
-              thumbPhoto={thumbPhoto}
-              cameraInputRef={cameraInputRef}
-              galleryInputRef={galleryInputRef}
-              onPhotoCapture={handlePhotoCapture}
-              onRemovePhoto={handleRemovePhoto}
-              onOpenPhoto={setActivePhotoModal}
-            />
-            {/* Live Calculation Preview */}
-            <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800 space-y-2 text-xs">
-              <div className="flex justify-between text-slate-300">
-                <span>Pemakaian</span>
-                <span className="font-mono tabular-nums font-bold text-cyan-300 text-sm">
-                  {formatNumber(pemakaian)} m³
-                </span>
-              </div>
-              <div className="flex justify-between text-slate-400">
-                <span>Tarif Air{isTarifFrozen && tarif !== settings.tarifDefault ? ' (terkunci)' : ''}</span>
-                <span className="font-mono tabular-nums text-slate-200">{formatRupiah(tarif)} / m³</span>
-              </div>
-              <div className="flex justify-between text-slate-300">
-                <span>Biaya Pemakaian</span>
-                <span className="font-mono tabular-nums font-semibold text-white">{formatRupiah(biayaAir)}</span>
-              </div>
-              {!isPencatat && (
-                <>
-                  <div className="flex justify-between text-slate-300">
-                    <span>Tunggakan Sebelumnya</span>
-                    <span className="font-mono tabular-nums font-semibold text-rose-400">{formatRupiah(tunggakanLalu)}</span>
-                  </div>
-                  <div className="border-t border-slate-800 pt-2 flex justify-between items-center text-sm font-bold">
-                    <span className="text-white">Total Tagihan</span>
-                    <span className="font-mono tabular-nums text-cyan-400 text-base">{formatRupiah(totalTagihan)}</span>
-                  </div>
-                </>
-              )}
-            </div>
-
-            <button
-              type="submit"
-              disabled={isMeterInvalid || isCompressingPhoto || isReadOnlyRecorded}
-              className={`w-full py-3 px-4 rounded-xl flex items-center justify-center gap-2 font-semibold text-sm transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
-                activeMeterRecord?.isRecorded
-                  ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
-                  : 'bg-cyan-600 hover:bg-cyan-500 text-white'
-              }`}
-            >
-              {activeMeterRecord?.isRecorded ? (
-                <>
-                  <Edit3 className="w-4 h-4" />
-                  <span>{isAdmin ? 'Simpan Revisi Catatan' : 'Sudah Dicatat'}</span>
-                </>
-              ) : (
-                <>
-                  <Save className="w-4 h-4" />
-                  <span>Simpan Catatan Meter</span>
-                </>
-              )}
-            </button>
-          </form>
+<MeterEntryForm
+            activeMeterRecord={activeMeterRecord}
+            customers={customers}
+            filteredCustomerOptions={filteredCustomerOptions}
+            meterRecords={meterRecords}
+            selectedCustomerId={selectedCustomerId}
+            customerSearch={customerSearch}
+            inputMeterKini={inputMeterKini}
+            meterLalu={meterLalu}
+            pemakaian={pemakaian}
+            isTarifFrozen={isTarifFrozen}
+            tarif={tarif}
+            tarifDefault={settings.tarifDefault}
+            biayaAir={biayaAir}
+            tunggakanLalu={tunggakanLalu}
+            totalTagihan={totalTagihan}
+            isPencatat={isPencatat}
+            isAdmin={isAdmin}
+            isMeterInvalid={isMeterInvalid}
+            isReadOnlyRecorded={isReadOnlyRecorded}
+            isCompressingPhoto={isCompressingPhoto}
+            fotoMeter={fotoMeter}
+            displayCompressedKb={displayCompressedKb}
+            photoErrorMsg={photoErrorMsg}
+            thumbPhoto={thumbPhoto}
+            cameraInputRef={cameraInputRef}
+            galleryInputRef={galleryInputRef}
+            unrecordedCount={unrecordedCount}
+            onSubmit={handleSaveCurrentMeter}
+            onJumpToNextUnrecorded={handleJumpToNextUnrecorded}
+            onCustomerSearchChange={setCustomerSearch}
+            onSelectCustomer={handleSelectCustomer}
+            onInputMeterKiniChange={setInputMeterKini}
+            onPhotoCapture={handlePhotoCapture}
+            onRemovePhoto={handleRemovePhoto}
+            onOpenPhoto={setActivePhotoModal}
+          />
 
           {activeMeterRecord && (
             <div className="pt-3 border-t border-slate-800 flex items-center gap-2">

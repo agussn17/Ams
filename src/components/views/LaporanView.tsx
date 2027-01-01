@@ -10,7 +10,6 @@ import {
   Check,
   Send,
   History,
-  FolderArchive,
   Scale,
   ChevronDown
 } from 'lucide-react';

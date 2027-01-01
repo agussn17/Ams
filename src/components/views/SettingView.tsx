@@ -1,8 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Settings,
-  Save,
-  CheckCircle2,
   Download,
   Globe,
   RefreshCw,
@@ -13,7 +11,6 @@ import {
   Code2,
   History,
   ScrollText,
-  AlertCircle,
   LogOut,
   KeyRound,
   ShieldCheck
@@ -29,7 +26,7 @@ import {
   SystemSettings,
   UserRole
 } from '../../types';
-import { formatPeriode, formatRupiah, isValidGasWebAppUrl } from '../../utils/formatters';
+import { formatPeriode, isValidGasWebAppUrl } from '../../utils/formatters';
 import { filterTransactionsByPeriod } from '../../utils/periodReports';
 import { MIN_PASSWORD_LENGTH, validateNewPassword } from '../../utils/auth';
 import { usePwaInstall } from '../../hooks/usePwaInstall';
@@ -37,6 +34,7 @@ import { useModalDialog } from '../../hooks/useModalDialog';
 import { SettingsChangePasswordModal } from '../settings/SettingsChangePasswordModal';
 import { SettingsResetDataModal } from '../settings/SettingsResetDataModal';
 import { SettingsBackupSection } from '../settings/SettingsBackupSection';
+import { SettingsBusinessSection } from '../settings/SettingsBusinessSection';
 import { SettingsUserManagementSection } from '../settings/SettingsUserManagementSection';
 
 interface SettingViewProps {
@@ -665,238 +663,29 @@ export const SettingView: React.FC<SettingViewProps> = ({
 
       {/* Main 2-Column Content */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
-        {/* Kolom Kiri: Profil Usaha & Tarif */}
-        <div className={`${activeMobileSection === 'business' ? '' : 'hidden'} md:block bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden`}>
-          <button
-            type="button"
-            onClick={() => setIsBusinessAccordionOpen(prev => !prev)}
-            aria-expanded={isBusinessAccordionOpen}
-            className="w-full p-5 flex items-center justify-between gap-3 text-left hover:bg-slate-800/40 transition-colors cursor-pointer"
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-9 h-9 rounded-lg bg-slate-800 text-cyan-400 flex items-center justify-center shrink-0">
-                <Settings className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <h3 className="font-semibold text-sm text-white">
-                  Profil Usaha &amp; Tarif Air
-                </h3>
-                <p className="text-xs text-slate-400 line-clamp-2 mt-0.5">
-                  Tarif {formatRupiah(settings.tarifDefault)}/m³ · Klik untuk ubah profil &amp; tarif
-                </p>
-              </div>
-            </div>
-            <ChevronDown
-              className={`w-4 h-4 text-slate-400 shrink-0 transition-transform duration-200 ${
-                isBusinessAccordionOpen ? 'rotate-180' : ''
-              }`}
-            />
-          </button>
-
-          {isBusinessAccordionOpen && (
-          <div className="px-5 pb-5 pt-3 border-t border-slate-800 space-y-4">
-          <p className="text-xs text-slate-400">
-            Perubahan tarif hanya berlaku untuk pelanggan yang meternya belum dicatat; tagihan yang sudah dicatat tetap memakai tarif saat pencatatan.
-          </p>
-
-          {savedSuccess && (
-            <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>Pengaturan berhasil disimpan.</span>
-            </div>
-          )}
-
-          <form onSubmit={handleSave} className="space-y-4">
-            <div className="p-3.5 bg-slate-950 rounded-xl border border-slate-800 space-y-1.5">
-              <label className="block text-xs font-semibold text-white">
-                Tarif Air (Rp / m³) *
-              </label>
-              <input
-                type="number"
-                inputMode="numeric"
-                min="1"
-                step="1"
-                placeholder="0"
-                value={tarifInput}
-                onChange={(e) => {
-                  const cleaned = e.target.value.replace(/^0+(?=\d)/, '');
-                  if (e.target.value !== cleaned) e.target.value = cleaned;
-                  setTarifInput(cleaned);
-                }}
-                className="w-full bg-slate-900 border border-slate-700 focus:border-cyan-400 rounded-lg px-3 py-2 text-lg font-bold text-cyan-300 font-mono tabular-nums outline-none"
-                required
-              />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  Batas Lonjakan Pemakaian (m³)
-                </label>
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  min="1"
-                  step="1"
-                  value={batasLonjakanInput}
-                  onChange={(e) => {
-                    const cleaned = e.target.value.replace(/^0+(?=\d)/, '');
-                    if (e.target.value !== cleaned) e.target.value = cleaned;
-                    setBatasLonjakanInput(cleaned);
-                  }}
-                  placeholder="40"
-                  className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3.5 py-2 text-sm text-white font-mono tabular-nums outline-none"
-                />
-                <p className="text-[10px] text-slate-500 mt-1">
-                  Minta konfirmasi jika pemakaian &gt; batas (default 40 m³).
-                </p>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  Batas Selisih Rekonsiliasi (Rp)
-                </label>
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  min="0"
-                  step="1"
-                  value={batasSelisihInput}
-                  onChange={(e) => {
-                    const cleaned = e.target.value.replace(/^0+(?=\d)/, '');
-                    if (e.target.value !== cleaned) e.target.value = cleaned;
-                    setBatasSelisihInput(cleaned);
-                  }}
-                  placeholder="50000"
-                  className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3.5 py-2 text-sm text-white font-mono tabular-nums outline-none"
-                />
-                <p className="text-[10px] text-slate-500 mt-1">
-                  Tampilkan peringatan jika selisih kas &gt; batas (default Rp 50.000).
-                </p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  Nama Usaha *
-                </label>
-                <input
-                  type="text"
-                  value={formSettings.namaUsaha}
-                  onChange={(e) => setFormSettings({ ...formSettings, namaUsaha: e.target.value })}
-                  className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3.5 py-2 text-sm text-white outline-none"
-                  required
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  Periode Aktif
-                </label>
-                <input
-                  type="text"
-                  value={formattedActivePeriode}
-                  readOnly
-                  aria-readonly="true"
-                  className="w-full bg-slate-950/70 border border-slate-800 rounded-xl px-3.5 py-2 text-sm text-slate-400 cursor-not-allowed outline-none"
-                />
-                <p className="text-[10px] text-slate-500 mt-1">
-                  Gunakan menu Ganti Bulan untuk tutup periode.
-                </p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  Alamat Usaha
-                </label>
-                <input
-                  type="text"
-                  value={formSettings.alamatUsaha}
-                  onChange={(e) => setFormSettings({ ...formSettings, alamatUsaha: e.target.value })}
-                  className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3.5 py-2 text-sm text-white outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  No. WhatsApp Admin
-                </label>
-                <input
-                  type="text"
-                  value={formSettings.kontakHp}
-                  onChange={(e) => setFormSettings({ ...formSettings, kontakHp: e.target.value })}
-                  className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3.5 py-2 text-sm text-white outline-none font-mono"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
-                Info Rekening Bank / Pembayaran
-              </label>
-              <input
-                type="text"
-                value={formSettings.namaBankRek}
-                onChange={(e) => setFormSettings({ ...formSettings, namaBankRek: e.target.value })}
-                className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3.5 py-2 text-xs text-white outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
-                Catatan Pada Struk / Kwitansi
-              </label>
-              <textarea
-                rows={2}
-                value={formSettings.catatanStruk}
-                onChange={(e) => setFormSettings({ ...formSettings, catatanStruk: e.target.value })}
-                className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3.5 py-2 text-xs text-white outline-none resize-none"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <label className="block text-xs font-medium text-slate-300">
-                  Alasan Perubahan Pengaturan *
-                </label>
-                <span className={`text-[10px] font-mono ${changeReason.trim().length >= 5 ? 'text-emerald-400' : 'text-amber-300'}`}>
-                  {changeReason.trim().length}/5 min
-                </span>
-              </div>
-              <input
-                type="text"
-                value={changeReason}
-                onChange={(e) => {
-                  setChangeReason(e.target.value);
-                  if (settingsError) setSettingsError('');
-                }}
-                placeholder="Contoh: Penyesuaian tarif air hasil rapat RT..."
-                className="w-full bg-slate-950 border border-slate-800 focus:border-cyan-500 rounded-xl px-3.5 py-2 text-xs text-white outline-none"
-                required
-              />
-              {settingsError && (
-                <p className="text-[11px] text-rose-300 flex items-center gap-1.5">
-                  <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                  <span>{settingsError}</span>
-                </p>
-              )}
-            </div>
-
-            <button
-              type="submit"
-              disabled={changeReason.trim().length < 5}
-              className="w-full bg-cyan-600 hover:bg-cyan-500 disabled:bg-slate-700 disabled:text-slate-400 disabled:cursor-not-allowed text-white font-semibold py-2.5 px-4 rounded-xl flex items-center justify-center gap-2 transition-colors text-xs cursor-pointer"
-            >
-              <Save className="w-4 h-4" />
-              <span>Simpan Perubahan Setting</span>
-            </button>
-          </form>
-          </div>
-          )}
-        </div>
+        <SettingsBusinessSection
+          isVisibleOnMobile={activeMobileSection === 'business'}
+          isOpen={isBusinessAccordionOpen}
+          onToggle={() => setIsBusinessAccordionOpen(prev => !prev)}
+          currentTariff={settings.tarifDefault}
+          formSettings={formSettings}
+          onFormFieldChange={(field, value) => setFormSettings({ ...formSettings, [field]: value })}
+          activePeriod={formattedActivePeriode}
+          tariffInput={tarifInput}
+          onTariffInputChange={setTarifInput}
+          surgeLimitInput={batasLonjakanInput}
+          onSurgeLimitInputChange={setBatasLonjakanInput}
+          reconciliationLimitInput={batasSelisihInput}
+          onReconciliationLimitInputChange={setBatasSelisihInput}
+          changeReason={changeReason}
+          onChangeReason={(value) => {
+            setChangeReason(value);
+            if (settingsError) setSettingsError('');
+          }}
+          settingsError={settingsError}
+          savedSuccess={savedSuccess}
+          onSave={handleSave}
+        />
 
         {/* Kolom Kanan: Manajemen Pengguna + Backup JSON + Google Apps Script */}
         <div className="contents md:block md:space-y-6">

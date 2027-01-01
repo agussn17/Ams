@@ -4,6 +4,43 @@
  * File Apps Script berbagi global namespace, sehingga tidak memerlukan import.
  */
 
+function bekukanTarifBarisTercatat_(ss, fallbackTarif) {
+  var sheetInput = ss ? ss.getSheetByName("INPUT METER") : null;
+  if (!sheetInput) return 0;
+  var lastRow = sheetInput.getLastRow();
+  if (lastRow < 2) return 0;
+  var count = lastRow - 1;
+  var dVals = sheetInput.getRange(2, 4, count, 1).getValues();
+  var fRange = sheetInput.getRange(2, 6, count, 1);
+  var fVals = fRange.getValues();
+  var fFormulas = fRange.getFormulas();
+  var fallback = (isFinite(Number(fallbackTarif)) && Number(fallbackTarif) > 0) ? Number(fallbackTarif) : 19000;
+  var frozenCount = 0;
+  var nextCells = [];
+  for (var i = 0; i < count; i++) {
+    var isRecorded = dVals[i][0] !== "" && dVals[i][0] !== null && dVals[i][0] !== undefined;
+    if (isRecorded) {
+      var rawF = fVals[i][0];
+      var curNum = Number(rawF);
+      var hasExplicitTarif = rawF !== "" && rawF !== null && rawF !== undefined &&
+        typeof rawF !== "boolean" && String(rawF).trim() !== "" &&
+        isFinite(curNum) && curNum >= 0;
+      var frozenVal = hasExplicitTarif ? curNum : fallback;
+      nextCells.push([frozenVal]);
+      frozenCount++;
+    } else {
+      var existingFormula = String(fFormulas[i][0] || "");
+      nextCells.push([existingFormula ? existingFormula : fVals[i][0]]);
+    }
+  }
+  if (frozenCount > 0) {
+    fRange.setValues(nextCells);
+    fRange.setNumberFormat("Rp #,##0");
+    SpreadsheetApp.flush();
+  }
+  return frozenCount;
+}
+
 function pastikanKalkulasiBarisMeter_(sheetInput, row, expectedPemakaian, expectedBiayaAir, expectedTotalTagihan) {
   var vals = sheetInput.getRange(row, 5, 1, 5).getValues()[0];
   var checks = [

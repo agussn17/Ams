@@ -4,6 +4,33 @@
  * File Apps Script berbagi global namespace, sehingga tidak memerlukan import.
  */
 
+function extractDriveFileIdGas_(fileIdOrRef) {
+  var raw = String(fileIdOrRef || "").trim();
+  if (!raw) return "";
+  if (raw.indexOf("drive:") === 0) {
+    var legacyId = raw.slice(6).trim();
+    return /^[A-Za-z0-9_-]{10,120}$/.test(legacyId) ? legacyId : "";
+  }
+  if (/^[A-Za-z0-9_-]{10,120}$/.test(raw)) {
+    return raw;
+  }
+  if (!/^https?:\/\//i.test(raw)) {
+    return "";
+  }
+  var hostMatch = raw.match(/^https?:\/\/([^/?#]+)/i);
+  var host = hostMatch ? hostMatch[1].toLowerCase() : "";
+  if (host === "drive.google.com" || host === "docs.google.com") {
+    var pathMatch = raw.match(/\/file\/d\/([A-Za-z0-9_-]{10,120})(?:[/?#]|$)/i);
+    if (pathMatch) return pathMatch[1];
+    var idParamMatch = raw.match(/[?&]id=([A-Za-z0-9_-]{10,120})(?:[&#]|$)/i);
+    if (idParamMatch) return idParamMatch[1];
+  } else if (host === "lh3.googleusercontent.com") {
+    var lhMatch = raw.match(/\/d\/([A-Za-z0-9_-]{10,120})(?:[=/?#]|$)/i);
+    if (lhMatch) return lhMatch[1];
+  }
+  return "";
+}
+
 function deteksiMimeFotoBytes_(bytes) {
   if (!bytes || bytes.length < 12) return null;
   var b = function(i) { return bytes[i] & 0xFF; };

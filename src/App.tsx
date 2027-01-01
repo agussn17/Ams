@@ -24,6 +24,7 @@ import { useAppStorageSync } from './hooks/useAppStorageSync';
 import { useAuthenticatedViewPrefetch } from './hooks/useAuthenticatedViewPrefetch';
 import { useAppVersionPolling } from './hooks/useAppVersionPolling';
 import { useCloudHistoryActions } from './hooks/useCloudHistoryActions';
+import { useOfflineQueueActions } from './hooks/useOfflineQueueActions';
 import { Navigation } from './components/Navigation';
 import { LoginView } from './components/LoginView';
 const ReceiptModal = lazy(() => import('./components/modals/ReceiptModal').then(m => ({ default: m.ReceiptModal })));
@@ -38,9 +39,8 @@ import { formatPeriode, formatTanggal, isValidGasWebAppUrl } from './utils/forma
 
 import {
   flushOfflineActions, setOfflineContext, hasPendingOfflineActions,
-  hasInflightActions, clearOfflineDeadLetters,
+  hasInflightActions,
   getPendingOfflineCountForCurrentUser, getDeadLetterCountForCurrentUser,
-  getDeadLettersForCurrentUser, formatDeadLetterSummary, exportDeadLettersJson, retryDeadLetterItem,
   getUnownedOfflineQueueCount, isOfflinePhotoRefReferenced, cleanupOrphanOfflinePhotos,
   readQueueAndDeadLetterPhotoRefsSafe,
   REQUIRED_API_VERSION, parseApiVersion, setWritesBlockedByApiVersion,
@@ -1053,58 +1053,20 @@ export default function App() {
     requireWritableBackend
   });
 
-  const handleRetryDeadLetters = () => {
-    const deadItems = getDeadLettersForCurrentUser();
-    let moved = 0;
-    for (const item of deadItems) {
-      if (retryDeadLetterItem({ at: item.at, action: item.action })) moved++;
-    }
-    setDeadLetterCount(getDeadLetterCountForCurrentUser());
-    if (moved > 0) {
-      showToast(`${moved} aksi dikembalikan ke antrean untuk dikirim ulang.`, 'info', 'Coba Ulang Antrean');
-      void flushOfflineActions(syncConfig.webAppUrl, currentUser?.token);
-    }
-  };
-
-  const handleExportDeadLetters = () => {
-    const json = exportDeadLettersJson();
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `Aksi_Ditolak_AMS_${new Date().toISOString().slice(0, 10)}.json`;
-    a.className = 'hidden';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  };
-
-  const handleClearDeadLetters = () => {
-    const deadItems = getDeadLettersForCurrentUser();
-    const summary = formatDeadLetterSummary(deadItems);
-    requestConfirm(
-      'Konfirmasi Hapus Daftar Aksi Ditolak',
-      `Tindakan ini akan menghapus ${deadItems.length || deadLetterCount} catatan aksi offline yang ditolak (beserta foto yatim terkait) lalu menarik ulang data terbaru dari server.\\n\\n${summary}`,
-      () => {
-        clearOfflineDeadLetters();
-        setDeadLetterCount(getDeadLetterCountForCurrentUser());
-        void pullLatestDataFromCloud({ force: true, silent: false });
-      },
-      'Hapus & Tarik Ulang',
-      true
-    );
-  };
-
-  const handlePullServerDataAfterRestore = () => {
-    requestConfirm(
-      'Tarik Data Server?',
-      'Data hasil restore backup lokal akan diganti dengan data terbaru dari server Google Sheets.',
-      () => { void pullLatestDataFromCloud({ force: true, silent: false }); },
-      'Ya, Tarik Data Server',
-      true
-    );
-  };
+  const {
+    handleRetryDeadLetters,
+    handleExportDeadLetters,
+    handleClearDeadLetters,
+    handlePullServerDataAfterRestore
+  } = useOfflineQueueActions({
+    webAppUrl: syncConfig.webAppUrl,
+    currentUserToken: currentUser?.token,
+    deadLetterCount,
+    setDeadLetterCount,
+    showToast,
+    requestConfirm,
+    pullLatestDataFromCloud
+  });
 
   const unpaidCustomersCount = customers.filter(c => c.status === 'BELUM LUNAS').length;
 

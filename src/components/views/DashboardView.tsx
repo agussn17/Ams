@@ -26,6 +26,7 @@ import {
   formatNumber,
   generateWhatsAppMessage,
   generateGroupSummaryWhatsApp,
+  resolveMeterTarif,
   safeOpenWhatsApp,
   copyTextToClipboard
 } from '../../utils/formatters';
@@ -204,7 +205,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       meterLalu: meter ? meter.meterLalu : c.meterAwal,
       meterKini: meter ? meter.meterKini : c.meterAwal,
       pemakaian: meter ? meter.pemakaian : 0,
-      tarif: meter?.tarif && meter.tarif > 0 ? meter.tarif : settings.tarifDefault,
+      tarif: resolveMeterTarif(meter, settings.tarifDefault),
       biayaAir: meter ? meter.biayaAir : 0,
       tunggakanLalu: meter ? meter.tunggakanLalu : c.tunggakan,
       totalTagihan: meter ? meter.totalTagihan : c.tunggakan,

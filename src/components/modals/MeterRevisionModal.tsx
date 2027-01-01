@@ -13,7 +13,7 @@ import {
   ExternalLink
 } from 'lucide-react';
 import { Customer, MeterRecord, SystemSettings, UserRole } from '../../types';
-import { formatRupiah, formatNumber, isSafeMeterPhotoRef } from '../../utils/formatters';
+import { formatRupiah, formatNumber, isSafeMeterPhotoRef, resolveMeterTarif } from '../../utils/formatters';
 import { compressMeterPhoto } from '../../utils/photoLoader';
 import { useResolvedMeterPhoto } from '../../hooks/useResolvedMeterPhoto';
 import { useModalDialog } from '../../hooks/useModalDialog';
@@ -83,7 +83,7 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
   const [customReason, setCustomReason] = useState<string>('');
   const [petugas, setPetugas] = useState<string>(currentUserName || 'Admin Air');
   const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
-  const [resetReason, setResetReason] = useState('Salah input data pelanggan');
+  const [resetReason, setResetReason] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -98,25 +98,28 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
       setReason('Salah ketik angka meter');
       setCustomReason('');
       setIsResetConfirmOpen(false);
-      setResetReason('Salah input data pelanggan');
+      setResetReason('');
       setPetugas(currentUserName || 'Admin Air');
       setErrorMsg(null);
     }
   }, [isOpen, record, currentUserName]);
 
-  useModalDialog(isOpen && Boolean(record), onClose);
+  const dialogRef = useModalDialog(isOpen && Boolean(record), onClose);
 
   if (!isOpen || !record) return null;
 
   // Computations
-  const numMeterKini = Number(meterKini) || 0;
-  const numMeterLalu = Number(meterLalu) || 0;
+  const MAX_METER_READING = 9_999_999;
+  const numMeterKini = meterKini.trim() === '' ? NaN : Number(meterKini);
+  const numMeterLalu = meterLalu.trim() === '' ? NaN : Number(meterLalu);
+  const safeMeterKini = Number.isFinite(numMeterKini) ? numMeterKini : 0;
+  const safeMeterLalu = Number.isFinite(numMeterLalu) ? numMeterLalu : 0;
   const oldPemakaian = record.pemakaian || 0;
-  const newPemakaian = Math.max(0, numMeterKini - numMeterLalu);
+  const newPemakaian = Math.max(0, safeMeterKini - safeMeterLalu);
   const diffPemakaian = newPemakaian - oldPemakaian;
 
   const oldBiayaAir = record.biayaAir || 0;
-  const rowTarif = Number(record.tarif) > 0 ? Number(record.tarif) : settings.tarifDefault;
+  const rowTarif = resolveMeterTarif(record, settings.tarifDefault);
   const newBiayaAir = newPemakaian * rowTarif;
 
   const tunggakanLalu = record.tunggakanLalu || 0;
@@ -127,8 +130,13 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
 
   // Warnings
   const batasLonjakan = Number(settings.batasLonjakan) > 0 ? Number(settings.batasLonjakan) : 40;
-  const isNegative = numMeterLalu < 0 || numMeterKini < numMeterLalu;
-  const isSpike = newPemakaian > batasLonjakan;
+  const isMeterOutOfRange =
+    !Number.isFinite(numMeterLalu) ||
+    !Number.isFinite(numMeterKini) ||
+    numMeterLalu > MAX_METER_READING ||
+    numMeterKini > MAX_METER_READING;
+  const isNegative = isMeterOutOfRange || numMeterLalu < 0 || numMeterKini < numMeterLalu;
+  const isSpike = !isNegative && newPemakaian > batasLonjakan;
   const isOverpaid = terbayar > newTotalTagihan;
   const isResetOverpaid = terbayar > tunggakanLalu;
 
@@ -170,11 +178,15 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    if (numMeterLalu < 0) {
-      setErrorMsg('Angka Meter Lalu tidak boleh negatif.');
+    if (!Number.isFinite(numMeterLalu) || numMeterLalu < 0 || numMeterLalu > MAX_METER_READING) {
+      setErrorMsg(`Angka Meter Lalu harus berupa angka antara 0 dan ${formatNumber(MAX_METER_READING)}.`);
       return;
     }
-    if (isNegative) {
+    if (!Number.isFinite(numMeterKini) || numMeterKini > MAX_METER_READING) {
+      setErrorMsg(`Angka Meter Kini harus berupa angka antara 0 dan ${formatNumber(MAX_METER_READING)}.`);
+      return;
+    }
+    if (numMeterKini < numMeterLalu) {
       setErrorMsg(`Angka Meter Kini (${numMeterKini}) tidak boleh lebih kecil dari Meter Lalu (${numMeterLalu})!`);
       return;
     }
@@ -264,6 +276,7 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
   };
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
@@ -288,8 +301,10 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-700 transition-colors"
+            aria-label="Tutup modal revisi meter"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-700 transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -357,7 +372,9 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
               <div>
                 <strong className="block font-bold">❌ Error: Angka Meter Tidak Valid!</strong>
                 <span>
-                  Meter lalu tidak boleh negatif dan meter kini ({numMeterKini}) tidak boleh kurang dari meter lalu ({numMeterLalu}).
+                  {isMeterOutOfRange
+                    ? `Angka meter harus berupa bilangan valid antara 0 dan ${formatNumber(MAX_METER_READING)}.`
+                    : `Meter lalu tidak boleh negatif dan meter kini (${numMeterKini}) tidak boleh kurang dari meter lalu (${numMeterLalu}).`}
                 </span>
               </div>
             </div>
@@ -400,7 +417,7 @@ export const MeterRevisionModal: React.FC<MeterRevisionModalProps> = ({
               ) : (
                 <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800 flex justify-between items-center">
                   <span className="font-mono text-base font-bold text-slate-300">
-                    {formatNumber(numMeterLalu)}
+                    {formatNumber(safeMeterLalu)}
                   </span>
                   <span className="text-xs text-slate-500">m³ (Terkunci)</span>
                 </div>

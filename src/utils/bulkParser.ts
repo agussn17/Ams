@@ -86,9 +86,71 @@ export function parseIndonesianNumber(raw: string, isCurrency: boolean): number 
   return isNegative ? -num : num;
 }
 
+function splitCsvLineRespectingQuotes(line: string): string[] | null {
+  const result: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      result.push(current);
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  if (inQuotes) return null;
+  result.push(current);
+  return result;
+}
+
+function isHeaderLine(line: string): boolean {
+  const lowerLine = line.toLowerCase();
+  return (
+    /\bnama\b/.test(lowerLine) &&
+    (/\bmeter\b/.test(lowerLine) || /\btunggakan\b/.test(lowerLine) || /\bid\b/.test(lowerLine))
+  );
+}
+
+function splitBulkLine(line: string): { parts: string[] | null; usedComma: boolean; unclosedQuote?: boolean } {
+  if (line.includes('\t')) {
+    return { parts: line.split('\t').map(p => p.trim()), usedComma: false };
+  }
+  if (line.includes('|')) {
+    return { parts: line.split('|').map(p => p.trim()), usedComma: false };
+  }
+  if (line.includes(';')) {
+    return { parts: line.split(';').map(p => p.trim()), usedComma: false };
+  }
+  if (line.includes(',')) {
+    const csvParts = splitCsvLineRespectingQuotes(line);
+    if (csvParts === null) {
+      return { parts: null, usedComma: true, unclosedQuote: true };
+    }
+    return { parts: csvParts.map(p => p.trim()), usedComma: true };
+  }
+  return { parts: line.split(/\s{2,}/).map(p => p.trim()), usedComma: false };
+}
+
+function looksLikeExplicitCustomerId(parts: string[]): boolean {
+  return (
+    /^[A-Za-z0-9_-]{1,10}$/.test(parts[0]) &&
+    parts.length >= 3 &&
+    parseIndonesianNumber(parts[1], false) === null
+  );
+}
+
 /**
  * Mengurai teks tempel massal pelanggan (Tab, |, ;, koma, atau spasi ganda)
- * dengan deteksi header, validasi ID duplikat, dan dukungan mode replaceAll.
+ * dengan deteksi header, penolakan format koma ambigu/kolom berlebih, reservasi ID eksplisit batch,
+ * validasi ID duplikat, dan dukungan mode replaceAll.
  */
 export function parseBulkCustomersText(
   text: string,
@@ -100,41 +162,62 @@ export function parseBulkCustomersText(
   const errors: BulkParseError[] = [];
   const existingIds = new Set(customers.map(c => c.id.trim().toUpperCase()));
   const seenIds = new Set<string>();
+  const reservedIds = new Set<string>(isReplaceMode ? [] : Array.from(existingIds));
+
+  // Pass 1 (BULK-002): pada mode tambah (!isReplaceMode), reservasi semua ID eksplisit di dalam batch
+  // agar ID otomatis tidak bertabrakan dengan baris eksplisit mana pun (termasuk baris yang muncul lebih akhir).
+  // Pada mode replaceAll, alokasi mengikuti urutan baris agar duplikat eksplisit terhadap baris sebelumnya tetap terdeteksi.
+  if (!isReplaceMode) {
+    for (let i = 0; i < rawLines.length; i++) {
+      const line = rawLines[i].trim();
+      if (!line || isHeaderLine(line)) continue;
+      const split = splitBulkLine(line);
+      if (!split.parts || split.parts.length < 2) continue;
+      if (looksLikeExplicitCustomerId(split.parts)) {
+        reservedIds.add(split.parts[0].toUpperCase());
+      }
+    }
+  }
+
   let autoIdCounter = 0;
+  const allocateAutoId = (): string => {
+    let candidate = '';
+    do {
+      candidate = isReplaceMode
+        ? `A${String(autoIdCounter + 1).padStart(3, '0')}`
+        : getNextCustomerId(customers, autoIdCounter);
+      autoIdCounter++;
+    } while (reservedIds.has(candidate.toUpperCase()) || seenIds.has(candidate.toUpperCase()));
+    reservedIds.add(candidate.toUpperCase());
+    return candidate;
+  };
 
   for (let i = 0; i < rawLines.length; i++) {
     const lineNumber = i + 1;
     const line = rawLines[i].trim();
     if (!line) continue;
 
-    const lowerLine = line.toLowerCase();
-    if (
-      /\bnama\b/.test(lowerLine) &&
-      (/\bmeter\b/.test(lowerLine) || /\btunggakan\b/.test(lowerLine) || /\bid\b/.test(lowerLine))
-    ) {
+    if (isHeaderLine(line)) {
       continue;
     }
 
-    let parts: string[] = [];
-    if (line.includes('\t')) {
-      parts = line.split('\t');
-    } else if (line.includes('|')) {
-      parts = line.split('|');
-    } else if (line.includes(';')) {
-      parts = line.split(';');
-    } else if (line.includes(',')) {
-      parts = line.split(',');
-    } else {
-      parts = line.split(/\s{2,}/);
+    const split = splitBulkLine(line);
+    if (split.unclosedQuote || !split.parts) {
+      errors.push({
+        line: lineNumber,
+        raw: line,
+        message: 'Tanda kutip CSV tidak tertutup. Periksa kembali format baris atau gunakan pemisah Tab, |, atau ;.'
+      });
+      continue;
     }
 
-    parts = parts.map(p => p.trim());
+    const parts = split.parts;
 
     if (parts.length < 2) {
       errors.push({
         line: lineNumber,
         raw: line,
-        message: 'Format kolom tidak lengkap (minimal Nama dan Meter Awal, pisahkan dengan |, ;, koma, atau Tab).'
+        message: 'Format kolom tidak lengkap (minimal Nama dan Meter Awal, pisahkan dengan Tab, |, ;, atau koma).'
       });
       continue;
     }
@@ -144,10 +227,20 @@ export function parseBulkCustomersText(
     let rawMeter = '';
     let rawTunggakan = '';
 
-    const firstLooksLikeId =
-      /^[A-Za-z0-9_-]{1,10}$/.test(parts[0]) &&
-      parts.length >= 3 &&
-      parseIndonesianNumber(parts[1], false) === null;
+    const firstLooksLikeId = looksLikeExplicitCustomerId(parts);
+    const maxExpectedParts = firstLooksLikeId ? 4 : 3;
+
+    // BULK-001: jangan membuang kolom ekstra secara diam-diam (sering terjadi akibat desimal koma pada baris CSV tanpa tanda kutip).
+    if (parts.length > maxExpectedParts) {
+      errors.push({
+        line: lineNumber,
+        raw: line,
+        message: split.usedComma
+          ? 'Format koma ambigu atau memiliki kolom berlebih (mis. angka desimal koma). Gunakan Tab, |, atau ; sebagai pemisah kolom, atau apit angka berkoma dengan tanda kutip.'
+          : `Jumlah kolom berlebih (${parts.length} kolom, maksimal ${maxExpectedParts} kolom).`
+      });
+      continue;
+    }
 
     if (firstLooksLikeId) {
       id = parts[0].toUpperCase();
@@ -155,10 +248,7 @@ export function parseBulkCustomersText(
       rawMeter = parts[2] ?? '';
       rawTunggakan = parts[3] ?? '';
     } else {
-      id = isReplaceMode
-        ? `A${String(autoIdCounter + 1).padStart(3, '0')}`
-        : getNextCustomerId(customers, autoIdCounter);
-      autoIdCounter++;
+      id = allocateAutoId();
       nama = parts[0];
       rawMeter = parts[1] ?? '';
       rawTunggakan = parts[2] ?? '';
@@ -197,6 +287,14 @@ export function parseBulkCustomersText(
         line: lineNumber,
         raw: line,
         message: `Angka meter awal "${rawMeter}" tidak boleh negatif.`
+      });
+      continue;
+    }
+    if (parsedMeter > 9_999_999) {
+      errors.push({
+        line: lineNumber,
+        raw: line,
+        message: `Angka meter awal "${rawMeter}" melebihi batas maksimum (9.999.999).`
       });
       continue;
     }

@@ -21,7 +21,7 @@ import {
   ExternalLink
 } from 'lucide-react';
 import { Customer, MeterRecord, PaymentTransaction, RevisionRequest, SystemSettings, UserRole } from '../../types';
-import { formatPeriode, formatRupiah, formatNumber, generateWhatsAppMessage, isSafeMeterPhotoRef, safeOpenWhatsApp } from '../../utils/formatters';
+import { formatPeriode, formatRupiah, formatNumber, generateWhatsAppMessage, isFrozenMeterTarif, isSafeMeterPhotoRef, resolveMeterTarif, safeOpenWhatsApp } from '../../utils/formatters';
 import { estimateBase64Bytes, compressMeterPhoto } from '../../utils/photoLoader';
 import { useResolvedMeterPhoto } from '../../hooks/useResolvedMeterPhoto';
 import { useModalDialog } from '../../hooks/useModalDialog';
@@ -62,6 +62,35 @@ interface InputMeterViewProps {
   authToken?: string;
 }
 
+export const MAX_METER_READING = 9_999_999;
+
+export function validateMeterReadingInput(
+  rawMeterKini: string,
+  meterLalu: number
+): { ok: true; value: number } | { ok: false; message: string } {
+  const safeLalu = Number.isFinite(meterLalu) && meterLalu >= 0 ? meterLalu : 0;
+  const trimmed = String(rawMeterKini ?? '').trim();
+  if (!trimmed) {
+    return { ok: false, message: 'Angka Meter Kini wajib diisi.' };
+  }
+  const value = Number(trimmed);
+  if (!Number.isFinite(value) || value < 0 || value > MAX_METER_READING) {
+    return {
+      ok: false,
+      message: `Angka Meter Kini harus berupa angka antara 0 dan ${formatNumber(MAX_METER_READING)}.`
+    };
+  }
+  if (value < safeLalu) {
+    return {
+      ok: false,
+      message: `Meter Kini (${value}) tidak boleh lebih kecil dari Meter Lalu (${safeLalu})!`
+    };
+  }
+  return { ok: true, value };
+}
+
+const normalizeCustomerId = (id?: string) => String(id || '').trim().toUpperCase();
+
 export const InputMeterView: React.FC<InputMeterViewProps> = ({
   customers,
   meterRecords,
@@ -101,8 +130,9 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
   const [isRevisionModalOpen, setIsRevisionModalOpen] = useState(false);
   const [isLogModalOpen, setIsLogModalOpen] = useState(false);
 
-  const activeCustomer = customers.find(c => c.id === selectedCustomerId);
-  const activeMeterRecord = meterRecords.find(m => m.id === selectedCustomerId);
+  const selectedCustomerKey = normalizeCustomerId(selectedCustomerId);
+  const activeCustomer = customers.find(c => normalizeCustomerId(c.id) === selectedCustomerKey);
+  const activeMeterRecord = meterRecords.find(m => normalizeCustomerId(m.id) === selectedCustomerKey);
 
   const [inputMeterKini, setInputMeterKini] = useState<string>(
     activeMeterRecord && activeMeterRecord.isRecorded ? String(activeMeterRecord.meterKini) : ''
@@ -125,10 +155,29 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
   const [saveErrorMsg, setSaveErrorMsg] = useState('');
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
+  const successTimerRef = useRef<number | null>(null);
   const prevMeterStateRef = useRef<{ id: string; isRecorded: boolean }>({
     id: selectedCustomerId,
     isRecorded: Boolean(activeMeterRecord?.isRecorded)
   });
+
+  const scheduleClearSuccessMsg = () => {
+    if (successTimerRef.current !== null) {
+      window.clearTimeout(successTimerRef.current);
+    }
+    successTimerRef.current = window.setTimeout(() => {
+      setSaveSuccessMsg('');
+      successTimerRef.current = null;
+    }, 4500);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (successTimerRef.current !== null) {
+        window.clearTimeout(successTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (initialSelectedCustomerId) {
@@ -173,7 +222,8 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
 
   const handleSelectCustomer = (id: string) => {
     setSelectedCustomerId(id);
-    const m = meterRecords.find(rec => rec.id === id);
+    const key = normalizeCustomerId(id);
+    const m = meterRecords.find(rec => normalizeCustomerId(rec.id) === key);
     setInputMeterKini(m && m.isRecorded ? String(m.meterKini) : '');
     setFotoMeter(getMeterPhotoSrc(m));
     setPhotoRemoved(false);
@@ -207,11 +257,15 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
     }
   }, [customerSearch, filteredCustomerOptions.length, selectedCustomerId]);
 
-  const meterLalu = activeCustomer ? activeCustomer.meterAwal : 0;
-  const numMeterKini = inputMeterKini === '' ? meterLalu : (Number(inputMeterKini) || 0);
+  const meterLalu =
+    activeMeterRecord && Number.isFinite(Number(activeMeterRecord.meterLalu)) && Number(activeMeterRecord.meterLalu) >= 0
+      ? Number(activeMeterRecord.meterLalu)
+      : (activeCustomer ? activeCustomer.meterAwal : 0);
+  const parsedMeterKini = inputMeterKini.trim() === '' ? NaN : Number(inputMeterKini);
+  const numMeterKini = inputMeterKini.trim() === '' ? meterLalu : (Number.isFinite(parsedMeterKini) ? parsedMeterKini : 0);
   const pemakaian = Math.max(0, numMeterKini - meterLalu);
-  const isTarifFrozen = Boolean(activeMeterRecord?.isRecorded && Number(activeMeterRecord.tarif) > 0);
-  const tarif = isTarifFrozen ? Number(activeMeterRecord!.tarif) : settings.tarifDefault;
+  const isTarifFrozen = Boolean(activeMeterRecord?.isRecorded && isFrozenMeterTarif(activeMeterRecord));
+  const tarif = resolveMeterTarif(activeMeterRecord, settings.tarifDefault);
   const biayaAir = pemakaian * tarif;
   const tunggakanLalu = activeMeterRecord?.isRecorded
     ? (Number(activeMeterRecord.tunggakanLalu) || 0)
@@ -220,7 +274,12 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
 
   const batasLonjakan = Number(settings.batasLonjakan) > 0 ? Number(settings.batasLonjakan) : 40;
   const isPemakaianSpike = pemakaian > batasLonjakan;
-  const isMeterSmaller = inputMeterKini !== '' && numMeterKini < meterLalu;
+  const isMeterOutOfRange =
+    inputMeterKini.trim() !== '' &&
+    (!Number.isFinite(parsedMeterKini) || parsedMeterKini < 0 || parsedMeterKini > MAX_METER_READING);
+  const isMeterSmaller = inputMeterKini.trim() !== '' && Number.isFinite(parsedMeterKini) && parsedMeterKini < meterLalu;
+  const isMeterInvalid = isMeterOutOfRange || isMeterSmaller;
+  const isReadOnlyRecorded = Boolean(activeMeterRecord?.isRecorded && !isAdmin);
 
   const resetPhotoInputs = (inputEl?: HTMLInputElement | null) => {
     if (inputEl) inputEl.value = '';
@@ -270,8 +329,9 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
   const handleSaveCurrentMeter = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedCustomerId) return;
-    if (numMeterKini < meterLalu) {
-      setSaveErrorMsg(`Meter Kini (${numMeterKini}) tidak boleh lebih kecil dari Meter Lalu (${meterLalu})!`);
+    const validation = validateMeterReadingInput(inputMeterKini, meterLalu);
+    if (!validation.ok) {
+      setSaveErrorMsg(validation.message);
       return;
     }
 
@@ -288,7 +348,7 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
         'Gunakan Revisi Meter'
       );
     } else {
-      onSaveMeter(selectedCustomerId, numMeterKini, fotoMeter);
+      onSaveMeter(selectedCustomerId, validation.value, fotoMeter);
       setSaveErrorMsg('');
     }
   };
@@ -299,12 +359,13 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
   };
 
   const unrecordedList = customers.filter(c => {
-    const m = meterRecords.find(rec => rec.id === c.id);
+    const key = normalizeCustomerId(c.id);
+    const m = meterRecords.find(rec => normalizeCustomerId(rec.id) === key);
     return !m?.isRecorded;
   });
 
   const handleJumpToNextUnrecorded = () => {
-    const next = unrecordedList.find(c => c.id !== selectedCustomerId);
+    const next = unrecordedList.find(c => normalizeCustomerId(c.id) !== selectedCustomerKey);
     if (next) {
       handleSelectCustomer(next.id);
     }
@@ -321,10 +382,12 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
       meterLalu: rec.meterLalu,
       meterKini: rec.meterKini,
       pemakaian: rec.pemakaian,
-      tarif: Number(rec.tarif) > 0 ? Number(rec.tarif) : settings.tarifDefault,
+      tarif: resolveMeterTarif(rec, settings.tarifDefault),
       biayaAir: rec.biayaAir,
       tunggakanLalu: rec.tunggakanLalu,
       totalTagihan: rec.totalTagihan,
+      sudahDibayar: Math.max(0, Number(rec.terbayar) || 0),
+      sisaTunggakan: Math.max(0, Number(rec.sisaTagihan) || 0),
       namaBankRek: settings.namaBankRek,
       catatan: settings.catatanStruk,
       usageOnly: isPencatat
@@ -337,9 +400,9 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
 
   const totalCount = customers.length;
   const recordedCustomerIds = new Set(
-    meterRecords.filter(m => m.isRecorded).map(m => m.id)
+    meterRecords.filter(m => m.isRecorded).map(m => normalizeCustomerId(m.id))
   );
-  const recordedCount = customers.filter(c => recordedCustomerIds.has(c.id)).length;
+  const recordedCount = customers.filter(c => recordedCustomerIds.has(normalizeCustomerId(c.id))).length;
   const unrecordedCount = totalCount - recordedCount;
   const revisedCount = meterRecords.filter(m => m.isRevised).length;
 
@@ -546,10 +609,14 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
             </div>
           )}
 
-          {isMeterSmaller && (
+          {isMeterInvalid && (
             <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
-              <span>Meter Kini tidak boleh lebih kecil dari Meter Lalu ({meterLalu}).</span>
+              <span>
+                {isMeterOutOfRange
+                  ? `Angka Meter Kini harus antara 0 dan ${formatNumber(MAX_METER_READING)}.`
+                  : `Meter Kini tidak boleh lebih kecil dari Meter Lalu (${meterLalu}).`}
+              </span>
             </div>
           )}
 
@@ -706,14 +773,17 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
                         <ExternalLink className="w-4 h-4" />
                       </a>
                     )}
-                    <button
-                      type="button"
-                      onClick={handleRemovePhoto}
-                      className="p-1.5 rounded-lg bg-rose-500/15 text-rose-300 hover:bg-rose-500/25 transition-colors cursor-pointer"
-                      title="Hapus Foto"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
+                    {!isReadOnlyRecorded && (
+                      <button
+                        type="button"
+                        onClick={handleRemovePhoto}
+                        className="p-1.5 rounded-lg bg-rose-500/15 text-rose-300 hover:bg-rose-500/25 transition-colors cursor-pointer"
+                        title="Hapus Foto"
+                        aria-label="Hapus foto meteran"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                 </div>
               ) : (
@@ -808,7 +878,7 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
 
             <button
               type="submit"
-              disabled={isMeterSmaller || isCompressingPhoto || (activeMeterRecord?.isRecorded === true && !isAdmin)}
+              disabled={isMeterInvalid || isCompressingPhoto || isReadOnlyRecorded}
               className={`w-full py-3 px-4 rounded-xl flex items-center justify-center gap-2 font-semibold text-sm transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                 activeMeterRecord?.isRecorded
                   ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
@@ -1112,22 +1182,22 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
           setRevisionRecord(null);
         }}
         record={revisionRecord}
-        customer={customers.find(c => c.id === revisionRecord?.id)}
+        customer={customers.find(c => normalizeCustomerId(c.id) === normalizeCustomerId(revisionRecord?.id))}
         settings={settings}
         onSaveRevision={(id, newKini, newLalu, reason, foto, pet) => {
           onReviseMeter(id, newKini, newLalu, reason, foto, pet);
-          if (selectedCustomerId === id) {
+          if (normalizeCustomerId(selectedCustomerId) === normalizeCustomerId(id)) {
             setFotoMeter(foto === '' ? undefined : isSafeMeterPhotoRef(foto));
             setPhotoRemoved(false);
             setInputMeterKini(String(newKini));
           }
           setSaveSuccessMsg(`Berhasil merevisi catatan meter pelanggan ${id}.`);
-          setTimeout(() => setSaveSuccessMsg(''), 4500);
+          scheduleClearSuccessMsg();
         }}
         onResetRecord={(id, reason) => {
           onResetMeter(id, reason);
           setSaveSuccessMsg(`Pencatatan meter pelanggan ${id} telah dibatalkan.`);
-          setTimeout(() => setSaveSuccessMsg(''), 4500);
+          scheduleClearSuccessMsg();
         }}
         onSubmitRevisionRequest={onSubmitRevisionRequest}
         userRole={userRole}
@@ -1157,6 +1227,7 @@ export const InputMeterView: React.FC<InputMeterViewProps> = ({
             <button
               type="button"
               onClick={() => setActivePhotoModal(null)}
+              aria-label="Tutup pratinjau foto"
               className="absolute top-3 right-3 p-1.5 rounded-full bg-slate-800 text-white hover:bg-slate-700 cursor-pointer"
             >
               <X className="w-5 h-5" />

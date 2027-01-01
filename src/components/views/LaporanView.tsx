@@ -202,6 +202,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
   const totalPenyesuaianKas = reconciliationTxs.reduce((acc, t) => acc + (t.jumlahBayar || 0), 0);
   const totalKasMasuk = totalPembayaranMasuk + totalPenyesuaianKas;
   const isActivePeriod = selectedReport.source === 'active';
+  const isReconstructed = selectedReport.source === 'reconstructed';
   const activeMeterMap = useMemo(() => {
     const map = new Map<string, MeterRecord>();
     activeMeters.forEach(m => {
@@ -235,8 +236,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
     return matchesSearch && matchesStatus;
   });
 
-  const recordsToExport =
-    searchTerm.trim() || statusFilter !== 'ALL' ? filteredRecords : activeMeters;
+  const hasActiveFilter = Boolean(searchTerm.trim() || statusFilter !== 'ALL');
 
   // Export Excel for selected period (includes Laporan Rekap + Transaksi Pembayaran sheets)
   const handleExportExcel = async () => {
@@ -246,10 +246,17 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
       await exportLaporanPeriodToExcel(
         activeSettings,
         activeCustomers,
-        recordsToExport,
+        activeMeters,
         activeTxs,
         selectedReport.isActive ? undefined : sourceLabel
       );
+      if (hasActiveFilter) {
+        onShowToast?.(
+          'Mengekspor laporan lengkap seluruh periode (mengabaikan filter tampilan).',
+          'info',
+          'Filter Tampilan Diabaikan'
+        );
+      }
       onShowToast?.(
         `Laporan Excel periode ${displayPeriode} berhasil diunduh (.xlsx).`,
         'success',
@@ -311,10 +318,17 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
       exportLaporanToPDF(
         activeSettings,
         activeCustomers,
-        recordsToExport,
+        activeMeters,
         activeTxs,
         selectedReport.isActive ? undefined : { subtitle: sourceLabel }
       );
+      if (hasActiveFilter) {
+        onShowToast?.(
+          'Mengekspor laporan lengkap seluruh periode (mengabaikan filter tampilan).',
+          'info',
+          'Filter Tampilan Diabaikan'
+        );
+      }
       onShowToast?.(
         `Laporan PDF periode ${displayPeriode} berhasil diunduh (.pdf).`,
         'success',
@@ -446,7 +460,16 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
               <span>Download PDF</span>
             </button>
             <button
-              onClick={() => setIsPrintModalOpen(true)}
+              onClick={() => {
+                if (hasActiveFilter) {
+                  onShowToast?.(
+                    'Menampilkan laporan lengkap seluruh periode (mengabaikan filter tampilan).',
+                    'info',
+                    'Filter Tampilan Diabaikan'
+                  );
+                }
+                setIsPrintModalOpen(true);
+              }}
               className="bg-slate-700 hover:bg-slate-600 text-white font-semibold text-xs px-3.5 py-2 rounded-xl flex items-center gap-1.5 transition-all cursor-pointer"
               title="Buka pratinjau dokumen A4 siap cetak & tanda tangan"
             >
@@ -604,14 +627,20 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
           <div className="bg-slate-800/80 border border-slate-700 p-3 rounded-xl">
             <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Total Pemakaian</span>
-            <span className="text-lg font-bold font-mono text-cyan-400 block mt-1">
-              {formatNumber(totalPemakaian)} m³
+            <span
+              className="text-lg font-bold font-mono text-cyan-400 block mt-1"
+              title={isReconstructed ? 'Tidak tersedia pada laporan hasil rekonstruksi' : undefined}
+            >
+              {isReconstructed ? '—' : `${formatNumber(totalPemakaian)} m³`}
             </span>
           </div>
           <div className="bg-slate-800/80 border border-slate-700 p-3 rounded-xl">
             <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Biaya Air Berjalan</span>
-            <span className="text-lg font-bold font-mono text-white block mt-1">
-              {formatRupiah(totalBiayaAir)}
+            <span
+              className="text-lg font-bold font-mono text-white block mt-1"
+              title={isReconstructed ? 'Tidak tersedia pada laporan hasil rekonstruksi' : undefined}
+            >
+              {isReconstructed ? '—' : formatRupiah(totalBiayaAir)}
             </span>
           </div>
           <div className="bg-slate-800/80 border border-slate-700 p-3 rounded-xl">
@@ -653,8 +682,11 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="bg-slate-800/80 border border-slate-700 p-3 rounded-xl">
             <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Total Pemakaian ({displayPeriode})</span>
-            <span className="text-lg font-bold font-mono text-cyan-400 block mt-1">
-              {formatNumber(totalPemakaian)} m³
+            <span
+              className="text-lg font-bold font-mono text-cyan-400 block mt-1"
+              title={isReconstructed ? 'Tidak tersedia pada laporan hasil rekonstruksi' : undefined}
+            >
+              {isReconstructed ? '—' : `${formatNumber(totalPemakaian)} m³`}
             </span>
           </div>
           <div className="bg-slate-800/80 border border-amber-500/30 p-3 rounded-xl">
@@ -759,9 +791,11 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
                       <td className="py-3 px-2 text-right font-mono text-slate-400">{formatNumber(m.meterLalu)}</td>
                       <td className="py-3 px-2 text-right font-mono text-slate-300">{m.isRecorded ? formatNumber(m.meterKini) : '-'}</td>
                       <td className="py-3 px-2 text-right font-mono font-bold text-cyan-300">
-                        {m.pemakaian > 0 ? `${formatNumber(m.pemakaian)} m³` : '-'}
+                        {isReconstructed ? '—' : (m.pemakaian > 0 ? `${formatNumber(m.pemakaian)} m³` : '-')}
                       </td>
-                      <td className="py-3 px-3 text-right font-mono text-slate-200">{formatRupiah(m.biayaAir)}</td>
+                      <td className="py-3 px-3 text-right font-mono text-slate-200">
+                        {isReconstructed ? '—' : formatRupiah(m.biayaAir)}
+                      </td>
                       {!isPencatat && <td className="py-3 px-3 text-right font-mono text-amber-400">{formatRupiah(m.tunggakanLalu)}</td>}
                       {!isPencatat && <td className="py-3 px-3 text-right font-mono font-bold text-white">{formatRupiah(m.totalTagihan)}</td>}
                       {!isPencatat && <td className="py-3 px-3 text-right font-mono font-semibold text-emerald-400">{formatRupiah(m.terbayar || 0)}</td>}
@@ -792,10 +826,10 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
                     Total Ringkasan:
                   </td>
                   <td className="py-3 px-2 text-right font-mono text-cyan-400">
-                    {formatNumber(totalPemakaian)} m³
+                    {isReconstructed ? '—' : `${formatNumber(totalPemakaian)} m³`}
                   </td>
                   <td className="py-3 px-3 text-right font-mono">
-                    {formatRupiah(totalBiayaAir)}
+                    {isReconstructed ? '—' : formatRupiah(totalBiayaAir)}
                   </td>
                   <td className="py-3 px-3 text-right font-mono text-amber-400">
                     {formatRupiah(totalTunggakanLalu)}
@@ -986,7 +1020,7 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
         <ReportPrintModal
           settings={activeSettings}
           customers={activeCustomers}
-          meterRecords={recordsToExport}
+          meterRecords={activeMeters}
           transactions={activeTxs}
           subtitle={selectedReport.isActive ? undefined : sourceLabel}
           onClose={() => setIsPrintModalOpen(false)}

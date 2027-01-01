@@ -6,6 +6,20 @@ import { formatPeriode, formatTanggal, formatRupiah, formatNumber, isRevisionLog
 import { filterTransactionsByPeriod } from '../../utils/periodReports';
 import { useModalDialog } from '../../hooks/useModalDialog';
 
+export function isReconstructedSubtitle(subtitle?: string): boolean {
+  return Boolean(subtitle && /rekonstruksi/i.test(subtitle));
+}
+
+export function resolvePrintRemainingBalance(m: MeterRecord, cust: Customer | undefined): number {
+  if (cust && cust.tunggakan !== undefined && cust.tunggakan !== null && Number.isFinite(Number(cust.tunggakan))) {
+    return Math.max(0, Number(cust.tunggakan) || 0);
+  }
+  if (m.sisaTagihan !== undefined && m.sisaTagihan !== null && Number.isFinite(Number(m.sisaTagihan))) {
+    return Math.max(0, Number(m.sisaTagihan) || 0);
+  }
+  return Math.max(0, Number(m.totalTagihan) || 0);
+}
+
 interface ReportPrintModalProps {
   settings: SystemSettings;
   customers: Customer[];
@@ -40,10 +54,10 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
   const totalTagihan = meterRecords.reduce((acc, m) => acc + Math.max(0, m.totalTagihan || 0), 0);
   const totalTerbayar = meterRecords.reduce((acc, m) => acc + Math.max(0, m.terbayar || 0), 0);
   const totalKasMasuk = activeTransactions.reduce((acc, t) => acc + (t.jumlahBayar || 0), 0);
+  const isReconstructed = isReconstructedSubtitle(subtitle);
   const totalSisaPiutang = meterRecords.reduce((acc, m) => {
     const cust = customers.find(c => c.id === m.id);
-    const sisa = cust ? Math.max(0, cust.tunggakan || 0) : Math.max(0, m.sisaTagihan ?? m.totalTagihan ?? 0);
-    return acc + sisa;
+    return acc + resolvePrintRemainingBalance(m, cust);
   }, 0);
 
   const [pdfError, setPdfError] = React.useState('');
@@ -99,6 +113,7 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
 
             <button
               onClick={onClose}
+              aria-label="Tutup preview cetak"
               className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white transition-colors ml-1"
             >
               <X className="w-4 h-4" />
@@ -154,7 +169,9 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
               </div>
               <div>
                 <span className="text-slate-500 block">Total Pemakaian</span>
-                <span className="font-bold font-mono text-slate-900">{formatNumber(totalPemakaian)} m³</span>
+                <span className="font-bold font-mono text-slate-900">
+                  {isReconstructed ? '—' : `${formatNumber(totalPemakaian)} m³`}
+                </span>
               </div>
               <div>
                 <span className="text-slate-500 block">Total Tagihan Berjalan</span>
@@ -165,6 +182,12 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
                 <span className="font-bold font-mono text-emerald-700">{formatRupiah(totalKasMasuk)}</span>
               </div>
             </div>
+
+            {isReconstructed && (
+              <div className="mb-4 px-3 py-2 rounded-lg bg-amber-50 border border-amber-300 text-amber-800 text-[10px] italic">
+                Catatan: Kolom Pemakaian (m³) dan Biaya Air tidak tersedia (ditandai &ldquo;—&rdquo;) karena laporan direkonstruksi dari riwayat pembayaran tanpa snapshot arsip tutup periode.
+              </div>
+            )}
 
             {/* Tabel Data Rekapitulasi */}
             <div className="overflow-x-auto border border-slate-300 rounded-lg mb-6">
@@ -188,7 +211,7 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
                 <tbody className="divide-y divide-slate-200 font-medium">
                   {meterRecords.map((m, idx) => {
                     const cust = customers.find(c => c.id === m.id);
-                    const sisa = cust ? cust.tunggakan : (m.sisaTagihan ?? m.totalTagihan);
+                    const sisa = resolvePrintRemainingBalance(m, cust);
                     const isLunas = sisa <= 0;
 
                     return (
@@ -209,10 +232,10 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
                           {m.isRecorded ? formatNumber(m.meterKini) : '-'}
                         </td>
                         <td className="py-1.5 px-2 text-right border-r border-slate-200 font-mono text-cyan-900 font-bold">
-                          {m.isRecorded && m.pemakaian > 0 ? `${formatNumber(m.pemakaian)} m³` : '0 m³'}
+                          {isReconstructed ? '—' : (m.isRecorded && m.pemakaian > 0 ? `${formatNumber(m.pemakaian)} m³` : '0 m³')}
                         </td>
                         <td className="py-1.5 px-2 text-right border-r border-slate-200 font-mono text-slate-800">
-                          {formatRupiah(m.biayaAir)}
+                          {isReconstructed ? '—' : formatRupiah(m.biayaAir)}
                         </td>
                         <td className="py-1.5 px-2 text-right border-r border-slate-200 font-mono text-rose-700">
                           {formatRupiah(m.tunggakanLalu)}
@@ -245,10 +268,10 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
                     <td className="border-r border-slate-300" />
                     <td className="border-r border-slate-300" />
                     <td className="py-2 px-2 text-right border-r border-slate-300 font-mono text-cyan-900">
-                      {formatNumber(totalPemakaian)} m³
+                      {isReconstructed ? '—' : `${formatNumber(totalPemakaian)} m³`}
                     </td>
                     <td className="py-2 px-2 text-right border-r border-slate-300 font-mono">
-                      {formatRupiah(totalBiayaAir)}
+                      {isReconstructed ? '—' : formatRupiah(totalBiayaAir)}
                     </td>
                     <td className="py-2 px-2 text-right border-r border-slate-300 font-mono text-rose-700">
                       {formatRupiah(totalTunggakanLalu)}

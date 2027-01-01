@@ -1,5 +1,5 @@
 import { Customer, MeterRecord, PaymentTransaction, SystemSettings } from '../types';
-import { formatPeriode, formatTanggal, isRevisionLogMethod, sanitizeSpreadsheetFormulaValue } from './formatters';
+import { formatPeriode, formatTanggal, isRevisionLogMethod, resolveMeterTarif, sanitizeSpreadsheetFormulaValue } from './formatters';
 
 // Dynamic loaders per file agar setiap skrip GAS terpisah menjadi chunk sendiri
 export async function loadSetupGsCode(): Promise<string> {
@@ -140,7 +140,7 @@ export function generateSetupGsCode(
     const m = meterRecords.find(item => String(item.id || '').trim().toUpperCase() === String(c.id || '').trim().toUpperCase());
     const hasMeterInput = m && (m.isRecorded || (m.meterKini !== undefined && m.meterKini !== c.meterAwal));
     const meterKiniVal = hasMeterInput ? m!.meterKini : '""';
-    const tarifVal = hasMeterInput ? (Number(m!.tarif) || Number(settings.tarifDefault) || 0) : '"=SETTING!$B$1"';
+    const tarifVal = hasMeterInput ? resolveMeterTarif({ ...m, isRecorded: true }, settings.tarifDefault) : '"=SETTING!$B$1"';
     const tunggakanLaluVal = hasMeterInput
       ? (Number(m!.tunggakanLalu) || 0)
       : `"=IFERROR(VLOOKUP(A${rowNum};'DATA PELANGGAN'!$A$2:$E;4;FALSE); 0)"`;

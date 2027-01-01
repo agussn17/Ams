@@ -71,7 +71,7 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
 
   // Cancel / Void state
   const [isCancelConfirmOpen, setIsCancelConfirmOpen] = useState(false);
-  const [cancelReason, setCancelReason] = useState('Input ganda / salah input pelanggan');
+  const [cancelReason, setCancelReason] = useState('');
   const [allowClosedPeriod, setAllowClosedPeriod] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -84,13 +84,13 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
       setReason('Salah ketik nominal bayar');
       setCustomReason('');
       setIsCancelConfirmOpen(false);
-      setCancelReason('Input ganda / salah input pelanggan');
+      setCancelReason('');
       setAllowClosedPeriod(false);
       setErrorMsg(null);
     }
   }, [isOpen, transaction]);
 
-  useModalDialog(isOpen && Boolean(transaction), onClose);
+  const dialogRef = useModalDialog(isOpen && Boolean(transaction), onClose);
 
   if (!isOpen || !transaction) return null;
 
@@ -108,14 +108,15 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
   const maxBayar = hasCustomerBalance
     ? Math.min(effectiveTxTotal, oldBayar + Math.max(0, Number(customerBalance)))
     : effectiveTxTotal;
-  const numBayar = Number(jumlahBayar) || 0;
-  const selisih = numBayar - oldBayar;
-  const isOverTagihan = numBayar > maxBayar;
+  const numBayar = jumlahBayar.trim() === '' ? NaN : Number(jumlahBayar);
+  const safeNumBayar = Number.isFinite(numBayar) ? numBayar : 0;
+  const selisih = safeNumBayar - oldBayar;
+  const isOverTagihan = Number.isFinite(numBayar) && numBayar > maxBayar;
 
   // New remaining balance taking other installments on the same bill into account
   const newSisaTunggakan = hasCustomerBalance
     ? Math.max(0, Math.max(0, Number(customerBalance)) - selisih)
-    : Math.max(0, maxBayar - numBayar);
+    : Math.max(0, maxBayar - safeNumBayar);
   const newStatus = newSisaTunggakan <= 0 ? 'LUNAS' : 'CICILAN';
 
   const finalReason = reason === 'Lainnya' ? customReason.trim() : reason.trim();
@@ -257,6 +258,7 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
   };
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
@@ -281,8 +283,10 @@ export const PaymentRevisionModal: React.FC<PaymentRevisionModalProps> = ({
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-700 transition-colors"
+            aria-label="Tutup modal revisi pembayaran"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-700 transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>

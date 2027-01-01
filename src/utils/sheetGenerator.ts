@@ -132,22 +132,7 @@ export async function downloadGoogleSheetsTemplate(
 
   // 4. PEMBAYARAN
   // Kolom: No Transaksi, Tanggal, ID Pelanggan, Nama Pelanggan, Total Tagihan, Jumlah Bayar, Sisa Tunggakan, Status Pembayaran, Keterangan / Kasir
-  const pembayaranRows: unknown[][] = [
-    ['No Transaksi', 'Tanggal', 'ID Pelanggan', 'Nama Pelanggan', 'Total Tagihan', 'Jumlah Bayar', 'Sisa Tunggakan', 'Status Pembayaran', 'Keterangan / Kasir']
-  ];
-  transactions.forEach(t => {
-    pembayaranRows.push([
-      t.noTransaksi,
-      formatTanggal(t.tanggal),
-      t.idPelanggan,
-      t.namaPelanggan,
-      t.totalTagihan,
-      t.jumlahBayar,
-      t.sisaTunggakan,
-      t.isCancelled ? 'DIBATALKAN' : (t.metode === 'PENYESUAIAN' ? 'PENYESUAIAN' : t.statusPembayaran),
-      t.isCancelled ? `Dibatalkan: ${t.cancelReason || t.keterangan}` : `${t.keterangan} (${t.kasir})`
-    ]);
-  });
+  const pembayaranRows = buildTemplatePembayaranRows(transactions);
   appendWorksheet(wb, 'PEMBAYARAN', pembayaranRows, undefined, { 5: '"Rp "#,##0', 6: '"Rp "#,##0', 7: '"Rp "#,##0' }, 2);
 
   // 5. LAPORAN
@@ -243,6 +228,30 @@ export async function downloadGoogleSheetsTemplate(
   await downloadWorkbookAsXlsx(wb, fileName);
 }
 
+export function buildTemplatePembayaranRows(
+  transactions: PaymentTransaction[]
+): unknown[][] {
+  const pembayaranRows: unknown[][] = [
+    ['No Transaksi', 'Tanggal', 'ID Pelanggan', 'Nama Pelanggan', 'Total Tagihan', 'Jumlah Bayar', 'Sisa Tunggakan', 'Status Pembayaran', 'Keterangan / Kasir']
+  ];
+  transactions
+    .filter(t => !isRevisionLogMethod(t.metode))
+    .forEach(t => {
+      pembayaranRows.push([
+        t.noTransaksi,
+        formatTanggal(t.tanggal),
+        t.idPelanggan,
+        t.namaPelanggan,
+        t.totalTagihan,
+        t.jumlahBayar,
+        t.sisaTunggakan,
+        t.isCancelled ? 'DIBATALKAN' : (t.metode === 'PENYESUAIAN' ? 'PENYESUAIAN' : t.statusPembayaran),
+        t.isCancelled ? `Dibatalkan: ${t.cancelReason || t.keterangan}` : `${t.keterangan} (${t.kasir})`
+      ]);
+    });
+  return pembayaranRows;
+}
+
 function sanitizeSheetName(name: string, fallback = 'Sheet'): string {
   const cleaned = name.replace(/[\\/?*[\]:]/g, '-').trim();
   return (cleaned || fallback).slice(0, 31);
@@ -271,12 +280,13 @@ function buildPeriodReportWorksheetRows(
   }, 0);
   const totalKasMasuk = activeTransactions.reduce((acc, t) => acc + (t.jumlahBayar || 0), 0);
 
+  const isReconstructed = Boolean(subtitle && /rekonstruksi/i.test(subtitle));
   const rekapRows: unknown[][] = [
     [`LAPORAN DISTRIBUSI AIR - ${settings.namaUsaha.toUpperCase()}`],
     [`Periode: ${displayPeriode} | Tarif Default: Rp ${settings.tarifDefault.toLocaleString('id-ID')} / m³${subtitle ? ` | ${subtitle}` : ''}`],
     [`Kas Diterima Periode Ini: Rp ${totalKasMasuk.toLocaleString('id-ID')} (${activeTransactions.length} Transaksi) | Sisa Piutang: Rp ${totalSisaPiutang.toLocaleString('id-ID')}`],
-    ...(subtitle && /rekonstruksi/i.test(subtitle)
-      ? [['Catatan: Kolom Pemakaian (m³) dan Biaya Air bernilai 0 karena laporan direkonstruksi dari riwayat pembayaran tanpa snapshot arsip tutup periode.']]
+    ...(isReconstructed
+      ? [['Catatan: Kolom Pemakaian (m³) dan Biaya Air tidak tersedia (ditandai "—") karena laporan direkonstruksi dari riwayat pembayaran tanpa snapshot arsip tutup periode.']]
       : []),
     [],
     ['No', 'ID', 'Nama Pelanggan', 'Meter Lalu', 'Meter Kini', 'Pemakaian (m³)', 'Biaya Air', 'Tunggakan Lalu', 'Total Tagihan', 'Terbayar', 'Sisa Piutang', 'Status']
@@ -284,7 +294,7 @@ function buildPeriodReportWorksheetRows(
 
   meterRecords.forEach((m, index) => {
     const cust = customers.find(c => c.id === m.id);
-    const sisa = cust ? cust.tunggakan : (m.sisaTagihan ?? m.totalTagihan);
+    const sisa = cust ? Math.max(0, Number(cust.tunggakan) || 0) : Math.max(0, Number(m.sisaTagihan ?? m.totalTagihan ?? 0) || 0);
     const status = sisa <= 0 ? 'LUNAS' : 'BELUM LUNAS';
     rekapRows.push([
       index + 1,
@@ -292,8 +302,8 @@ function buildPeriodReportWorksheetRows(
       m.nama,
       m.meterLalu,
       m.meterKini,
-      m.pemakaian,
-      m.biayaAir,
+      isReconstructed ? '—' : m.pemakaian,
+      isReconstructed ? '—' : m.biayaAir,
       m.tunggakanLalu,
       m.totalTagihan,
       m.terbayar || 0,
@@ -309,8 +319,8 @@ function buildPeriodReportWorksheetRows(
     'TOTAL KESELURUHAN',
     '',
     '',
-    totalPemakaian,
-    totalBiayaAir,
+    isReconstructed ? '—' : totalPemakaian,
+    isReconstructed ? '—' : totalBiayaAir,
     totalTunggakanLalu,
     totalTagihan,
     totalTerbayar,
@@ -422,13 +432,10 @@ export interface MultiPeriodExportItem {
   transactions: PaymentTransaction[];
 }
 
-export async function exportAllPeriodsToExcel(
+export function buildAllPeriodsSummaryRows(
   namaUsaha: string,
   periods: MultiPeriodExportItem[]
-): Promise<void> {
-  const wb = new ExcelJS.Workbook();
-
-  // Sheet 1: Summary across all periods
+): unknown[][] {
   const summaryRows: unknown[][] = [
     [`REKAPITULASI LAPORAN BULANAN - ${namaUsaha.toUpperCase()}`],
     [`Dicetak pada: ${new Date().toLocaleString('id-ID')}`],
@@ -438,6 +445,7 @@ export async function exportAllPeriodsToExcel(
 
   periods.forEach((p, idx) => {
     const cleanPeriode = formatPeriode(p.periode) || p.periode;
+    const isReconstructed = /rekonstruksi/i.test(p.sourceLabel || '');
     const activeTxs = filterTransactionsByPeriod(p.transactions, cleanPeriode)
       .filter(t => !t.isCancelled && !isRevisionLogMethod(t.metode));
     const totalPakai = p.meterRecords.reduce((acc, m) => acc + (m.pemakaian || 0), 0);
@@ -447,8 +455,8 @@ export async function exportAllPeriodsToExcel(
       const cust = p.customers.find(c => c.id === m.id);
       return acc + (cust ? Math.max(0, cust.tunggakan || 0) : Math.max(0, m.sisaTagihan ?? m.totalTagihan ?? 0));
     }, 0);
-    const lunasCount = p.customers.filter(c => c.status === 'LUNAS').length;
-    const belumLunasCount = p.customers.filter(c => c.status === 'BELUM LUNAS').length;
+    const lunasCount = p.customers.filter(c => Math.max(0, Number(c.tunggakan) || 0) <= 0).length;
+    const belumLunasCount = p.customers.length - lunasCount;
 
     summaryRows.push([
       idx + 1,
@@ -457,12 +465,24 @@ export async function exportAllPeriodsToExcel(
       p.customers.length,
       lunasCount,
       belumLunasCount,
-      totalPakai,
+      isReconstructed ? '—' : totalPakai,
       totalTagihan,
       totalKas,
       totalSisa
     ]);
   });
+
+  return summaryRows;
+}
+
+export async function exportAllPeriodsToExcel(
+  namaUsaha: string,
+  periods: MultiPeriodExportItem[]
+): Promise<void> {
+  const wb = new ExcelJS.Workbook();
+
+  // Sheet 1: Summary across all periods
+  const summaryRows = buildAllPeriodsSummaryRows(namaUsaha, periods);
 
   appendWorksheet(
     wb,

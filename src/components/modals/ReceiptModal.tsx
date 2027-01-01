@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { X, Printer, Send } from 'lucide-react';
 import { MeterRecord, PaymentTransaction, SystemSettings } from '../../types';
-import { formatPeriode, formatTanggal, formatRupiah, generateWhatsAppMessage, safeOpenWhatsApp } from '../../utils/formatters';
-import { getTxMonthKey, keyToPeriodName } from '../../utils/periodReports';
+import { formatPeriode, formatTanggal, formatRupiah, generateWhatsAppMessage, resolveMeterTarif, safeOpenWhatsApp } from '../../utils/formatters';
+import { getTxMonthKey, keyToPeriodName, periodNameToKey } from '../../utils/periodReports';
 import { loadOfflineQueue, OFFLINE_QUEUE_CHANGED_EVENT } from '../../utils/offlineSync';
 import { useModalDialog } from '../../hooks/useModalDialog';
 
@@ -21,8 +21,10 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
 }) => {
   useModalDialog(true, onClose);
   const txMonthKey = getTxMonthKey(transaction);
+  const activeMonthKey = periodNameToKey(formatPeriode(settings.periodeAktif) || settings.periodeAktif);
+  const scopedMeterRecord = (!txMonthKey || !activeMonthKey || txMonthKey === activeMonthKey) ? meterRecord : undefined;
   const displayPeriode = (txMonthKey ? keyToPeriodName(txMonthKey) : '') || formatPeriode(settings.periodeAktif) || settings.periodeAktif;
-  const resolvedTarif = meterRecord?.tarif && meterRecord.tarif > 0 ? meterRecord.tarif : settings.tarifDefault;
+  const resolvedTarif = resolveMeterTarif(scopedMeterRecord, settings.tarifDefault);
   const tenderedAmount = Number(transaction.uangDiterima) || 0;
   const hasOverpayment = tenderedAmount > (Number(transaction.jumlahBayar) || 0);
   const changeAmount = hasOverpayment ? tenderedAmount - (Number(transaction.jumlahBayar) || 0) : 0;
@@ -63,12 +65,12 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
       namaPelanggan: transaction.namaPelanggan,
       idPelanggan: transaction.idPelanggan,
       periode: displayPeriode,
-      meterLalu: meterRecord?.meterLalu || 0,
-      meterKini: meterRecord?.meterKini || 0,
-      pemakaian: meterRecord?.pemakaian || 0,
+      meterLalu: scopedMeterRecord?.meterLalu || 0,
+      meterKini: scopedMeterRecord?.meterKini || 0,
+      pemakaian: scopedMeterRecord?.pemakaian || 0,
       tarif: resolvedTarif,
-      biayaAir: meterRecord?.biayaAir || 0,
-      tunggakanLalu: meterRecord?.tunggakanLalu || 0,
+      biayaAir: scopedMeterRecord?.biayaAir || 0,
+      tunggakanLalu: scopedMeterRecord?.tunggakanLalu || 0,
       totalTagihan: transaction.totalTagihan,
       jumlahBayar: transaction.jumlahBayar,
       sisaTunggakan: transaction.sisaTunggakan,
@@ -87,7 +89,9 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
     >
       <div className="bg-slate-800 border border-slate-700 rounded-2xl w-full max-w-sm p-5 shadow-2xl relative">
         <button
+          type="button"
           onClick={onClose}
+          aria-label="Tutup kwitansi"
           className="absolute top-4 right-4 p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-700 no-print"
         >
           <X className="w-5 h-5" />
@@ -152,9 +156,9 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
 
           {/* Rincian Finansial */}
           <div className="border-t border-b border-dashed border-slate-300 py-2 space-y-1.5 text-xs">
-            {meterRecord?.isRecorded && (
+            {scopedMeterRecord?.isRecorded && (
               <div className="flex justify-between text-[11px] text-slate-600">
-                <span>Tarif Air ({meterRecord.pemakaian} m³):</span>
+                <span>Tarif Air ({scopedMeterRecord.pemakaian} m³):</span>
                 <span className="font-mono">{formatRupiah(resolvedTarif)}/m³</span>
               </div>
             )}

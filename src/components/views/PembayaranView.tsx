@@ -20,6 +20,7 @@ import {
   formatNumber,
   generateWhatsAppMessage,
   isRevisionLogMethod,
+  resolveMeterTarif,
   safeOpenWhatsApp
 } from '../../utils/formatters';
 import { filterTransactionsByPeriod, getTxMonthKey, periodNameToKey } from '../../utils/periodReports';
@@ -51,6 +52,41 @@ interface PembayaranViewProps {
   userRole?: UserRole;
   currentUserName?: string;
 }
+
+export const MAX_PAYMENT_INPUT = 999_999_999;
+
+export function validatePaymentAmount(
+  rawAmount: string | number,
+  sisaBelumDibayar: number
+): { ok: true; value: number } | { ok: false; message: string; title: string } {
+  if (!Number.isFinite(sisaBelumDibayar) || sisaBelumDibayar <= 0) {
+    return {
+      ok: false,
+      title: 'Tidak Ada Tagihan',
+      message: 'Pelanggan ini tidak memiliki tagihan yang harus dibayar.'
+    };
+  }
+  const value = typeof rawAmount === 'number'
+    ? rawAmount
+    : (String(rawAmount ?? '').trim() === '' ? NaN : Number(rawAmount));
+  if (!Number.isFinite(value) || value <= 0) {
+    return {
+      ok: false,
+      title: 'Nominal Pembayaran',
+      message: 'Jumlah pembayaran harus lebih besar dari Rp 0!'
+    };
+  }
+  if (value > MAX_PAYMENT_INPUT) {
+    return {
+      ok: false,
+      title: 'Nominal Terlalu Besar',
+      message: `Jumlah pembayaran maksimal ${formatRupiah(MAX_PAYMENT_INPUT)}.`
+    };
+  }
+  return { ok: true, value };
+}
+
+const normalizeKey = (value?: string) => String(value || '').trim().toUpperCase();
 
 export const PembayaranView: React.FC<PembayaranViewProps> = ({
   customers,
@@ -127,12 +163,13 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
     }
   }, [customerSearch, filteredCustomers, selectedId]);
 
-  const activeCustomer = customers.find(c => c.id === selectedId);
-  const activeMeter = meterRecords.find(m => m.id === selectedId);
+  const selectedKey = normalizeKey(selectedId);
+  const activeCustomer = customers.find(c => normalizeKey(c.id) === selectedKey);
+  const activeMeter = meterMap.get(selectedKey);
   const displayPeriode = formatPeriode(settings.periodeAktif) || settings.periodeAktif;
 
   const pemakaian = activeMeter ? activeMeter.pemakaian : 0;
-  const activeTarif = activeMeter?.tarif && activeMeter.tarif > 0 ? activeMeter.tarif : settings.tarifDefault;
+  const activeTarif = resolveMeterTarif(activeMeter, settings.tarifDefault);
   const biayaAir = activeMeter ? activeMeter.biayaAir : 0;
   const tunggakanLalu = activeMeter ? activeMeter.tunggakanLalu : (activeCustomer ? activeCustomer.tunggakan : 0);
   const totalTagihan = activeMeter ? activeMeter.totalTagihan : tunggakanLalu;
@@ -198,21 +235,24 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
       setLastTransaction(null);
       return;
     }
-    if (lastConfirmedPayment.idPelanggan === selectedId) {
+    if (normalizeKey(lastConfirmedPayment.idPelanggan) === selectedKey) {
       setLastTransaction(lastConfirmedPayment);
     }
-  }, [lastConfirmedPayment, selectedId]);
+  }, [lastConfirmedPayment, selectedKey]);
 
   useEffect(() => {
     if (!lastTransaction) return;
-    const stillExists = transactions.some(t => t.noTransaksi === lastTransaction.noTransaksi && !t.isCancelled);
+    const lastTxKey = normalizeKey(lastTransaction.noTransaksi);
+    const stillExists = transactions.some(t => normalizeKey(t.noTransaksi) === lastTxKey && !t.isCancelled);
     if (!stillExists) {
       setLastTransaction(null);
       onClearLastConfirmedPayment?.();
     }
   }, [transactions, lastTransaction, onClearLastConfirmedPayment]);
 
-  const numBayar = Number(inputBayar) || 0;
+  const parsedBayar = inputBayar.trim() === '' ? NaN : Number(inputBayar);
+  const numBayar = Number.isFinite(parsedBayar) ? parsedBayar : 0;
+  const isBayarOverMax = Number.isFinite(parsedBayar) && parsedBayar > MAX_PAYMENT_INPUT;
   const kembalian = Math.max(0, numBayar - sisaBelumDibayar);
   const sisaTunggakan = Math.max(0, sisaBelumDibayar - numBayar);
   const statusPembayaran = sisaTunggakan <= 0 ? 'LUNAS' : 'CICILAN';
@@ -220,15 +260,10 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
   const handleSubmitPayment = (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeCustomer || isSubmittingPayment) return;
-    if (numBayar <= 0) {
+    const check = validatePaymentAmount(inputBayar, sisaBelumDibayar);
+    if (!check.ok) {
       if (onShowToast) {
-        onShowToast('Jumlah pembayaran harus lebih besar dari Rp 0!', 'warning', 'Nominal Pembayaran');
-      }
-      return;
-    }
-    if (sisaBelumDibayar <= 0) {
-      if (onShowToast) {
-        onShowToast('Pelanggan ini tidak memiliki tagihan yang harus dibayar.', 'warning', 'Tidak Ada Tagihan');
+        onShowToast(check.message, 'warning', check.title);
       }
       return;
     }
@@ -262,7 +297,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
   };
 
   const handleSendWA = (tx: PaymentTransaction) => {
-    const custMeter = meterRecords.find(m => m.id === tx.idPelanggan);
+    const custMeter = meterMap.get(normalizeKey(tx.idPelanggan));
     const msg = generateWhatsAppMessage({
       namaUsaha: settings.namaUsaha,
       namaPelanggan: tx.namaPelanggan,
@@ -271,7 +306,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
       meterLalu: custMeter?.meterLalu || 0,
       meterKini: custMeter?.meterKini || 0,
       pemakaian: custMeter?.pemakaian || 0,
-      tarif: custMeter?.tarif && custMeter.tarif > 0 ? custMeter.tarif : settings.tarifDefault,
+      tarif: resolveMeterTarif(custMeter, settings.tarifDefault),
       biayaAir: custMeter?.biayaAir || 0,
       tunggakanLalu: custMeter?.tunggakanLalu || 0,
       totalTagihan: tx.totalTagihan,
@@ -559,7 +594,7 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
 
             <button
               type="submit"
-              disabled={sisaBelumDibayar <= 0 || numBayar <= 0 || isSubmittingPayment}
+              disabled={sisaBelumDibayar <= 0 || numBayar <= 0 || isBayarOverMax || isSubmittingPayment}
               className="w-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold py-3 px-4 rounded-xl flex items-center justify-center gap-2 transition-colors text-sm cursor-pointer"
             >
               <CheckCircle2 className="w-4 h-4" />
@@ -843,8 +878,8 @@ export const PembayaranView: React.FC<PembayaranViewProps> = ({
         transaction={revisionTx}
         customerBalance={
           revisionTx
-            ? (meterRecords.find(m => m.id === revisionTx.idPelanggan)?.sisaTagihan ??
-              customers.find(c => c.id === revisionTx.idPelanggan)?.tunggakan)
+            ? (meterMap.get(normalizeKey(revisionTx.idPelanggan))?.sisaTagihan ??
+              customers.find(c => normalizeKey(c.id) === normalizeKey(revisionTx.idPelanggan))?.tunggakan)
             : undefined
         }
         settings={settings}

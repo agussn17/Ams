@@ -68,8 +68,23 @@ function doGet(e) {
   }
 }
 
+var MAX_POST_BODY_BYTES = 8 * 1024 * 1024;
+var MAX_SYNC_CUSTOMERS = 5000;
+var MAX_SYNC_METERS = 5000;
+var MAX_SYNC_TX = 10000;
+
 function doPost(e) {
-  var contents = (e && e.postData && e.postData.contents) ? e.postData.contents : "{}";
+  var contents = (e && e.postData && typeof e.postData.contents === "string") ? e.postData.contents : "{}";
+  var bodyByteLen = typeof utf8ByteLength_ === "function" ? utf8ByteLength_(contents) : contents.length;
+  if (bodyByteLen > MAX_POST_BODY_BYTES) {
+    return ContentService.createTextOutput(JSON.stringify({
+      success: false,
+      status: "error",
+      code: "PAYLOAD_TOO_LARGE",
+      retryable: false,
+      message: "Ukuran permintaan melebihi batas maksimal server (" + MAX_POST_BODY_BYTES + " byte UTF-8)."
+    })).setMimeType(ContentService.MimeType.JSON);
+  }
   var data;
   try {
     data = JSON.parse(contents);
@@ -77,16 +92,48 @@ function doPost(e) {
     return ContentService.createTextOutput(JSON.stringify({
       success: false,
       status: "error",
+      code: "INVALID_JSON",
+      retryable: false,
       message: "Format JSON tidak valid."
+    })).setMimeType(ContentService.MimeType.JSON);
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return ContentService.createTextOutput(JSON.stringify({
+      success: false,
+      status: "error",
+      code: "INVALID_REQUEST_BODY",
+      retryable: false,
+      message: "Isi permintaan harus berupa objek JSON."
     })).setMimeType(ContentService.MimeType.JSON);
   }
 
   var action = data.action;
-  var token = data.token || data.sessionToken || "";
+  var hasRawToken = typeof data.token === "string" && data.token.trim() !== "";
+  var hasRawSessionToken = typeof data.sessionToken === "string" && data.sessionToken.trim() !== "";
+  if (hasRawToken && hasRawSessionToken && data.token.trim() !== data.sessionToken.trim()) {
+    return ContentService.createTextOutput(JSON.stringify({
+      success: false,
+      status: "error",
+      code: "TOKEN_MISMATCH",
+      retryable: false,
+      message: "Field token dan sessionToken tidak cocok."
+    })).setMimeType(ContentService.MimeType.JSON);
+  }
+  var token = hasRawToken ? data.token.trim() : (hasRawSessionToken ? data.sessionToken.trim() : "");
 
   // Layani login DI LUAR LockService utama dengan rate-limit global & per-user
   if (action === "login") {
     var globalLoginStatus = cekRateLimitGlobalLogin_();
+    if (globalLoginStatus.transient) {
+      return ContentService.createTextOutput(JSON.stringify({
+        success: false,
+        status: "error",
+        retryable: true,
+        code: "RATE_LIMIT_UNAVAILABLE",
+        retryAfterSeconds: globalLoginStatus.waitSeconds || 10,
+        message: "Layanan keamanan login sedang terganggu. Silakan coba lagi sesaat."
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
     if (globalLoginStatus.limited) {
       return ContentService.createTextOutput(JSON.stringify({
         success: false,
@@ -98,6 +145,16 @@ function doPost(e) {
       })).setMimeType(ContentService.MimeType.JSON);
     }
     var preLockStatus = isLoginRateLimited_(data && data.username);
+    if (preLockStatus.transient) {
+      return ContentService.createTextOutput(JSON.stringify({
+        success: false,
+        status: "error",
+        retryable: true,
+        code: "RATE_LIMIT_UNAVAILABLE",
+        retryAfterSeconds: preLockStatus.waitSeconds || 10,
+        message: "Layanan keamanan login sedang terganggu. Silakan coba lagi sesaat."
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
     if (preLockStatus.limited) {
       return ContentService.createTextOutput(JSON.stringify({
         success: false,
@@ -222,50 +279,115 @@ function doPost(e) {
     var res = {};
     var activeSession = null;
     var requestId = Utilities.getUuid();
+    var mutationStarted = false;
+
+    var writeActions = [
+      "addCustomer",
+      "updateCustomer",
+      "deleteCustomer",
+      "saveMeter",
+      "reviseMeter",
+      "resetMeter",
+      "processPayment",
+      "revisePayment",
+      "cancelPayment",
+      "reconcileCash",
+      "updateSettings",
+      "rolloverPeriod",
+      "syncAllData",
+      "syncDatabase",
+      "resetAllData",
+      "submitRevisionRequest",
+      "approveRevisionRequest",
+      "rejectRevisionRequest"
+    ];
+    var mutationSeqToken = -1;
+    if (writeActions.indexOf(action) !== -1) {
+      mutationSeqToken = beginDataMutation_();
+      if (mutationSeqToken < 0) {
+        return ContentService.createTextOutput(JSON.stringify({
+          success: false,
+          status: "error",
+          retryable: true,
+          code: "SNAPSHOT_LOCK_UNAVAILABLE",
+          message: "Gagal menandai awal mutasi data di server. Operasi dibatalkan demi konsistensi snapshot. Silakan coba lagi."
+        })).setMimeType(ContentService.MimeType.JSON);
+      }
+    }
 
     if (action === "logout") {
       var logoutSession = getSessionByToken(token);
       activeSession = logoutSession;
+      var logoutRevokeRes = { ok: true, errors: [] };
       try {
         if (logoutSession && logoutSession.username) {
           setUserOffline(logoutSession.username);
           clearUserActivityCache_(logoutSession.username);
         }
       } finally {
-        revokeSessionToken(token);
+        logoutRevokeRes = revokeSessionToken(token);
       }
-      res = { success: true, status: "success", message: "Logout berhasil." };
+      var hasPropsRevokeErr = logoutRevokeRes && Array.isArray(logoutRevokeRes.errors) &&
+        logoutRevokeRes.errors.indexOf("props-delete") !== -1;
+      if (hasPropsRevokeErr) {
+        res = {
+          success: false,
+          status: "error",
+          retryable: true,
+          code: "LOGOUT_REVOCATION_FAILED",
+          revocationErrors: logoutRevokeRes.errors,
+          message: "Logout gagal memastikan pencabutan sesi di server. Silakan coba lagi."
+        };
+      } else if (logoutRevokeRes && !logoutRevokeRes.ok) {
+        res = {
+          success: true,
+          status: "success",
+          cacheWarning: true,
+          revocationErrors: logoutRevokeRes.errors,
+          message: "Logout berhasil; pembersihan cache sesi tertunda."
+        };
+      } else {
+        res = { success: true, status: "success", message: "Logout berhasil." };
+      }
     } else if (action === "changeOwnPassword") {
       var authChangePw = requireAuth(token);
       activeSession = authChangePw.ok ? authChangePw.session : null;
+      if (authChangePw.ok) mutationStarted = true;
       res = authChangePw.ok ? changeOwnPasswordApi_(data, authChangePw.session, token) : authChangePw.response;
     } else if (action === "addUser") {
       var authAddUser = requireAuth(token, "admin");
       activeSession = authAddUser.ok ? authAddUser.session : null;
+      if (authAddUser.ok) mutationStarted = true;
       res = authAddUser.ok ? tambahUserBaru(data) : authAddUser.response;
     } else if (action === "updateUser") {
       var authUpdateUser = requireAuth(token, "admin");
       activeSession = authUpdateUser.ok ? authUpdateUser.session : null;
+      if (authUpdateUser.ok) mutationStarted = true;
       res = authUpdateUser.ok ? updateUserApi(data, authUpdateUser.session) : authUpdateUser.response;
     } else if (action === "deleteUser") {
       var authDeleteUser = requireAuth(token, "admin");
       activeSession = authDeleteUser.ok ? authDeleteUser.session : null;
+      if (authDeleteUser.ok) mutationStarted = true;
       res = authDeleteUser.ok ? deleteUserApi(data, authDeleteUser.session) : authDeleteUser.response;
     } else if (action === "forceLogoutUser") {
       var authForceLogout = requireAuth(token, "admin");
       activeSession = authForceLogout.ok ? authForceLogout.session : null;
+      if (authForceLogout.ok) mutationStarted = true;
       res = authForceLogout.ok ? forceLogoutUserApi_(data, authForceLogout.session) : authForceLogout.response;
     } else if (action === "addCustomer") {
       var authAddCustomer = requireAuth(token, "admin");
       activeSession = authAddCustomer.ok ? authAddCustomer.session : null;
+      if (authAddCustomer.ok) mutationStarted = true;
       res = authAddCustomer.ok ? addCustomerApi(data) : authAddCustomer.response;
     } else if (action === "deleteCustomer") {
       var authDeleteCustomer = requireAuth(token, "admin");
       activeSession = authDeleteCustomer.ok ? authDeleteCustomer.session : null;
+      if (authDeleteCustomer.ok) mutationStarted = true;
       res = authDeleteCustomer.ok ? deleteCustomerApi(data) : authDeleteCustomer.response;
     } else if (action === "updateCustomer") {
       var authUpdateCustomer = requireAuth(token, "admin");
       activeSession = authUpdateCustomer.ok ? authUpdateCustomer.session : null;
+      if (authUpdateCustomer.ok) mutationStarted = true;
       res = authUpdateCustomer.ok ? updateCustomerApi(data) : authUpdateCustomer.response;
     } else if (action === "saveMeter") {
       var authMeter = requireAuth(token);
@@ -278,9 +400,10 @@ function doPost(e) {
           res = periodeMismatch;
         } else {
           // M1: identitas dari sesi, bukan dari klien
+          mutationStarted = true;
           res = catatMeterPelanggan(
             data.id,
-            Number(data.meterKini),
+            parseStrictNumberInput_(data.meterKini),
             authMeter.session.namaLengkap || "Petugas Web",
             data.fotoMeter,
             data.konfirmasiLonjakan === true,
@@ -307,9 +430,10 @@ function doPost(e) {
           };
         } else {
           activeSession = authPay.session;
+          mutationStarted = true;
           res = prosesPembayaran(
             data.idPelanggan,
-            Number(data.jumlahBayar),
+            parseStrictNumberInput_(data.jumlahBayar),
             data.metode || "Tunai",
             authPay.session.namaLengkap || "Kasir Web",   // M1: identitas dari sesi
             data.keterangan || "",
@@ -324,6 +448,7 @@ function doPost(e) {
     } else if (action === "revisePayment") {
       var authRevPay = requireAuth(token, "admin");
       activeSession = authRevPay.ok ? authRevPay.session : null;
+      if (authRevPay.ok) mutationStarted = true;
       res = authRevPay.ok
         ? revisiPembayaranApi(data, authRevPay.session)
         : authRevPay.response;
@@ -334,9 +459,10 @@ function doPost(e) {
       } else {
         activeSession = authRev.session;
         var targetMeterBaru = data.meterKiniBaru !== undefined ? data.meterKiniBaru : data.meterKini;
+        mutationStarted = true;
         res = revisiMeterPelanggan(
           data.id,
-          Number(targetMeterBaru),
+          parseStrictNumberInput_(targetMeterBaru),
           data.alasan || data.reason || "",
           authRev.session.namaLengkap || data.petugas || "Admin Web",
           data.meterLalu,
@@ -352,30 +478,50 @@ function doPost(e) {
     } else if (action === "resetMeter") {
       var authReset = requireAuth(token, "admin");
       activeSession = authReset.ok ? authReset.session : null;
-      res = authReset.ok
-        ? batalCatatMeter(data.id, data.alasan || data.reason || "", {
+      if (!authReset.ok) {
+        res = authReset.response;
+      } else {
+        var rawResetActionId = typeof data.actionId === "string" ? data.actionId.trim() : "";
+        if (!/^[A-Za-z0-9-]{6,80}$/.test(rawResetActionId)) {
+          res = {
+            success: false,
+            status: "error",
+            code: "MISSING_ACTION_ID",
+            message: "actionId wajib diisi (6-80 karakter huruf, angka, atau tanda hubung) untuk keamanan idempotensi reset meter."
+          };
+        } else {
+          mutationStarted = true;
+          res = batalCatatMeter(data.id, data.alasan || data.reason || "", {
             periode: data.periode,
             expectedMeterKini: data.expectedMeterKini,
-            actionId: data.actionId
-          })
-        : authReset.response;
+            actionId: rawResetActionId,
+            petugas: (authReset.session && (authReset.session.namaLengkap || authReset.session.username)) || "Admin"
+          });
+        }
+      }
     } else if (action === "cancelPayment") {
       var authCancel = requireAuth(token, "admin");
       activeSession = authCancel.ok ? authCancel.session : null;
+      if (authCancel.ok) mutationStarted = true;
       res = authCancel.ok
         ? batalkanPembayaran(
             data.noTransaksi,
             data.alasan || data.reason || "",
             authCancel.session,
-            data.allowClosedPeriod === true
+            data.allowClosedPeriod === true,
+            {
+              expectedJumlahBayar: data.expectedJumlahBayar,
+              expectedMetode: data.expectedMetode
+            }
           )
         : authCancel.response;
     } else if (action === "reconcileCash") {
       var authRekon = requireAuth(token, "admin");
       activeSession = authRekon.ok ? authRekon.session : null;
+      if (authRekon.ok) mutationStarted = true;
       res = authRekon.ok
         ? rekonsiliasiKas(
-            Number(data.targetKas),
+            parseStrictNumberInput_(data.targetKas),
             data.alasan || data.reason || data.keterangan || "",
             authRekon.session.namaLengkap || data.petugas || "Admin",
             data.noTransaksi,
@@ -388,6 +534,7 @@ function doPost(e) {
     } else if (action === "updateSettings") {
       var authSet = requireAuth(token, "admin");
       activeSession = authSet.ok ? authSet.session : null;
+      if (authSet.ok) mutationStarted = true;
       res = authSet.ok
         ? updateSettingsApi(
             data.settings || data,
@@ -414,30 +561,46 @@ function doPost(e) {
           } else if (newPeriod !== majukanSatuBulanCode(currentPeriod)) {
             res = { success: false, status: "error", message: "Periode baru harus merupakan bulan berikutnya." };
           } else {
-            eksekusiTutupPeriode(expectedPeriod, newPeriod, true);
-            res = {
-              success: true,
-              periodeAktif: newPeriod,
-              message: "Periode berhasil ditutup!",
-              _audit: {
-                entityType: "PERIOD",
-                entityId: expectedPeriod + " -> " + newPeriod,
-                sebelum: { periodeAktif: expectedPeriod },
-                sesudah: { periodeAktif: newPeriod },
-                alasan: String(data.alasan || data.reason || "Tutup periode bulanan"),
-                meta: { source: "api" }
+            mutationStarted = true;
+            try {
+              eksekusiTutupPeriode(expectedPeriod, newPeriod, true);
+              res = {
+                success: true,
+                periodeAktif: newPeriod,
+                message: "Periode berhasil ditutup!",
+                _audit: {
+                  entityType: "PERIOD",
+                  entityId: expectedPeriod + " -> " + newPeriod,
+                  sebelum: { periodeAktif: expectedPeriod },
+                  sesudah: { periodeAktif: newPeriod },
+                  alasan: String(data.alasan || data.reason || "Tutup periode bulanan"),
+                  meta: { source: "api" }
+                }
+              };
+            } catch (rollErr) {
+              var rollMsg = String((rollErr && rollErr.message) || rollErr || "");
+              if (rollMsg.indexOf("PENDING") !== -1) {
+                res = {
+                  success: false,
+                  status: "error",
+                  retryable: false,
+                  code: "PENDING_REVISION_EXISTS",
+                  message: rollMsg
+                };
+              } else {
+                throw rollErr;
               }
-            };
+            }
           }
         }
       }
     } else if (action === "syncAllData" || action === "syncDatabase") {
       var authSync = requireAuth(token, "admin");
       activeSession = authSync.ok ? authSync.session : null;
+      if (authSync.ok) mutationStarted = true;
       res = authSync.ok ? sinkronkanSemuaDataDariApp(data) : authSync.response;
     } else if (action === "resetAllData") {
-      var resetToken = data.sessionToken || data.token || "";
-      var authResetAll = requireAuth(resetToken, "admin");
+      var authResetAll = requireAuth(token, "admin");
       if (!authResetAll.ok) {
         if (authResetAll.response && authResetAll.response.forbidden) {
           res = {
@@ -451,44 +614,28 @@ function doPost(e) {
         }
       } else {
         activeSession = authResetAll.session;
+        mutationStarted = true;
         res = resetAllDataApi_(data, authResetAll.session);
       }
     } else if (action === "submitRevisionRequest") {
       var authSubRev = requireAuth(token);
       activeSession = authSubRev.ok ? authSubRev.session : null;
+      if (authSubRev.ok) mutationStarted = true;
       res = authSubRev.ok ? submitRevisionRequestApi_(data, authSubRev.session) : authSubRev.response;
     } else if (action === "approveRevisionRequest") {
       var authAppRev = requireAuth(token, "admin");
       activeSession = authAppRev.ok ? authAppRev.session : null;
+      if (authAppRev.ok) mutationStarted = true;
       res = authAppRev.ok ? approveRevisionRequestApi_(data, authAppRev.session) : authAppRev.response;
     } else if (action === "rejectRevisionRequest") {
       var authRejRev = requireAuth(token, "admin");
       activeSession = authRejRev.ok ? authRejRev.session : null;
+      if (authRejRev.ok) mutationStarted = true;
       res = authRejRev.ok ? rejectRevisionRequestApi_(data, authRejRev.session) : authRejRev.response;
     } else {
       res = { success: false, status: "error", message: "Action POST tidak valid: " + action };
     }
 
-    var writeActions = [
-      "addCustomer",
-      "updateCustomer",
-      "deleteCustomer",
-      "saveMeter",
-      "reviseMeter",
-      "resetMeter",
-      "processPayment",
-      "revisePayment",
-      "cancelPayment",
-      "reconcileCash",
-      "updateSettings",
-      "rolloverPeriod",
-      "syncAllData",
-      "syncDatabase",
-      "resetAllData",
-      "submitRevisionRequest",
-      "approveRevisionRequest",
-      "rejectRevisionRequest"
-    ];
     var auditActions = writeActions.concat([
       "addUser",
       "updateUser",
@@ -497,9 +644,14 @@ function doPost(e) {
       "changeOwnPassword"
     ]);
     if (writeActions.indexOf(action) !== -1 && res && res.success !== false && !res.verified) {
-      clearAllDataCache_();
-      if (!res.alreadyProcessed && !res.alreadyExists) {
-        res.dataVersion = action === "rolloverPeriod" ? getDataVersion_() : naikkanDataVersion_();
+      try {
+        clearAllDataCache_();
+        if (!res.alreadyProcessed && !res.alreadyExists) {
+          res.dataVersion = action === "rolloverPeriod" ? getDataVersion_() : naikkanDataVersion_();
+        }
+      } catch (ePostCommitRefresh) {
+        console.error("Gagal menyegarkan cache/dataVersion pasca-commit (" + action + "): " + ePostCommitRefresh);
+        res.versionRefreshPending = true;
       }
     }
     var pendingPhotoUpload = (res && res._pendingPhotoUpload) ? res._pendingPhotoUpload : null;
@@ -527,7 +679,15 @@ function doPost(e) {
     } : null;
 
     if (shouldWriteAudit && !pendingPhotoUpload) {
-      tulisAudit_(baseAuditEntry);
+      if (tulisAudit_(baseAuditEntry) === false) {
+        var queueErrMsg = typeof getLastAuditEnqueueError_ === "function" ? getLastAuditEnqueueError_() : "";
+        res.auditWarning = queueErrMsg
+          ? "Perubahan tersimpan, tetapi jejak audit gagal ditulis dan gagal masuk antrean retry (" + queueErrMsg + ")."
+          : "Perubahan tersimpan, tetapi jejak audit gagal ditulis (masuk antrean retry).";
+        if (queueErrMsg) {
+          res.auditQueueError = true;
+        }
+      }
     }
     if (res && res._pendingPhotoUpload !== undefined) {
       delete res._pendingPhotoUpload;
@@ -538,6 +698,10 @@ function doPost(e) {
 
     // Lepaskan LockService sebelum mengunggah foto ke Google Drive agar tidak menahan transaksi petugas lain.
     if (pendingPhotoUpload) {
+      if (mutationSeqToken >= 0) {
+        endDataMutation_(mutationSeqToken);
+        mutationSeqToken = -1;
+      }
       if (lockHeld) {
         lock.releaseLock();
         lockHeld = false;
@@ -566,27 +730,43 @@ function doPost(e) {
           nextMeta.photoWarning = res.photoWarning;
         }
         baseAuditEntry.meta = nextMeta;
-        tulisAudit_(baseAuditEntry);
+        if (tulisAudit_(baseAuditEntry) === false) {
+          res.auditWarning = "Perubahan tersimpan, tetapi jejak audit gagal ditulis.";
+        }
       };
       if (uploadedFotoUrl) {
         var photoLockAcquired = false;
+        var deferredSeqToken = -1;
         try {
           photoLockAcquired = lock.tryLock(10000);
           if (photoLockAcquired) {
-            var attachRes = simpanLinkFotoMeterDeferred_(
-              pendingPhotoUpload.idPelanggan,
-              pendingPhotoUpload.targetRow,
-              pendingPhotoUpload.meterKini,
-              uploadedFotoUrl,
-              pendingPhotoUpload.saveMeterCacheKey
-            );
-            if (attachRes && attachRes.ok) {
-              res.fotoUrl = uploadedFotoUrl;
-              clearAllDataCache_();
-              res.dataVersion = naikkanDataVersion_();
-            } else {
+            deferredSeqToken = beginDataMutation_();
+            if (deferredSeqToken < 0) {
               hapusFotoMeterDrive_(uploadedFotoUrl);
-              res.photoWarning = "Data meter tersimpan, tetapi baris meter berubah saat foto diunggah sehingga foto tidak ditempel.";
+              res.photoWarning = "Data meter tersimpan, tetapi gagal menandai kunci konsistensi saat menempelkan link foto. Silakan unggah ulang lewat Revisi Meter.";
+            } else {
+              var attachRes = simpanLinkFotoMeterDeferred_(
+                pendingPhotoUpload.idPelanggan,
+                pendingPhotoUpload.targetRow,
+                pendingPhotoUpload.meterKini,
+                uploadedFotoUrl,
+                pendingPhotoUpload.saveMeterCacheKey,
+                pendingPhotoUpload.periodeAktif,
+                pendingPhotoUpload.actionId
+              );
+              if (attachRes && attachRes.ok) {
+                res.fotoUrl = uploadedFotoUrl;
+                try {
+                  clearAllDataCache_();
+                  res.dataVersion = naikkanDataVersion_();
+                } catch (eDeferredRefresh) {
+                  console.error("Gagal menyegarkan cache/dataVersion pasca-foto: " + eDeferredRefresh);
+                  res.versionRefreshPending = true;
+                }
+              } else {
+                hapusFotoMeterDrive_(uploadedFotoUrl);
+                res.photoWarning = "Data meter tersimpan, tetapi baris meter berubah saat foto diunggah sehingga foto tidak ditempel.";
+              }
             }
             writeDeferredAuditOnce_();
           } else {
@@ -597,6 +777,7 @@ function doPost(e) {
           hapusFotoMeterDrive_(uploadedFotoUrl);
           res.photoWarning = "Data meter tersimpan, tetapi gagal menempelkan link foto ke sheet.";
         } finally {
+          if (deferredSeqToken >= 0) endDataMutation_(deferredSeqToken);
           if (photoLockAcquired) lock.releaseLock();
         }
       } else {
@@ -617,14 +798,27 @@ function doPost(e) {
     return ContentService.createTextOutput(JSON.stringify({
       success: false,
       status: "error",
-      retryable: true,
+      retryable: !mutationStarted,
       message: "Terjadi kesalahan internal pada server."
     })).setMimeType(ContentService.MimeType.JSON);
   } finally {
+    if (mutationSeqToken >= 0) {
+      endDataMutation_(mutationSeqToken);
+      mutationSeqToken = -1;
+    }
     if (lockHeld) lock.releaseLock();
   }
 }
 
+function parseStrictNumberInput_(raw) {
+  if (raw === null || raw === undefined || typeof raw === "boolean" || typeof raw === "object") {
+    return NaN;
+  }
+  var str = String(raw).trim();
+  if (!str) return NaN;
+  var num = Number(str);
+  return isFinite(num) ? num : NaN;
+}
 
 // H5: meter yang diantrekan di periode lama atau tanpa periode tidak boleh masuk ke periode aktif
 function cekPeriodeSesuaiServer(periodeKlien) {
@@ -653,7 +847,7 @@ function safeCell_(val) {
   if (typeof amanSel_ === "function") return amanSel_(val);
   if (val === null || val === undefined) return "";
   var s = String(val);
-  return /^[\t\r ]*[=+\-@]/.test(s) ? "'" + s : s;
+  return /^[\t\r\n ]*[=+\-@]/.test(s) ? "'" + s : s;
 }
 
 function bekukanTarifBarisTercatat_(ss, fallbackTarif) {
@@ -672,8 +866,12 @@ function bekukanTarifBarisTercatat_(ss, fallbackTarif) {
   for (var i = 0; i < count; i++) {
     var isRecorded = dVals[i][0] !== "" && dVals[i][0] !== null && dVals[i][0] !== undefined;
     if (isRecorded) {
-      var curNum = Number(fVals[i][0]);
-      var frozenVal = (isFinite(curNum) && curNum > 0) ? curNum : fallback;
+      var rawF = fVals[i][0];
+      var curNum = Number(rawF);
+      var hasExplicitTarif = rawF !== "" && rawF !== null && rawF !== undefined &&
+        typeof rawF !== "boolean" && String(rawF).trim() !== "" &&
+        isFinite(curNum) && curNum >= 0;
+      var frozenVal = hasExplicitTarif ? curNum : fallback;
       nextCells.push([frozenVal]);
       frozenCount++;
     } else {
@@ -876,7 +1074,9 @@ function clearUserRoleCache_(username) {
   if (!cleanUsername) return;
   try {
     CacheService.getScriptCache().remove("AIR_ROLE_" + cacheKeyHash_(cleanUsername));
-  } catch (e) {}
+  } catch (e) {
+    console.error("Gagal menghapus cache role pengguna (" + cleanUsername + "): " + e);
+  }
 }
 
 function getCurrentUserAuthState_(username) {
@@ -947,7 +1147,10 @@ function touchUserActivity(username, forceWrite) {
 
 var LEGACY_PASSWORD_HASH_PREFIX = "pbkdf2_sha256$";
 var PASSWORD_HASH_PREFIX = "pbkdf2_rfc2898_sha256$";
+// Tetap 3000 iterasi sampai waktu eksekusi PBKDF2 dibenchmark di Google Apps Script produksi;
+// parser verifyPasswordGas menerima hingga 600000 agar siap untuk migrasi hash lebih kuat.
 var PASSWORD_HASH_ITERATIONS = 3000;
+var PASSWORD_HASH_MAX_ACCEPTED_ITERATIONS = 600000;
 var SESSION_KEY_PREFIX = "AIR_SES_";
 
 function bytesToHexLower_(bytes) {
@@ -1068,7 +1271,7 @@ function verifyPasswordGas(inputPassword, storedCellValue) {
     var rfcIter = Number(rfcParts[1]);
     var rfcSaltHex = rfcParts[2];
     var rfcExpectedHex = rfcParts[3];
-    if (!isFinite(rfcIter) || rfcIter < 1 || rfcIter > 50000 || Math.floor(rfcIter) !== rfcIter) {
+    if (!isFinite(rfcIter) || rfcIter < 1 || rfcIter > PASSWORD_HASH_MAX_ACCEPTED_ITERATIONS || Math.floor(rfcIter) !== rfcIter) {
       return false;
     }
     if (!/^[0-9a-f]{16,}$/i.test(rfcSaltHex) || rfcSaltHex.length % 2 !== 0 || !/^[0-9a-f]{64}$/i.test(rfcExpectedHex)) {
@@ -1086,7 +1289,7 @@ function verifyPasswordGas(inputPassword, storedCellValue) {
       iter = Number(parts[1]);
       saltHex = parts[2];
       expectedHex = parts[3];
-      if (!isFinite(iter) || iter < 1 || iter > 50000 || Math.floor(iter) !== iter) {
+      if (!isFinite(iter) || iter < 1 || iter > PASSWORD_HASH_MAX_ACCEPTED_ITERATIONS || Math.floor(iter) !== iter) {
         return false;
       }
       if (!/^[0-9a-f]{16,}$/i.test(saltHex) || !/^[0-9a-f]{64}$/i.test(expectedHex)) {
@@ -1141,20 +1344,128 @@ function formatLockoutWait_(waitSeconds) {
   return mins + " menit";
 }
 
+function isStrictSafeNonNegInt_(val) {
+  return typeof val === "number" &&
+    isFinite(val) &&
+    val >= 0 &&
+    Math.floor(val) === val &&
+    val <= 9007199254740991;
+}
+
+function isPlainObjectGas_(val) {
+  return Boolean(val) && typeof val === "object" && !Array.isArray(val);
+}
+
+var LOGIN_LOCKOUT_MAX_FUTURE_SKEW_SECONDS = 300;
+var GLOBAL_LOGIN_MAX_FUTURE_SKEW_SECONDS = 30;
+
+function parseLoginFailStateJson_(raw, nowMsOpt) {
+  // Hanya null/undefined yang dianggap cache miss di Apps Script Cache.get().
+  if (raw === null || raw === undefined) {
+    return { missing: true, error: false, count: 0, tier: 0, lockedUntil: 0 };
+  }
+  if (raw === "" || typeof raw !== "string") {
+    return { missing: false, error: true, count: 0, tier: 0, lockedUntil: 0 };
+  }
+  var parsed = JSON.parse(raw);
+  if (!isPlainObjectGas_(parsed)) {
+    return { missing: false, error: true, count: 0, tier: 0, lockedUntil: 0 };
+  }
+  var maxTier = LOGIN_LOCKOUT_STEPS_SECONDS.length - 1;
+  if (
+    !Object.prototype.hasOwnProperty.call(parsed, "count") ||
+    !Object.prototype.hasOwnProperty.call(parsed, "tier") ||
+    !Object.prototype.hasOwnProperty.call(parsed, "lockedUntil") ||
+    !isStrictSafeNonNegInt_(parsed.count) ||
+    !isStrictSafeNonNegInt_(parsed.tier) ||
+    parsed.tier > maxTier ||
+    !isStrictSafeNonNegInt_(parsed.lockedUntil)
+  ) {
+    return { missing: false, error: true, count: 0, tier: 0, lockedUntil: 0 };
+  }
+  // Validasi semantik sesuai state yang sah dari recordReauthFailure_().
+  var nowMs = typeof nowMsOpt === "number" && isFinite(nowMsOpt) ? nowMsOpt : Date.now();
+  var maxLockoutSeconds = LOGIN_LOCKOUT_STEPS_SECONDS[maxTier];
+  var maxLockedUntil = nowMs + (maxLockoutSeconds + LOGIN_LOCKOUT_MAX_FUTURE_SKEW_SECONDS) * 1000;
+  if (parsed.count >= LOGIN_MAX_FAILED_ATTEMPTS) {
+    return { missing: false, error: true, count: 0, tier: 0, lockedUntil: 0 };
+  }
+  // Writer normal tidak pernah menyimpan tier=0 dengan count=0 (null/undefined adalah cache miss).
+  if (parsed.tier === 0 && parsed.count < 1) {
+    return { missing: false, error: true, count: 0, tier: 0, lockedUntil: 0 };
+  }
+  if (maxTier > 0 && parsed.tier === 0 && parsed.lockedUntil !== 0) {
+    return { missing: false, error: true, count: 0, tier: 0, lockedUntil: 0 };
+  }
+  if (parsed.tier > 0 && (parsed.count !== 0 || parsed.lockedUntil === 0)) {
+    return { missing: false, error: true, count: 0, tier: 0, lockedUntil: 0 };
+  }
+  if (parsed.lockedUntil > maxLockedUntil) {
+    return { missing: false, error: true, count: 0, tier: 0, lockedUntil: 0 };
+  }
+  return {
+    missing: false,
+    error: false,
+    count: parsed.count,
+    tier: parsed.tier,
+    lockedUntil: parsed.lockedUntil
+  };
+}
+
+function parseGlobalLoginRateState_(raw, nowMsOpt) {
+  if (raw === null || raw === undefined) {
+    return { missing: true, error: false, state: null };
+  }
+  if (raw === "" || typeof raw !== "string") {
+    return { missing: false, error: true, state: null };
+  }
+  var state = JSON.parse(raw);
+  if (!isPlainObjectGas_(state)) {
+    return { missing: false, error: true, state: null };
+  }
+  if (
+    !Object.prototype.hasOwnProperty.call(state, "count") ||
+    !Object.prototype.hasOwnProperty.call(state, "resetAt") ||
+    !isStrictSafeNonNegInt_(state.count) ||
+    !isStrictSafeNonNegInt_(state.resetAt) ||
+    state.resetAt <= 0
+  ) {
+    return { missing: false, error: true, state: null };
+  }
+  // Writer global selalu memulai counter dari 1; count=0 tersimpan dianggap korup.
+  if (state.count < 1) {
+    return { missing: false, error: true, state: null };
+  }
+  var nowMs = typeof nowMsOpt === "number" && isFinite(nowMsOpt) ? nowMsOpt : Date.now();
+  var maxResetAt = nowMs + (GLOBAL_LOGIN_WINDOW_SECONDS + GLOBAL_LOGIN_MAX_FUTURE_SKEW_SECONDS) * 1000;
+  if (state.resetAt > maxResetAt) {
+    return { missing: false, error: true, state: null };
+  }
+  return {
+    missing: false,
+    error: false,
+    state: { count: state.count, resetAt: state.resetAt }
+  };
+}
+
 function getLoginFailState_(cache, failKey) {
   try {
     var raw = cache.get(failKey);
-    if (!raw) return { count: 0, tier: 0, lockedUntil: 0 };
-    var parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === "object") {
-      return {
-        count: typeof parsed.count === "number" ? parsed.count : 0,
-        tier: typeof parsed.tier === "number" ? parsed.tier : 0,
-        lockedUntil: typeof parsed.lockedUntil === "number" ? parsed.lockedUntil : 0
-      };
+    var parsed = parseLoginFailStateJson_(raw, Date.now());
+    if (parsed.error) {
+      console.error("Format state rate-limit login tidak valid.");
+      return { count: 0, tier: 0, lockedUntil: 0, error: true };
     }
-  } catch (e) {}
-  return { count: 0, tier: 0, lockedUntil: 0 };
+    return {
+      count: parsed.count,
+      tier: parsed.tier,
+      lockedUntil: parsed.lockedUntil,
+      error: false
+    };
+  } catch (e) {
+    console.error("Gagal membaca state rate-limit login dari CacheService: " + e);
+    return { count: 0, tier: 0, lockedUntil: 0, error: true };
+  }
 }
 
 var GLOBAL_LOGIN_RATE_KEY = "AIR_LOGIN_GLOBAL_RATE";
@@ -1166,18 +1477,27 @@ function cekRateLimitGlobalLogin_() {
     var cache = CacheService.getScriptCache();
     var nowMs = Date.now();
     var raw = cache.get(GLOBAL_LOGIN_RATE_KEY);
-    if (!raw) return { limited: false, waitSeconds: 0 };
-    var state = JSON.parse(raw);
-    if (!state || !state.resetAt || state.resetAt <= nowMs) {
-      return { limited: false, waitSeconds: 0 };
+    var parsed = parseGlobalLoginRateState_(raw, nowMs);
+    if (parsed.error) {
+      console.error("Format state rate-limit login global tidak valid.");
+      return { limited: true, transient: true, waitSeconds: 10 };
     }
-    var currentCount = Number(state.count) || 0;
-    if (currentCount >= GLOBAL_LOGIN_MAX_PER_WINDOW) {
+    if (parsed.missing) {
+      return { limited: false, waitSeconds: 0, transient: false };
+    }
+    var state = parsed.state;
+    if (state.resetAt <= nowMs) {
+      return { limited: false, waitSeconds: 0, transient: false };
+    }
+    if (state.count >= GLOBAL_LOGIN_MAX_PER_WINDOW) {
       var waitSeconds = Math.max(1, Math.ceil((state.resetAt - nowMs) / 1000));
-      return { limited: true, waitSeconds: waitSeconds };
+      return { limited: true, waitSeconds: waitSeconds, transient: false };
     }
-  } catch (e) {}
-  return { limited: false, waitSeconds: 0 };
+    return { limited: false, waitSeconds: 0, transient: false };
+  } catch (e) {
+    console.error("Gagal membaca rate-limit login global dari CacheService: " + e);
+    return { limited: true, transient: true, waitSeconds: 10 };
+  }
 }
 
 function catatGagalRateLimitGlobalLogin_() {
@@ -1187,30 +1507,42 @@ function catatGagalRateLimitGlobalLogin_() {
     if (typeof LockService !== "undefined" && LockService.getScriptLock) {
       lock = LockService.getScriptLock();
       hasLock = lock.tryLock(1500);
+      if (!hasLock) {
+        console.error("Gagal memperoleh lock rate-limit login global.");
+        return { ok: false, transient: true };
+      }
     }
-  } catch (eLock) {}
+  } catch (eLock) {
+    console.error("Error saat memperoleh lock rate-limit login global: " + eLock);
+    return { ok: false, transient: true };
+  }
   try {
     var cache = CacheService.getScriptCache();
     var nowMs = Date.now();
     var raw = cache.get(GLOBAL_LOGIN_RATE_KEY);
-    var state = null;
-    if (raw) {
-      try {
-        state = JSON.parse(raw);
-      } catch (eParse) {
-        state = null;
-      }
+    var parsed = parseGlobalLoginRateState_(raw, nowMs);
+    if (parsed.error) {
+      console.error("Format state rate-limit login global korup saat penulisan; tidak ditimpa.");
+      return { ok: false, transient: true };
     }
-    if (!state || !state.resetAt || state.resetAt <= nowMs) {
-      state = { count: 1, resetAt: nowMs + GLOBAL_LOGIN_WINDOW_SECONDS * 1000 };
-      cache.put(GLOBAL_LOGIN_RATE_KEY, JSON.stringify(state), GLOBAL_LOGIN_WINDOW_SECONDS + 5);
-      return;
+    if (parsed.missing || parsed.state.resetAt <= nowMs) {
+      var freshState = { count: 1, resetAt: nowMs + GLOBAL_LOGIN_WINDOW_SECONDS * 1000 };
+      cache.put(GLOBAL_LOGIN_RATE_KEY, JSON.stringify(freshState), GLOBAL_LOGIN_WINDOW_SECONDS + 5);
+      return { ok: true, transient: false };
     }
-    var nextCount = (Number(state.count) || 0) + 1;
-    var waitSeconds = Math.max(1, Math.ceil((state.resetAt - nowMs) / 1000));
-    state.count = nextCount;
-    cache.put(GLOBAL_LOGIN_RATE_KEY, JSON.stringify(state), waitSeconds + 5);
-  } catch (e) {} finally {
+    if (parsed.state.count >= 9007199254740991) {
+      console.error("Counter rate-limit login global mencapai batas safe integer.");
+      return { ok: false, transient: true };
+    }
+    var nextCount = parsed.state.count + 1;
+    var waitSeconds = Math.max(1, Math.ceil((parsed.state.resetAt - nowMs) / 1000));
+    var nextState = { count: nextCount, resetAt: parsed.state.resetAt };
+    cache.put(GLOBAL_LOGIN_RATE_KEY, JSON.stringify(nextState), waitSeconds + 5);
+    return { ok: true, transient: false };
+  } catch (e) {
+    console.error("Gagal mencatat rate-limit login global ke CacheService: " + e);
+    return { ok: false, transient: true };
+  } finally {
     if (hasLock && lock) {
       try { lock.releaseLock(); } catch (eRel) {}
     }
@@ -1219,28 +1551,38 @@ function catatGagalRateLimitGlobalLogin_() {
 
 function isLoginRateLimited_(usernameInput) {
   var username = String(usernameInput || "").trim();
-  if (!username) return { limited: false, waitSeconds: 0, waitMinutes: 0 };
+  if (!username) return { limited: false, waitSeconds: 0, waitMinutes: 0, transient: false };
   try {
     var cache = CacheService.getScriptCache();
     var failKey = "AIR_LOGIN_FAIL_" + cacheKeyHash_(username);
     var failState = getLoginFailState_(cache, failKey);
+    if (failState.error) {
+      return { limited: true, transient: true, waitSeconds: 10, waitMinutes: 1 };
+    }
     var nowMs = Date.now();
     if (failState.lockedUntil > nowMs) {
       var waitSeconds = Math.max(1, Math.ceil((failState.lockedUntil - nowMs) / 1000));
       return {
         limited: true,
+        transient: false,
         waitSeconds: waitSeconds,
         waitMinutes: Math.max(1, Math.ceil(waitSeconds / 60))
       };
     }
-  } catch (e) {}
-  return { limited: false, waitSeconds: 0, waitMinutes: 0 };
+    return { limited: false, waitSeconds: 0, waitMinutes: 0, transient: false };
+  } catch (e) {
+    console.error("Gagal memeriksa rate-limit login pengguna dari CacheService: " + e);
+    return { limited: true, transient: true, waitSeconds: 10, waitMinutes: 1 };
+  }
 }
 
 function recordReauthFailure_(cache, failKey) {
   try {
     var nowMs = Date.now();
     var state = getLoginFailState_(cache, failKey);
+    if (state.error) {
+      return { limited: true, transient: true, waitSeconds: 10, count: 0, tier: 0 };
+    }
     var nextCount = state.count + 1;
     var nextTier = state.tier;
     var lockedUntil = state.lockedUntil > nowMs ? state.lockedUntil : 0;
@@ -1258,16 +1600,48 @@ function recordReauthFailure_(cache, failKey) {
     cache.put(failKey, JSON.stringify({ count: nextCount, tier: nextTier, lockedUntil: lockedUntil }), ttl);
     return { limited: waitSeconds > 0, waitSeconds: waitSeconds, count: nextCount, tier: nextTier };
   } catch (e) {
-    return { limited: false, waitSeconds: 0, count: 0, tier: 0 };
+    console.error("Gagal mencatat kegagalan autentikasi ke CacheService: " + e);
+    return { limited: true, transient: true, waitSeconds: 10, count: 0, tier: 0 };
   }
 }
 
 function recordLoginFailure_(cache, failKey) {
-  catatGagalRateLimitGlobalLogin_();
-  return recordReauthFailure_(cache, failKey);
+  var globalWriteRes = catatGagalRateLimitGlobalLogin_();
+  var userWriteRes = recordReauthFailure_(cache, failKey);
+  if (!globalWriteRes || !globalWriteRes.ok) {
+    return {
+      limited: true,
+      transient: true,
+      waitSeconds: 10,
+      count: userWriteRes && typeof userWriteRes.count === "number" ? userWriteRes.count : 0,
+      tier: userWriteRes && typeof userWriteRes.tier === "number" ? userWriteRes.tier : 0
+    };
+  }
+  return userWriteRes;
+}
+
+function buildReauthRateLimitUnavailableResponse_(failRes) {
+  return {
+    success: false,
+    status: "error",
+    retryable: true,
+    code: "RATE_LIMIT_UNAVAILABLE",
+    retryAfterSeconds: (failRes && failRes.waitSeconds) || 10,
+    message: "Layanan verifikasi sedang terganggu. Silakan coba lagi sesaat."
+  };
 }
 
 function buildLoginFailedResponse_(failResult) {
+  if (failResult && failResult.transient) {
+    return {
+      success: false,
+      status: "error",
+      retryable: true,
+      code: "RATE_LIMIT_UNAVAILABLE",
+      retryAfterSeconds: failResult.waitSeconds || 10,
+      message: "Layanan keamanan login sedang terganggu. Silakan coba lagi sesaat."
+    };
+  }
   if (failResult && failResult.limited) {
     return {
       success: false,
@@ -1356,6 +1730,18 @@ function loginUserApi(usernameInput, passwordInput) {
   for (var i = 0; i < rows.length; i++) {
     var rowUser = String(rows[i][1] || "").trim();
     if (rowUser && rowUser.toLowerCase() === username.toLowerCase()) {
+      var preLoginAuthVer;
+      try {
+        preLoginAuthVer = getUserAuthVersion_(rowUser);
+      } catch (eAuthVerLogin) {
+        return {
+          success: false,
+          status: "error",
+          retryable: true,
+          code: "AUTH_VERSION_UNAVAILABLE",
+          message: "Layanan autentikasi sedang terganggu. Silakan coba login kembali."
+        };
+      }
       var storedPass = rows[i][2];
       if (!verifyPasswordGas(password, storedPass)) {
         return buildLoginFailedResponse_(recordLoginFailure_(cache, failKey));
@@ -1365,14 +1751,21 @@ function loginUserApi(usernameInput, passwordInput) {
         cache.remove(failKey);
       } catch (eClearFail) {}
 
-      // Otomatis tingkatkan password lama (plaintext / sha256: / PBKDF2 lama) ke format iterasi terbaru saat login berhasil
+      // Otomatis tingkatkan hash lama (sha256: / PBKDF2 lama) ke format iterasi terbaru saat login berhasil
       var storedStr = String(storedPass || "").trim();
       var currentHashPrefix = PASSWORD_HASH_PREFIX + PASSWORD_HASH_ITERATIONS + "$";
       var upgradedHash = (storedStr && storedStr.indexOf(currentHashPrefix) !== 0)
         ? hashPasswordGas(password)
         : "";
 
-      var role = normalizeRoleGas_(rows[i][3]);
+      var role = parseStrictRoleGas_(rows[i][3]);
+      if (!role) {
+        return {
+          success: false,
+          status: "error",
+          message: "Konfigurasi role akun tidak valid. Hubungi Admin."
+        };
+      }
       var userObj = {
         id: String(rows[i][0] || ("U" + ("00" + (i + 1)).slice(-3))),
         username: rowUser,
@@ -1381,13 +1774,13 @@ function loginUserApi(usernameInput, passwordInput) {
       };
       userObj.lastActive = commitUserLoginMutation_(rowUser, upgradedHash);
 
-      var token = createSessionToken(userObj);
+      var token = createSessionToken(userObj, false, preLoginAuthVer);
       if (!token) {
         return {
           success: false,
           status: "error",
           retryable: true,
-          message: "Gagal menyimpan sesi login di server. Coba lagi sesaat."
+          message: "Gagal menyimpan sesi login di server atau status akun baru berubah. Silakan login ulang."
         };
       }
       return {
@@ -1421,6 +1814,55 @@ function getSessionStorageKey_(token) {
 
 function getUserSessionIndexKey_(username) {
   return USER_SESSIONS_PREFIX + cacheKeyHash_(String(username || "").trim().toLowerCase());
+}
+
+var USER_AUTH_VERSION_PREFIX = "AIR_AUTH_VER_";
+
+function getUserAuthVersionKey_(username) {
+  return USER_AUTH_VERSION_PREFIX + cacheKeyHash_(String(username || "").trim().toLowerCase());
+}
+
+function getUserAuthVersion_(username) {
+  var clean = String(username || "").trim().toLowerCase();
+  if (!clean) return 0;
+  try {
+    var raw = PropertiesService.getScriptProperties().getProperty(getUserAuthVersionKey_(clean));
+    // Hanya properti yang benar-benar belum ada (null/undefined) yang berarti versi awal 0.
+    // String kosong (""), whitespace, atau nilai di luar safe integer dianggap korup (fail-closed).
+    if (raw === null || raw === undefined) return 0;
+    var str = String(raw).trim();
+    if (!/^\d+$/.test(str)) {
+      throw new Error("AUTH_VERSION_VALUE_INVALID");
+    }
+    var num = Number(str);
+    if (!isFinite(num) || num < 0 || Math.floor(num) !== num || num > 9007199254740991) {
+      throw new Error("AUTH_VERSION_VALUE_INVALID");
+    }
+    return num;
+  } catch (eVerRead) {
+    console.error("Gagal membaca authVersion pengguna: " + eVerRead);
+    throw new Error("AUTH_VERSION_UNAVAILABLE");
+  }
+}
+
+function bumpUserAuthVersion_(username) {
+  var clean = String(username || "").trim().toLowerCase();
+  if (!clean) return 0;
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var verKey = getUserAuthVersionKey_(clean);
+    var currentVer = getUserAuthVersion_(clean);
+    if (currentVer >= 9007199254740991) {
+      console.error("authVersion pengguna mencapai batas safe integer; bump dibatalkan.");
+      return -1;
+    }
+    var nextVer = currentVer + 1;
+    props.setProperty(verKey, String(nextVer));
+    return nextVer;
+  } catch (eVerBump) {
+    console.error("Gagal menaikkan authVersion pengguna: " + eVerBump);
+    return -1;
+  }
 }
 
 function readUserSessionIndex_(props, indexKey) {
@@ -1521,7 +1963,7 @@ function cleanupExpiredSessions_() {
   } catch (e) {}
 }
 
-function createSessionToken(userObj, skipScriptLock) {
+function createSessionToken(userObj, skipScriptLock, expectedAuthVersion) {
   var token = Utilities.getUuid();
   var tokenHash = cacheKeyHash_(token);
   var key = SESSION_KEY_PREFIX + tokenHash;
@@ -1529,11 +1971,23 @@ function createSessionToken(userObj, skipScriptLock) {
   var expiresAt = now + SESSION_TTL_SECONDS * 1000;
   var targetUsername = String((userObj && userObj.username) || "").trim().toLowerCase();
   var indexKey = getUserSessionIndexKey_(targetUsername);
+  var currentAuthVersion;
+  try {
+    currentAuthVersion = getUserAuthVersion_(targetUsername);
+  } catch (eAuthVerCreate) {
+    console.error("Pembuatan sesi dibatalkan: authVersion tidak tersedia.");
+    return null;
+  }
+  if (typeof expectedAuthVersion === "number" && expectedAuthVersion !== currentAuthVersion) {
+    console.warn("Login dibatalkan karena authVersion akun berubah bersamaan (" + targetUsername + ").");
+    return null;
+  }
   var sessionPayload = {
     id: userObj.id,
     username: userObj.username,
     role: userObj.role,
     namaLengkap: userObj.namaLengkap,
+    authVersion: currentAuthVersion,
     createdAt: now,
     expiresAt: expiresAt
   };
@@ -1563,6 +2017,15 @@ function createSessionToken(userObj, skipScriptLock) {
   }
 
   try {
+    if (typeof expectedAuthVersion === "number") {
+      var lockedAuthVersion = getUserAuthVersion_(targetUsername);
+      if (lockedAuthVersion !== expectedAuthVersion) {
+        console.warn("Login dibatalkan di dalam lock karena authVersion akun berubah (" + targetUsername + ").");
+        return null;
+      }
+      sessionPayload.authVersion = lockedAuthVersion;
+      serialized = JSON.stringify(sessionPayload);
+    }
     var props = PropertiesService.getScriptProperties();
     var existingEntries = readUserSessionIndex_(props, indexKey);
     var activeForUser = [];
@@ -1597,13 +2060,30 @@ function createSessionToken(userObj, skipScriptLock) {
       activeForUser.sort(function(a, b) {
         return a.createdAt - b.createdAt;
       });
+      var evictionFailures = 0;
       while (activeForUser.length >= MAX_SESSIONS_PER_USER) {
-        var oldest = activeForUser.shift();
+        var oldest = activeForUser[0];
         var oldKey = SESSION_KEY_PREFIX + oldest.tokenHash;
-        try { props.deleteProperty(oldKey); } catch (eDelProp) {}
-        if (cache) {
-          try { cache.remove(oldKey); } catch (eDelCache) {}
+        var deletedFromProps = false;
+        try {
+          props.deleteProperty(oldKey);
+          deletedFromProps = true;
+        } catch (eDelProp) {
+          console.error("Gagal menghapus sesi tertua saat eviction (" + oldKey + "): " + eDelProp);
         }
+        if (deletedFromProps) {
+          activeForUser.shift();
+          if (cache) {
+            try { cache.remove(oldKey); } catch (eDelCache) {}
+          }
+        } else {
+          // AUTH-003: pertahankan entri di indeks dan batalkan penerbitan sesi baru agar batas sesi tidak dilanggar diam-diam.
+          evictionFailures++;
+          break;
+        }
+      }
+      if (evictionFailures > 0) {
+        return "";
       }
     }
     activeForUser.push({ tokenHash: tokenHash, createdAt: now, expiresAt: expiresAt });
@@ -1659,16 +2139,7 @@ function lookupSessionByToken_(token) {
   var key = getSessionStorageKey_(cleanToken);
   var legacyKey = SESSION_KEY_PREFIX + cleanToken;
 
-  try {
-    var cached = CacheService.getScriptCache().get(key);
-    if (cached) {
-      var parsedCache = JSON.parse(cached);
-      if (parsedCache && parsedCache.expiresAt > Date.now()) {
-        return { session: parsedCache, transient: false };
-      }
-    }
-  } catch (eCacheRead) {}
-
+  // ScriptProperties adalah sumber otoritatif: cache yang gagal dihapus saat logout tidak boleh menghidupkan ulang token.
   try {
     var props = PropertiesService.getScriptProperties();
     var rawSes = props.getProperty(key);
@@ -1684,13 +2155,17 @@ function lookupSessionByToken_(token) {
       try {
         CacheService.getScriptCache().remove(key);
       } catch (errRm) {}
+    } else {
+      try {
+        CacheService.getScriptCache().remove(key);
+      } catch (errRmStale) {}
     }
     if (props.getProperty(legacyKey)) {
       props.deleteProperty(legacyKey);
-      try {
-        CacheService.getScriptCache().remove(legacyKey);
-      } catch (errRmLeg) {}
     }
+    try {
+      CacheService.getScriptCache().remove(legacyKey);
+    } catch (errRmLeg) {}
     return { session: null, transient: false };
   } catch (ePropRead) {
     console.error("Gangguan sementara saat membaca sesi: " + ePropRead);
@@ -1704,7 +2179,8 @@ function getSessionByToken(token) {
 
 function revokeSessionToken(token) {
   var cleanToken = String(token || "").trim();
-  if (!isValidSessionTokenFormat_(cleanToken)) return;
+  if (!isValidSessionTokenFormat_(cleanToken)) return { ok: true, errors: [] };
+  var errors = [];
   var tokenHash = cacheKeyHash_(cleanToken);
   var key = SESSION_KEY_PREFIX + tokenHash;
   var legacyKey = SESSION_KEY_PREFIX + cleanToken;
@@ -1715,12 +2191,18 @@ function revokeSessionToken(token) {
       var parsedCached = JSON.parse(cached);
       if (parsedCached && parsedCached.username) usernameToPrune = parsedCached.username;
     }
-  } catch (eReadCache) {}
+  } catch (eReadCache) {
+    errors.push("cache-read");
+    console.error("Gagal membaca cache saat revoke sesi: " + eReadCache);
+  }
   try {
     var cache = CacheService.getScriptCache();
     cache.remove(key);
     cache.remove(legacyKey);
-  } catch (e) {}
+  } catch (e) {
+    errors.push("cache-remove");
+    console.error("Gagal menghapus cache saat revoke sesi: " + e);
+  }
   try {
     var props = PropertiesService.getScriptProperties();
     if (!usernameToPrune) {
@@ -1749,7 +2231,11 @@ function revokeSessionToken(token) {
         props.setProperty(indexKey, JSON.stringify(remaining));
       }
     }
-  } catch (e) {}
+  } catch (e) {
+    errors.push("props-delete");
+    console.error("Gagal menghapus sesi dari ScriptProperties: " + e);
+  }
+  return { ok: errors.length === 0, errors: errors };
 }
 
 function requireAuth(token, requiredRole, skipActivityWrite, preloadedLookup) {
@@ -1789,7 +2275,66 @@ function requireAuth(token, requiredRole, skipActivityWrite, preloadedLookup) {
       }
     };
   }
-  if (!authState.exists || normalizeRoleGas_(authState.role) !== normalizeRoleGas_(session.role)) {
+  var currentAuthVersion;
+  try {
+    currentAuthVersion = getUserAuthVersion_(session.username);
+  } catch (eAuthVerReq) {
+    return {
+      ok: false,
+      response: {
+        status: "error",
+        success: false,
+        retryable: true,
+        code: "AUTH_VERSION_UNAVAILABLE",
+        message: "Layanan verifikasi sesi sedang terganggu. Coba lagi sesaat."
+      }
+    };
+  }
+  var hasStoredAuthVersion = Object.prototype.hasOwnProperty.call(session, "authVersion");
+  var sessionAuthVersion = 0;
+  // Hanya field authVersion yang benar-benar tidak ada (sesi lama) yang dianggap versi 0.
+  // Nilai eksplisit apa pun (termasuk null) wajib lolos validasi safe integer non-negatif.
+  if (hasStoredAuthVersion) {
+    var isValidSessionAuthVersion = false;
+    var parsedSessionAuthVersion = NaN;
+    if (typeof session.authVersion === "number") {
+      if (isStrictSafeNonNegInt_(session.authVersion)) {
+        parsedSessionAuthVersion = session.authVersion;
+        isValidSessionAuthVersion = true;
+      }
+    } else if (typeof session.authVersion === "string") {
+      if (/^\d+$/.test(session.authVersion)) {
+        var svNum = Number(session.authVersion);
+        if (isStrictSafeNonNegInt_(svNum)) {
+          parsedSessionAuthVersion = svNum;
+          isValidSessionAuthVersion = true;
+        }
+      }
+    }
+    if (!isValidSessionAuthVersion) {
+      revokeSessionToken(token);
+      return {
+        ok: false,
+        response: {
+          status: "error",
+          success: false,
+          authRequired: true,
+          code: "SESSION_AUTH_VERSION_INVALID",
+          message: "Sesi tidak valid. Silakan login kembali."
+        }
+      };
+    }
+    sessionAuthVersion = parsedSessionAuthVersion;
+  }
+  var currentStrictRole = parseStrictRoleGas_(authState.role);
+  var sessionStrictRole = parseStrictRoleGas_(session.role);
+  if (
+    !authState.exists ||
+    !currentStrictRole ||
+    !sessionStrictRole ||
+    currentStrictRole !== sessionStrictRole ||
+    currentAuthVersion !== sessionAuthVersion
+  ) {
     if (skipActivityWrite !== true) {
       revokeSessionToken(token);
     }
@@ -1828,7 +2373,7 @@ function ambilDaftarUsers() {
   for (var i = 1; i < rows.length; i++) {
     if (rows[i][0] || rows[i][1]) {
       users.push({
-        id: String(rows[i][0] || ("U" + ("00" + i).slice(-3))),
+        id: String(rows[i][0] || (i < 1000 ? ("U" + ("00" + i).slice(-3)) : ("U" + String(i)))),
         username: String(rows[i][1] || ""),
         role: normalizeRoleGas_(rows[i][3]),
         namaLengkap: String(rows[i][4] || rows[i][1] || ""),
@@ -1849,13 +2394,20 @@ function tambahUserBaru(data) {
   var username = String(data.username || "").trim();
   var password = String(data.password || "");
   var namaLengkap = String(data.namaLengkap || "").trim();
-  var role = normalizeRoleGas_(data.role);
+  var role = parseStrictRoleGas_(data.role);
 
   if (!username || !password || !namaLengkap) {
     return {
       success: false,
       status: "error",
       message: "Username, password, dan nama lengkap wajib diisi."
+    };
+  }
+  if (!role) {
+    return {
+      success: false,
+      status: "error",
+      message: "Role pengguna tidak valid. Gunakan: admin, petugas, atau pencatat."
     };
   }
   var pwCheck = validasiPasswordBaru_(password, username);
@@ -1871,9 +2423,11 @@ function tambahUserBaru(data) {
   var sheetUsers = ensureUsersSheet(ss);
   var rows = sheetUsers.getDataRange().getValues();
   var maxNum = 0;
+  var existingIdSet = {};
 
   for (var i = 1; i < rows.length; i++) {
-    var existingId = String(rows[i][0] || "");
+    var existingId = String(rows[i][0] || "").trim();
+    if (existingId) existingIdSet[existingId.toUpperCase()] = true;
     var matchNum = existingId.match(/\d+/);
     if (matchNum) {
       var n = parseInt(matchNum[0], 10);
@@ -1889,7 +2443,13 @@ function tambahUserBaru(data) {
     }
   }
 
-  var newId = "U" + ("000" + (maxNum + 1)).slice(-3);
+  // USER-001: jangan memotong digit setelah U999 dan pastikan ID belum terpakai.
+  var nextUserNum = maxNum + 1;
+  var newId = "U" + (nextUserNum < 1000 ? ("000" + nextUserNum).slice(-3) : String(nextUserNum));
+  while (existingIdSet[newId.toUpperCase()]) {
+    nextUserNum++;
+    newId = "U" + (nextUserNum < 1000 ? ("000" + nextUserNum).slice(-3) : String(nextUserNum));
+  }
   var hashedPass = hashPasswordGas(password);
   var nextRow = sheetUsers.getLastRow() + 1;
   sheetUsers.getRange(nextRow, 1, 1, 6).setNumberFormat("@").setValues([[
@@ -1925,7 +2485,13 @@ function tambahUserBaru(data) {
 
 function revokeSessionsForUsername(username) {
   var targetUsername = String(username || "").trim().toLowerCase();
-  if (!targetUsername) return;
+  if (!targetUsername) return { ok: true, authVersion: 0, errors: [] };
+  var errors = [];
+  // Naikkan authVersion lebih dulu agar sesi lama langsung ditolak di requireAuth walau penghapusan properti gagal.
+  var nextVer = bumpUserAuthVersion_(targetUsername);
+  if (nextVer < 0) {
+    errors.push("auth-version-bump");
+  }
   try {
     var props = PropertiesService.getScriptProperties();
     var indexKey = getUserSessionIndexKey_(targetUsername);
@@ -1933,30 +2499,55 @@ function revokeSessionsForUsername(username) {
     var cache = null;
     try {
       cache = CacheService.getScriptCache();
-    } catch (eCache) {}
+    } catch (eCache) {
+      errors.push("cache-init");
+      console.error("Gagal mengakses cache saat revoke semua sesi: " + eCache);
+    }
     for (var i = 0; i < entries.length; i++) {
       var entry = entries[i];
       if (!entry) continue;
       if (entry.tokenHash) {
         var hashedKey = SESSION_KEY_PREFIX + String(entry.tokenHash);
-        try { props.deleteProperty(hashedKey); } catch (eDelHashProp) {}
+        try { props.deleteProperty(hashedKey); } catch (eDelHashProp) {
+          errors.push("props-del-hash");
+          console.error("Gagal menghapus sesi hash dari ScriptProperties: " + eDelHashProp);
+        }
         if (cache) {
-          try { cache.remove(hashedKey); } catch (errHashCache) {}
+          try { cache.remove(hashedKey); } catch (errHashCache) {
+            errors.push("cache-del-hash");
+            console.error("Gagal menghapus sesi hash dari cache: " + errHashCache);
+          }
         }
       }
       if (entry.token) {
         var legacyKey = SESSION_KEY_PREFIX + String(entry.token);
         var legacyHashedKey = SESSION_KEY_PREFIX + cacheKeyHash_(String(entry.token));
-        try { props.deleteProperty(legacyKey); } catch (eDelProp) {}
-        try { props.deleteProperty(legacyHashedKey); } catch (eDelLegHashProp) {}
+        try { props.deleteProperty(legacyKey); } catch (eDelProp) {
+          errors.push("props-del-legacy");
+          console.error("Gagal menghapus sesi legacy: " + eDelProp);
+        }
+        try { props.deleteProperty(legacyHashedKey); } catch (eDelLegHashProp) {
+          errors.push("props-del-legacy-hash");
+          console.error("Gagal menghapus sesi legacy hash: " + eDelLegHashProp);
+        }
         if (cache) {
-          try { cache.remove(legacyKey); } catch (errCache) {}
-          try { cache.remove(legacyHashedKey); } catch (errLegHashCache) {}
+          try { cache.remove(legacyKey); } catch (errCache) {
+            errors.push("cache-del-legacy");
+            console.error("Gagal menghapus sesi legacy dari cache: " + errCache);
+          }
+          try { cache.remove(legacyHashedKey); } catch (errLegHashCache) {
+            errors.push("cache-del-legacy-hash");
+            console.error("Gagal menghapus sesi legacy hash dari cache: " + errLegHashCache);
+          }
         }
       }
     }
     props.deleteProperty(indexKey);
-  } catch (e) {}
+  } catch (e) {
+    errors.push("revoke-all-failed");
+    console.error("Gagal mencabut semua sesi pengguna: " + e);
+  }
+  return { ok: errors.length === 0, authVersion: nextVer, errors: errors };
 }
 
 function updateUserApi(data, session) {
@@ -2026,7 +2617,18 @@ function updateUserApi(data, session) {
     };
   }
 
-  var nextRole = roleRaw ? normalizeRoleGas_(roleRaw) : existingRole;
+  var nextRole = existingRole;
+  if (roleRaw) {
+    var parsedNextRole = parseStrictRoleGas_(roleRaw);
+    if (!parsedNextRole) {
+      return {
+        success: false,
+        status: "error",
+        message: "Role pengguna tidak valid. Gunakan: admin, petugas, atau pencatat."
+      };
+    }
+    nextRole = parsedNextRole;
+  }
   if (existingRole === "admin" && nextRole !== "admin" && adminCount <= 1) {
     return {
       success: false,
@@ -2051,14 +2653,17 @@ function updateUserApi(data, session) {
   SpreadsheetApp.flush();
   clearUserRoleCache_(existingUsername);
 
+  var updateRevokeRes = null;
   if (Boolean(newPassword) || nextRole !== existingRole) {
-    revokeSessionsForUsername(existingUsername);
+    updateRevokeRes = revokeSessionsForUsername(existingUsername);
   }
 
-  return {
+  var updateResp = {
     success: true,
     status: "success",
-    message: "Data pengguna '" + existingUsername + "' berhasil diperbarui.",
+    message: (updateRevokeRes && !updateRevokeRes.ok)
+      ? "Data pengguna '" + existingUsername + "' diperbarui, tetapi pencabutan sesi lama belum tuntas."
+      : "Data pengguna '" + existingUsername + "' berhasil diperbarui.",
     user: {
       id: existingId,
       username: existingUsername,
@@ -2073,6 +2678,14 @@ function updateUserApi(data, session) {
       alasan: String(data.alasan || data.reason || "")
     }
   };
+  if (updateRevokeRes && !updateRevokeRes.ok) {
+    updateResp.sessionRevocationFailed = true;
+    updateResp.revocationErrors = updateRevokeRes.errors;
+    updateResp.sessionRevocationWarning = updateRevokeRes.authVersion < 0
+      ? "authVersion dan pembersihan sesi lama gagal dipastikan. Segera coba Logout Paksa ulang."
+      : "authVersion telah dinaikkan, tetapi sebagian pembersihan cache/properti sesi gagal.";
+  }
+  return updateResp;
 }
 
 function deleteUserApi(data, session) {
@@ -2143,12 +2756,14 @@ function deleteUserApi(data, session) {
   SpreadsheetApp.flush();
   clearUserRoleCache_(targetUsername);
 
-  revokeSessionsForUsername(targetUsername);
+  var deleteRevokeRes = revokeSessionsForUsername(targetUsername);
 
-  return {
+  var deleteResp = {
     success: true,
     status: "success",
-    message: "Pengguna '" + targetUsername + "' berhasil dihapus.",
+    message: (deleteRevokeRes && !deleteRevokeRes.ok)
+      ? "Pengguna '" + targetUsername + "' berhasil dihapus, tetapi pencabutan sesi lama belum tuntas."
+      : "Pengguna '" + targetUsername + "' berhasil dihapus.",
     _audit: {
       entityType: "USER",
       entityId: targetUserId || targetUsername,
@@ -2157,6 +2772,14 @@ function deleteUserApi(data, session) {
       alasan: String(data.alasan || data.reason || "")
     }
   };
+  if (deleteRevokeRes && !deleteRevokeRes.ok) {
+    deleteResp.sessionRevocationFailed = true;
+    deleteResp.revocationErrors = deleteRevokeRes.errors;
+    deleteResp.sessionRevocationWarning = deleteRevokeRes.authVersion < 0
+      ? "authVersion dan pembersihan sesi lama gagal dipastikan."
+      : "authVersion telah dinaikkan, tetapi sebagian pembersihan cache/properti sesi gagal.";
+  }
+  return deleteResp;
 }
 
 function forceLogoutUserApi_(data, actor) {
@@ -2188,16 +2811,28 @@ function forceLogoutUserApi_(data, actor) {
     return { success: false, status: "error", message: "Gunakan tombol Keluar di header untuk logout akun Anda sendiri." };
   }
 
-  revokeSessionsForUsername(foundUsername);
+  var forceRevokeRes = revokeSessionsForUsername(foundUsername);
+  if (forceRevokeRes && !forceRevokeRes.ok && forceRevokeRes.authVersion < 0) {
+    return {
+      success: false,
+      status: "error",
+      retryable: true,
+      code: "SESSION_REVOCATION_FAILED",
+      revocationErrors: forceRevokeRes.errors,
+      message: "Gagal memutus sesi login \"" + foundName + "\" secara tuntas. Coba lagi sesaat."
+    };
+  }
   sheet.getRange(rowIndex, 6).setNumberFormat("@").setValue("Offline");
   clearUserActivityCache_(foundUsername);
   clearUserRoleCache_(foundUsername);
   SpreadsheetApp.flush();
 
-  return {
+  var forceResp = {
     success: true,
     status: "success",
-    message: "Sesi login \"" + foundName + "\" berhasil diputus (Logout Paksa).",
+    message: (forceRevokeRes && !forceRevokeRes.ok)
+      ? "Sesi login \"" + foundName + "\" diputus melalui authVersion, tetapi pembersihan cache/properti sesi belum tuntas."
+      : "Sesi login \"" + foundName + "\" berhasil diputus (Logout Paksa).",
     _audit: {
       entityType: "USER",
       entityId: targetId || foundUsername,
@@ -2206,6 +2841,12 @@ function forceLogoutUserApi_(data, actor) {
       alasan: String(data.alasan || data.reason || "")
     }
   };
+  if (forceRevokeRes && !forceRevokeRes.ok) {
+    forceResp.sessionRevocationFailed = true;
+    forceResp.revocationErrors = forceRevokeRes.errors;
+    forceResp.sessionRevocationWarning = "authVersion telah dinaikkan, tetapi sebagian pembersihan cache/properti sesi gagal.";
+  }
+  return forceResp;
 }
 
 function resetAllDataApi_(data, session) {
@@ -2229,6 +2870,15 @@ function resetAllDataApi_(data, session) {
   var cache = CacheService.getScriptCache();
   var failKey = "AIR_RESET_FAIL_" + cacheKeyHash_(sessionUsername);
   var failState = getLoginFailState_(cache, failKey);
+  if (failState.error) {
+    return {
+      success: false,
+      status: "error",
+      retryable: true,
+      code: "RATE_LIMIT_UNAVAILABLE",
+      message: "Layanan verifikasi sedang terganggu. Silakan coba lagi sesaat."
+    };
+  }
   var nowMs = Date.now();
   if (failState.lockedUntil > nowMs) {
     var waitSec = Math.max(1, Math.ceil((failState.lockedUntil - nowMs) / 1000));
@@ -2242,7 +2892,19 @@ function resetAllDataApi_(data, session) {
   }
 
   if (adminUsername.toLowerCase() !== sessionUsername.toLowerCase()) {
-    recordReauthFailure_(cache, failKey);
+    var failResUserMismatch = recordReauthFailure_(cache, failKey);
+    if (failResUserMismatch && failResUserMismatch.transient) {
+      return buildReauthRateLimitUnavailableResponse_(failResUserMismatch);
+    }
+    if (failResUserMismatch && failResUserMismatch.limited && failResUserMismatch.waitSeconds > 0) {
+      return {
+        success: false,
+        status: "error",
+        rateLimited: true,
+        retryAfterSeconds: failResUserMismatch.waitSeconds,
+        message: genericError + " Coba lagi dalam " + formatLockoutWait_(failResUserMismatch.waitSeconds) + "."
+      };
+    }
     return { success: false, status: "error", message: genericError };
   }
 
@@ -2272,7 +2934,10 @@ function resetAllDataApi_(data, session) {
       PASSWORD_HASH_PREFIX + PASSWORD_HASH_ITERATIONS + "$00000000000000000000000000000000$0000000000000000000000000000000000000000000000000000000000000000"
     );
     var failRes = recordReauthFailure_(cache, failKey);
-    if (failRes.limited && failRes.waitSeconds > 0) {
+    if (failRes && failRes.transient) {
+      return buildReauthRateLimitUnavailableResponse_(failRes);
+    }
+    if (failRes && failRes.limited && failRes.waitSeconds > 0) {
       return {
         success: false,
         status: "error",
@@ -2297,7 +2962,7 @@ function resetAllDataApi_(data, session) {
     };
   }
 
-  // Tingkatkan format password lama (plaintext / sha256: / PBKDF2 lama) di sheet USERS setelah verifikasi berhasil
+  // Tingkatkan format hash lama (sha256: / PBKDF2 lama) di sheet USERS setelah verifikasi berhasil
   var resetHashPrefix = PASSWORD_HASH_PREFIX + PASSWORD_HASH_ITERATIONS + "$";
   if (verifiedRow.storedRaw && verifiedRow.storedRaw.indexOf(resetHashPrefix) !== 0) {
     sheetUsers.getRange(verifiedRow.rowNumber, 3).setNumberFormat("@").setValue(hashPasswordGas(adminPassword));
@@ -2374,6 +3039,15 @@ function changeOwnPasswordApi_(data, session, currentToken) {
   var cache = CacheService.getScriptCache();
   var failKey = "AIR_CHGPW_FAIL_" + cacheKeyHash_(session.username);
   var failState = getLoginFailState_(cache, failKey);
+  if (failState.error) {
+    return {
+      success: false,
+      status: "error",
+      retryable: true,
+      code: "RATE_LIMIT_UNAVAILABLE",
+      message: "Layanan verifikasi sedang terganggu. Silakan coba lagi sesaat."
+    };
+  }
   var nowMs = Date.now();
   if (failState.lockedUntil > nowMs) {
     var waitSec = Math.max(1, Math.ceil((failState.lockedUntil - nowMs) / 1000));
@@ -2430,7 +3104,10 @@ function changeOwnPasswordApi_(data, session, currentToken) {
 
   if (!verifyPasswordGas(currentPassword, storedPass)) {
     var failRes = recordReauthFailure_(cache, failKey);
-    if (failRes.limited && failRes.waitSeconds > 0) {
+    if (failRes && failRes.transient) {
+      return buildReauthRateLimitUnavailableResponse_(failRes);
+    }
+    if (failRes && failRes.limited && failRes.waitSeconds > 0) {
       return {
         success: false,
         status: "error",
@@ -2472,10 +3149,12 @@ function changeOwnPasswordApi_(data, session, currentToken) {
   } catch (eClearFail) {}
 
   // Putus seluruh sesi lama (termasuk perangkat lain) lalu terbitkan token sesi baru untuk perangkat ini
-  revokeSessionsForUsername(existingUsername);
-  if (currentToken) {
-    revokeSessionToken(currentToken);
-  }
+  var pwRevokeAllRes = revokeSessionsForUsername(existingUsername);
+  var pwRevokeCurRes = currentToken ? revokeSessionToken(currentToken) : { ok: true, errors: [] };
+  var pwRevokeErrors = []
+    .concat(pwRevokeAllRes && Array.isArray(pwRevokeAllRes.errors) ? pwRevokeAllRes.errors : [])
+    .concat(pwRevokeCurRes && Array.isArray(pwRevokeCurRes.errors) ? pwRevokeCurRes.errors : []);
+  var pwRevokeFailed = pwRevokeErrors.length > 0;
   var nextToken = createSessionToken({
     id: existingId,
     username: existingUsername,
@@ -2483,14 +3162,18 @@ function changeOwnPasswordApi_(data, session, currentToken) {
     namaLengkap: existingNama
   }, true);
 
-  return {
+  var changePwResp = {
     success: true,
     status: "success",
     token: nextToken || "",
     reloginRequired: !nextToken,
-    message: nextToken
-      ? "Password berhasil diperbarui."
-      : "Password berhasil diperbarui. Silakan login kembali.",
+    message: pwRevokeFailed
+      ? (nextToken
+        ? "Password berhasil diperbarui, tetapi pencabutan sebagian sesi lama belum tuntas."
+        : "Password berhasil diperbarui, tetapi pencabutan sebagian sesi lama belum tuntas. Silakan login kembali.")
+      : (nextToken
+        ? "Password berhasil diperbarui."
+        : "Password berhasil diperbarui. Silakan login kembali."),
     _audit: {
       entityType: "USER",
       entityId: existingId || existingUsername,
@@ -2499,6 +3182,14 @@ function changeOwnPasswordApi_(data, session, currentToken) {
       alasan: "Ganti password mandiri"
     }
   };
+  if (pwRevokeFailed) {
+    changePwResp.sessionRevocationFailed = true;
+    changePwResp.revocationErrors = pwRevokeErrors;
+    changePwResp.sessionRevocationWarning = (pwRevokeAllRes && pwRevokeAllRes.authVersion < 0)
+      ? "authVersion dan pembersihan sesi lama gagal dipastikan."
+      : "Sebagian pembersihan cache/properti sesi lama gagal.";
+  }
+  return changePwResp;
 }
 
 // -------------------------------------------------------------
@@ -2511,11 +3202,12 @@ function addCustomerApi(data) {
   var sheetInput = ss.getSheetByName("INPUT METER");
   var id = String(data.id || "").trim();
   var nama = String(data.nama || "").trim();
+  var maxMeterAdd = typeof MAX_METER_READING !== "undefined" ? MAX_METER_READING : 9999999;
   var hasMeterAwalInput = data.meterAwal !== undefined && data.meterAwal !== null && String(data.meterAwal).trim() !== "";
   if (hasMeterAwalInput) {
     var parsedMeterAwalAdd = Number(data.meterAwal);
-    if (typeof data.meterAwal === "boolean" || typeof data.meterAwal === "object" || !isFinite(parsedMeterAwalAdd) || parsedMeterAwalAdd < 0) {
-      return { success: false, status: "error", message: "Meter awal harus berupa angka valid >= 0." };
+    if (typeof data.meterAwal === "boolean" || typeof data.meterAwal === "object" || !isFinite(parsedMeterAwalAdd) || parsedMeterAwalAdd < 0 || parsedMeterAwalAdd > maxMeterAdd) {
+      return { success: false, status: "error", message: "Meter awal harus berupa angka valid (0 - " + maxMeterAdd.toLocaleString("id-ID") + ")." };
     }
   }
   var hasTunggakanInput = data.tunggakan !== undefined && data.tunggakan !== null && String(data.tunggakan).trim() !== "";
@@ -2537,6 +3229,54 @@ function addCustomerApi(data) {
       if (String(customers[i][1]).trim() === nama &&
           (Number(customers[i][2]) || 0) === meterAwal &&
           (Number(customers[i][3]) || 0) === tunggakan) {
+        var existingInputRows = sheetInput.getDataRange().getValues();
+        var hasMeterRow = false;
+        for (var mr = 1; mr < existingInputRows.length; mr++) {
+          if (String(existingInputRows[mr][0]).trim().toUpperCase() === id.toUpperCase()) {
+            hasMeterRow = true;
+            break;
+          }
+        }
+        if (!hasMeterRow) {
+          var repairRow = -1;
+          var repairAppended = false;
+          try {
+            repairRow = sheetInput.getLastRow() + 1;
+            sheetInput.getRange(repairRow, 1).setNumberFormat("@");
+            sheetInput.getRange(repairRow, 1, 1, 10).setValues([[
+              safeCell_(id),
+              '=IFERROR(VLOOKUP(A' + repairRow + ';\'DATA PELANGGAN\'!$A$2:$E;2;FALSE); "")',
+              '=IFERROR(VLOOKUP(A' + repairRow + ';\'DATA PELANGGAN\'!$A$2:$E;3;FALSE); 0)',
+              "",
+              '=IF(D' + repairRow + '=""; ""; MAX(0; D' + repairRow + '-C' + repairRow + '))',
+              '=SETTING!$B$1',
+              '=IF(E' + repairRow + '=""; ""; E' + repairRow + '*F' + repairRow + ')',
+              '=IFERROR(VLOOKUP(A' + repairRow + ';\'DATA PELANGGAN\'!$A$2:$E;4;FALSE); 0)',
+              '=IF(G' + repairRow + '=""; H' + repairRow + '; G' + repairRow + '+H' + repairRow + ')',
+              '=IF(D' + repairRow + '=""; IF(H' + repairRow + '>0; "BELUM LUNAS"; "BELUM INPUT"); IF(I' + repairRow + '<=0; IF(H' + repairRow + '>0; "BELUM LUNAS"; "LUNAS"); "BELUM LUNAS"))'
+            ]]);
+            repairAppended = true;
+            if (typeof ensureLaporanRowCapacity_ === "function") {
+              ensureLaporanRowCapacity_(ss, repairRow);
+            }
+            SpreadsheetApp.flush();
+          } catch (errRepairCust) {
+            var repairRbErrors = [];
+            if (repairAppended && repairRow > 1) {
+              try { sheetInput.deleteRow(repairRow); } catch (eRbRepInp) { repairRbErrors.push("INPUT METER: " + eRbRepInp); }
+            }
+            try { SpreadsheetApp.flush(); } catch (eRbRepFlush) {}
+            return {
+              success: false,
+              status: "error",
+              code: "ADD_CUSTOMER_REPAIR_FAILED",
+              rollbackSucceeded: repairRbErrors.length === 0,
+              message: repairRbErrors.length === 0
+                ? "Gagal memulihkan baris INPUT METER pelanggan (" + errRepairCust + "). Baris parsial telah dibatalkan; silakan coba lagi."
+                : "Gagal memulihkan baris INPUT METER pelanggan (" + errRepairCust + ") dan pemulihan sebagian gagal (" + repairRbErrors.join("; ") + ")."
+            };
+          }
+        }
         return { success: true, alreadyProcessed: true, status: "success", message: "Pelanggan sudah tersimpan." };
       }
       return { success: false, status: "error", message: "ID Pelanggan sudah ada." };
@@ -2544,28 +3284,54 @@ function addCustomerApi(data) {
   }
 
   var status = tunggakan > 0 ? "BELUM LUNAS" : "LUNAS";
-  var custNewRow = sheetPelanggan.getLastRow() + 1;
-  sheetPelanggan.getRange(custNewRow, 1).setNumberFormat("@");
-  sheetPelanggan.getRange(custNewRow, 1, 1, 5).setValues([[safeCell_(id), safeCell_(nama), meterAwal, tunggakan, status]]);
+  var custNewRow = -1;
+  var inputNewRow = -1;
+  var custAppended = false;
+  var inputAppended = false;
+  try {
+    custNewRow = sheetPelanggan.getLastRow() + 1;
+    sheetPelanggan.getRange(custNewRow, 1).setNumberFormat("@");
+    sheetPelanggan.getRange(custNewRow, 1, 1, 5).setValues([[safeCell_(id), safeCell_(nama), meterAwal, tunggakan, status]]);
+    custAppended = true;
 
-  var row = sheetInput.getLastRow() + 1;
-  sheetInput.getRange(row, 1).setNumberFormat("@");
-  sheetInput.getRange(row, 1, 1, 10).setValues([[
-    safeCell_(id),
-    '=IFERROR(VLOOKUP(A' + row + ';\'DATA PELANGGAN\'!$A$2:$E;2;FALSE); "")',
-    '=IFERROR(VLOOKUP(A' + row + ';\'DATA PELANGGAN\'!$A$2:$E;3;FALSE); 0)',
-    "",
-    '=IF(D' + row + '=""; ""; MAX(0; D' + row + '-C' + row + '))',
-    '=SETTING!$B$1',
-    '=IF(E' + row + '=""; ""; E' + row + '*F' + row + ')',
-    '=IFERROR(VLOOKUP(A' + row + ';\'DATA PELANGGAN\'!$A$2:$E;4;FALSE); 0)',
-    '=IF(G' + row + '=""; H' + row + '; G' + row + '+H' + row + ')',
-    '=IF(D' + row + '=""; IF(H' + row + '>0; "BELUM LUNAS"; "BELUM INPUT"); IF(I' + row + '<=0; IF(H' + row + '>0; "BELUM LUNAS"; "LUNAS"); "BELUM LUNAS"))'
-  ]]);
-  if (typeof ensureLaporanRowCapacity_ === "function") {
-    ensureLaporanRowCapacity_(ss, row);
+    inputNewRow = sheetInput.getLastRow() + 1;
+    sheetInput.getRange(inputNewRow, 1).setNumberFormat("@");
+    sheetInput.getRange(inputNewRow, 1, 1, 10).setValues([[
+      safeCell_(id),
+      '=IFERROR(VLOOKUP(A' + inputNewRow + ';\'DATA PELANGGAN\'!$A$2:$E;2;FALSE); "")',
+      '=IFERROR(VLOOKUP(A' + inputNewRow + ';\'DATA PELANGGAN\'!$A$2:$E;3;FALSE); 0)',
+      "",
+      '=IF(D' + inputNewRow + '=""; ""; MAX(0; D' + inputNewRow + '-C' + inputNewRow + '))',
+      '=SETTING!$B$1',
+      '=IF(E' + inputNewRow + '=""; ""; E' + inputNewRow + '*F' + inputNewRow + ')',
+      '=IFERROR(VLOOKUP(A' + inputNewRow + ';\'DATA PELANGGAN\'!$A$2:$E;4;FALSE); 0)',
+      '=IF(G' + inputNewRow + '=""; H' + inputNewRow + '; G' + inputNewRow + '+H' + inputNewRow + ')',
+      '=IF(D' + inputNewRow + '=""; IF(H' + inputNewRow + '>0; "BELUM LUNAS"; "BELUM INPUT"); IF(I' + inputNewRow + '<=0; IF(H' + inputNewRow + '>0; "BELUM LUNAS"; "LUNAS"); "BELUM LUNAS"))'
+    ]]);
+    inputAppended = true;
+    if (typeof ensureLaporanRowCapacity_ === "function") {
+      ensureLaporanRowCapacity_(ss, inputNewRow);
+    }
+    SpreadsheetApp.flush();
+  } catch (errAddCust) {
+    var addRbErrors = [];
+    if (inputAppended && inputNewRow > 1) {
+      try { sheetInput.deleteRow(inputNewRow); } catch (eRbAddInp) { addRbErrors.push("INPUT METER: " + eRbAddInp); }
+    }
+    if (custAppended && custNewRow > 1) {
+      try { sheetPelanggan.deleteRow(custNewRow); } catch (eRbAddCust) { addRbErrors.push("DATA PELANGGAN: " + eRbAddCust); }
+    }
+    try { SpreadsheetApp.flush(); } catch (eRbAddFlush) {}
+    return {
+      success: false,
+      status: "error",
+      code: "ADD_CUSTOMER_FAILED",
+      rollbackSucceeded: addRbErrors.length === 0,
+      message: addRbErrors.length === 0
+        ? "Gagal menambahkan pelanggan ke sheet (" + errAddCust + "). Seluruh baris parsial telah dipulihkan."
+        : "Gagal menambahkan pelanggan (" + errAddCust + ") dan pemulihan sebagian gagal (" + addRbErrors.join("; ") + ")."
+    };
   }
-  SpreadsheetApp.flush();
   return {
     success: true,
     status: "success",
@@ -2620,6 +3386,28 @@ function deleteCustomerApi(data) {
   }
 
   if (custRow === -1 && meterRow === -1) {
+    var sheetRevAlready = ss.getSheetByName("PENGAJUAN_REVISI");
+    if (sheetRevAlready && sheetRevAlready.getLastRow() >= 2 && sheetRevAlready.getMaxColumns() >= 16) {
+      var revAlreadyRows = sheetRevAlready.getRange(2, 1, sheetRevAlready.getLastRow() - 1, 16).getValues();
+      var rejectAlreadyTs = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM-dd HH:mm:ss");
+      var revAlreadyChanged = false;
+      for (var raIdx = 0; raIdx < revAlreadyRows.length; raIdx++) {
+        var raTarget = String(revAlreadyRows[raIdx][3] || "").trim().toUpperCase();
+        var raStatus = String(revAlreadyRows[raIdx][12] || "").trim().toUpperCase();
+        if (raTarget === targetId && raStatus === "PENDING") {
+          var raRowNum = raIdx + 2;
+          sheetRevAlready.getRange(raRowNum, 13, 1, 4).setValues([[
+            "REJECTED",
+            "Sistem",
+            rejectAlreadyTs,
+            "Ditolak otomatis karena data pelanggan telah dihapus"
+          ]]);
+          sheetRevAlready.getRange(raRowNum, 15).setNumberFormat("@").setValue(rejectAlreadyTs);
+          revAlreadyChanged = true;
+        }
+      }
+      if (revAlreadyChanged) SpreadsheetApp.flush();
+    }
     return {
       success: true,
       alreadyProcessed: true,
@@ -2664,45 +3452,210 @@ function deleteCustomerApi(data) {
     };
   }
 
-  var deleted = false;
+  var custRowSnapshot = null;
+  var custFormatsSnapshot = null;
+  var meterRowSnapshot = null;
+  var meterFormulasSnapshot = null;
+  var meterFormatsSnapshot = null;
+  var oldFotoRef = "";
   if (custRow !== -1) {
-    sheetPelanggan.deleteRow(custRow);
-    deleted = true;
+    var custCols = Math.max(1, sheetPelanggan.getLastColumn());
+    var custRangeSnap = sheetPelanggan.getRange(custRow, 1, 1, custCols);
+    custRowSnapshot = custRangeSnap.getValues()[0];
+    try {
+      custFormatsSnapshot = custRangeSnap.getNumberFormats()[0];
+    } catch (eCapCustFmt) {
+      custFormatsSnapshot = null;
+    }
   }
   if (meterRow !== -1) {
-    if (sheetInput.getMaxColumns() >= 11) {
-      var oldFotoRef = sheetInput.getRange(meterRow, 11).getValue();
-      if (oldFotoRef && typeof hapusFotoMeterDrive_ === "function") {
-        hapusFotoMeterDrive_(oldFotoRef);
-      }
+    var meterCols = Math.max(1, sheetInput.getLastColumn());
+    var meterRangeSnap = sheetInput.getRange(meterRow, 1, 1, meterCols);
+    meterRowSnapshot = meterRangeSnap.getValues()[0];
+    try {
+      meterFormulasSnapshot = meterRangeSnap.getFormulas()[0];
+    } catch (eCapMeterF) {
+      meterFormulasSnapshot = null;
     }
-    sheetInput.deleteRow(meterRow);
-    deleted = true;
+    try {
+      meterFormatsSnapshot = meterRangeSnap.getNumberFormats()[0];
+    } catch (eCapMeterFmt) {
+      meterFormatsSnapshot = null;
+    }
+    if (sheetInput.getMaxColumns() >= 11 && meterCols >= 11) {
+      oldFotoRef = sheetInput.getRange(meterRow, 11).getValue();
+    }
   }
-  if (deleted) {
-    var sheetRev = ss.getSheetByName("PENGAJUAN_REVISI");
-    if (sheetRev && sheetRev.getLastRow() >= 2 && sheetRev.getMaxColumns() >= 16) {
-      var revLastRow = sheetRev.getLastRow();
-      var revRows = sheetRev.getRange(2, 1, revLastRow - 1, 16).getValues();
-      var rejectTs = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM-dd HH:mm:ss");
-      for (var rIdx = 0; rIdx < revRows.length; rIdx++) {
-        var rTarget = String(revRows[rIdx][3] || "").trim().toUpperCase();
-        var rStatus = String(revRows[rIdx][12] || "").trim().toUpperCase();
-        if (rTarget === targetId && rStatus === "PENDING") {
-          var sheetRowNum = rIdx + 2;
-          sheetRev.getRange(sheetRowNum, 13, 1, 4).setValues([[
-            "REJECTED",
-            "Sistem",
-            rejectTs,
-            "Ditolak otomatis karena data pelanggan telah dihapus"
-          ]]);
-          sheetRev.getRange(sheetRowNum, 15).setNumberFormat("@").setValue(rejectTs);
+
+  var deleted = false;
+  var custDeleted = false;
+  var meterDeleted = false;
+  var modifiedRevRows = [];
+  try {
+    if (custRow !== -1) {
+      sheetPelanggan.deleteRow(custRow);
+      custDeleted = true;
+      deleted = true;
+    }
+    if (meterRow !== -1) {
+      sheetInput.deleteRow(meterRow);
+      meterDeleted = true;
+      deleted = true;
+    }
+    if (deleted) {
+      var sheetRev = ss.getSheetByName("PENGAJUAN_REVISI");
+      if (sheetRev && sheetRev.getLastRow() >= 2 && sheetRev.getMaxColumns() >= 16) {
+        var revLastRow = sheetRev.getLastRow();
+        var revRows = sheetRev.getRange(2, 1, revLastRow - 1, 16).getValues();
+        var rejectTs = Utilities.formatDate(new Date(), "Asia/Jakarta", "yyyy-MM-dd HH:mm:ss");
+        for (var rIdx = 0; rIdx < revRows.length; rIdx++) {
+          var rTarget = String(revRows[rIdx][3] || "").trim().toUpperCase();
+          var rStatus = String(revRows[rIdx][12] || "").trim().toUpperCase();
+          if (rTarget === targetId && rStatus === "PENDING") {
+            var sheetRowNum = rIdx + 2;
+            var prevCol15Fmt = "";
+            try {
+              prevCol15Fmt = sheetRev.getRange(sheetRowNum, 15).getNumberFormat();
+            } catch (eCapRevFmt) {}
+            modifiedRevRows.push({
+              rowNum: sheetRowNum,
+              vals: [
+                revRows[rIdx][12],
+                revRows[rIdx][13],
+                revRows[rIdx][14],
+                revRows[rIdx][15]
+              ],
+              col15Format: prevCol15Fmt
+            });
+            sheetRev.getRange(sheetRowNum, 13, 1, 4).setValues([[
+              "REJECTED",
+              "Sistem",
+              rejectTs,
+              "Ditolak otomatis karena data pelanggan telah dihapus"
+            ]]);
+            sheetRev.getRange(sheetRowNum, 15).setNumberFormat("@").setValue(rejectTs);
+          }
         }
       }
     }
+    SpreadsheetApp.flush();
+  } catch (errDelCust) {
+    var delRbErrors = [];
+    // Kembalikan perubahan status PENGAJUAN_REVISI ke kondisi semula
+    if (modifiedRevRows.length > 0) {
+      var sheetRevRb = ss.getSheetByName("PENGAJUAN_REVISI");
+      if (sheetRevRb) {
+        for (var rv = modifiedRevRows.length - 1; rv >= 0; rv--) {
+          var revSnap = modifiedRevRows[rv];
+          try {
+            sheetRevRb.getRange(revSnap.rowNum, 13, 1, 4).setValues([revSnap.vals]);
+            if (revSnap.col15Format) {
+              try {
+                sheetRevRb.getRange(revSnap.rowNum, 15).setNumberFormat(revSnap.col15Format);
+              } catch (eRbRevFmt) {}
+            }
+          } catch (eRbRev) {
+            delRbErrors.push("PENGAJUAN_REVISI baris " + revSnap.rowNum + ": " + eRbRev);
+          }
+        }
+      } else {
+        delRbErrors.push("PENGAJUAN_REVISI tidak ditemukan saat rollback");
+      }
+    }
+    var restoreRowAtPosition_ = function(sheet, origRowNum, valuesArr, formulasArr, formatsArr) {
+      var colsCount = valuesArr.length;
+      var payload = [];
+      for (var rc = 0; rc < colsCount; rc++) {
+        var fm = formulasArr && formulasArr[rc];
+        payload.push(fm ? fm : valuesArr[rc]);
+      }
+      var targetRowNum;
+      if (typeof sheet.insertRowBefore === "function" && origRowNum <= sheet.getLastRow()) {
+        sheet.insertRowBefore(origRowNum);
+        targetRowNum = origRowNum;
+      } else {
+        sheet.appendRow(payload);
+        targetRowNum = sheet.getLastRow();
+      }
+      var targetRange = sheet.getRange(targetRowNum, 1, 1, colsCount);
+      targetRange.setValues([payload]);
+      if (formatsArr && formatsArr.length === colsCount) {
+        try {
+          if (typeof targetRange.setNumberFormats === "function") {
+            targetRange.setNumberFormats([formatsArr]);
+          }
+        } catch (eRbFmts) {}
+      }
+      try {
+        sheet.getRange(targetRowNum, 1).setNumberFormat("@").setValue(valuesArr[0]);
+      } catch (eRbIdFmt) {}
+    };
+    if (custDeleted && custRowSnapshot) {
+      try {
+        restoreRowAtPosition_(sheetPelanggan, custRow, custRowSnapshot, null, custFormatsSnapshot);
+      } catch (eRbDelCust) {
+        delRbErrors.push("DATA PELANGGAN: " + eRbDelCust);
+      }
+    }
+    if (meterDeleted && meterRowSnapshot) {
+      try {
+        restoreRowAtPosition_(sheetInput, meterRow, meterRowSnapshot, meterFormulasSnapshot, meterFormatsSnapshot);
+      } catch (eRbDelMeter) {
+        delRbErrors.push("INPUT METER: " + eRbDelMeter);
+      }
+    }
+    try { SpreadsheetApp.flush(); } catch (eFlushDelRb) {}
+    return {
+      success: false,
+      status: "error",
+      code: "DELETE_CUSTOMER_FAILED",
+      rollbackSucceeded: delRbErrors.length === 0,
+      message: delRbErrors.length === 0
+        ? "Penghapusan pelanggan gagal (" + errDelCust + "). Seluruh data pelanggan, meter, dan status pengajuan revisi telah dipulihkan ke posisi semula."
+        : "Penghapusan pelanggan gagal (" + errDelCust + ") dan pemulihan sebagian gagal (" + delRbErrors.join("; ") + "). Segera periksa integritas sheet."
+    };
   }
-  SpreadsheetApp.flush();
-  return {
+
+  // Hapus foto Drive HANYA setelah seluruh penghapusan sheet & flush berhasil
+  var photoDeleteWarning = "";
+  var photoDeleteError = "";
+  var photoQueueFailed = false;
+  if (deleted && oldFotoRef && typeof hapusFotoMeterDrive_ === "function") {
+    try {
+      var delPhotoRes = hapusFotoMeterDrive_(oldFotoRef);
+      if (!delPhotoRes || delPhotoRes.ok === false) {
+        photoDeleteError = (delPhotoRes && delPhotoRes.error) || "Gagal menghapus foto lama dari Drive.";
+        var delQueuedOk = false;
+        if (typeof enqueueFailedPhotoCleanup_ === "function") {
+          delQueuedOk = !!enqueueFailedPhotoCleanup_(oldFotoRef, id, "deleteCustomer", photoDeleteError);
+        }
+        photoQueueFailed = !delQueuedOk;
+        photoDeleteWarning = delQueuedOk
+          ? "Pelanggan berhasil dihapus, tetapi foto meter gagal dihapus dari Drive dan telah masuk antrean pembersihan."
+          : "Pelanggan berhasil dihapus, tetapi foto meter gagal dihapus dari Drive dan gagal masuk antrean pembersihan. Hapus manual dari Drive atau periksa ScriptProperties.";
+      }
+    } catch (eDelFoto) {
+      photoDeleteError = String((eDelFoto && eDelFoto.message) || eDelFoto);
+      var delQueuedOkCatch = false;
+      if (typeof enqueueFailedPhotoCleanup_ === "function") {
+        delQueuedOkCatch = !!enqueueFailedPhotoCleanup_(oldFotoRef, id, "deleteCustomer", photoDeleteError);
+      }
+      photoQueueFailed = !delQueuedOkCatch;
+      photoDeleteWarning = delQueuedOkCatch
+        ? "Pelanggan berhasil dihapus, tetapi foto meter gagal dihapus dari Drive dan telah masuk antrean pembersihan."
+        : "Pelanggan berhasil dihapus, tetapi foto meter gagal dihapus dari Drive dan gagal masuk antrean pembersihan. Hapus manual dari Drive atau periksa ScriptProperties.";
+    }
+  }
+
+  var delAuditMeta = { force: isForce, reasons: reasons };
+  if (photoDeleteError) {
+    delAuditMeta.photoDeleteFailed = true;
+    delAuditMeta.photoDeleteError = photoDeleteError;
+    if (photoQueueFailed) {
+      delAuditMeta.photoQueueFailed = true;
+    }
+  }
+  var delResponse = {
     success: true,
     alreadyProcessed: !deleted,
     status: "success",
@@ -2713,9 +3666,16 @@ function deleteCustomerApi(data) {
       sebelum: deletedSnapshot,
       sesudah: "",
       alasan: cleanAlasan,
-      meta: { force: isForce, reasons: reasons }
+      meta: delAuditMeta
     } : undefined
   };
+  if (photoDeleteWarning) {
+    delResponse.photoDeleteWarning = photoDeleteWarning;
+    if (photoQueueFailed) {
+      delResponse.photoQueueError = true;
+    }
+  }
+  return delResponse;
 }
 
 function updateCustomerApi(data) {
@@ -2735,8 +3695,25 @@ function updateCustomerApi(data) {
   if (!sheetPelanggan) throw new Error("Sheet DATA PELANGGAN belum dibuat.");
 
   var customers = sheetPelanggan.getDataRange().getValues();
-  for (var i = 1; i < customers.length; i++) {
-    if (String(customers[i][0]).trim().toUpperCase() === id.toUpperCase()) {
+  var targetUpperCust = id.toUpperCase();
+  var matchCountCust = 0;
+  var matchedIdxCust = -1;
+  for (var dupChk = 1; dupChk < customers.length; dupChk++) {
+    if (String(customers[dupChk][0]).trim().toUpperCase() === targetUpperCust) {
+      matchCountCust++;
+      matchedIdxCust = dupChk;
+    }
+  }
+  if (matchCountCust > 1) {
+    return {
+      success: false,
+      status: "error",
+      code: "DUPLICATE_CUSTOMER_ID",
+      message: "Ditemukan ID pelanggan duplikat '" + id + "' di DATA PELANGGAN. Perbaiki duplikasi terlebih dahulu sebelum mengubah data."
+    };
+  }
+  for (var i = (matchedIdxCust >= 1 ? matchedIdxCust : customers.length); i <= matchedIdxCust; i++) {
+    if (i >= 1 && String(customers[i][0]).trim().toUpperCase() === targetUpperCust) {
       var row = i + 1;
       var before = {
         id: String(customers[i][0]),
@@ -2752,9 +3729,10 @@ function updateCustomerApi(data) {
           return { success: false, status: "error", message: "Nama pelanggan tidak boleh kosong." };
         }
       }
+      var maxMeterEdit = typeof MAX_METER_READING !== "undefined" ? MAX_METER_READING : 9999999;
       if (data.meterAwal !== undefined) {
-        if (data.meterAwal === null || String(data.meterAwal).trim() === "" || typeof data.meterAwal === "boolean" || typeof data.meterAwal === "object" || !isFinite(Number(data.meterAwal)) || Number(data.meterAwal) < 0) {
-          return { success: false, status: "error", message: "Meter awal harus berupa angka valid >= 0." };
+        if (data.meterAwal === null || String(data.meterAwal).trim() === "" || typeof data.meterAwal === "boolean" || typeof data.meterAwal === "object" || !isFinite(Number(data.meterAwal)) || Number(data.meterAwal) < 0 || Number(data.meterAwal) > maxMeterEdit) {
+          return { success: false, status: "error", message: "Meter awal harus berupa angka valid (0 - " + maxMeterEdit.toLocaleString("id-ID") + ")." };
         }
       }
       if (data.tunggakan !== undefined) {
@@ -2879,7 +3857,12 @@ function updateCustomerApi(data) {
             var mLaluVal = Number(mCalcVals[0]) || 0;
             var mKiniValCalc = Number(mCalcVals[1]) || 0;
             var mPakaiVal = Math.max(0, mKiniValCalc - mLaluVal);
-            var mTarifVal = Number(mCalcVals[3]) || Number(ambilSettings().settings.tarifDefault) || 0;
+            var rawTarifCell = mCalcVals[3];
+            var hasValidFrozenTarif = rawTarifCell !== "" && rawTarifCell !== null && rawTarifCell !== undefined &&
+              typeof rawTarifCell !== "boolean" && isFinite(Number(rawTarifCell)) && Number(rawTarifCell) >= 0;
+            var mTarifVal = hasValidFrozenTarif
+              ? Number(rawTarifCell)
+              : (Number(ambilSettings().settings.tarifDefault) || 0);
             var mBiayaVal = Math.round(mPakaiVal * mTarifVal);
             pastikanKalkulasiBarisMeter_(sheetInputUpd, inputTargetRow, mPakaiVal, mBiayaVal, Math.round(mBiayaVal + updatedTunggakanLalu));
           }
@@ -2915,17 +3898,26 @@ function syncDatabase(payload) {
 }
 
 function buildInputMeterSyncRow_(row, rec, defaultTarif, cleanPeriode, meterStatusMap, existingFotoMap) {
-  var meterLalu = Number(rec.meterLalu) || 0;
-  var meterKiniNum = (rec.meterKini !== undefined && rec.meterKini !== "") ? Number(rec.meterKini) : meterLalu;
-  var pemakaian = rec.pemakaian !== undefined ? Math.max(0, Number(rec.pemakaian) || 0) : Math.max(0, meterKiniNum - meterLalu);
-  var tarif = Number(rec.tarif) || defaultTarif;
-  var biayaAir = rec.biayaAir !== undefined ? Number(rec.biayaAir) : (pemakaian * tarif);
-  var tunggakanLaluNum = Number(rec.tunggakanLalu);
-  var tunggakanLalu = isFinite(tunggakanLaluNum) ? tunggakanLaluNum : 0;
-  var totalTagihan = rec.totalTagihan !== undefined ? Math.max(Number(rec.totalTagihan) || 0, biayaAir + tunggakanLalu) : (biayaAir + tunggakanLalu);
-  var terbayar = Number(rec.terbayar) || 0;
-  var sisaTagihan = rec.sisaTagihan !== undefined
-    ? Math.max(0, Number(rec.sisaTagihan) || 0)
+  var parseSyncFiniteOrFallback_ = function(rawVal, fallbackVal) {
+    if (rawVal === undefined || rawVal === null || typeof rawVal === "boolean") return fallbackVal;
+    if (typeof rawVal === "string" && rawVal.trim() === "") return fallbackVal;
+    var parsedVal = Number(rawVal);
+    return isFinite(parsedVal) ? parsedVal : fallbackVal;
+  };
+  var meterLalu = parseSyncFiniteOrFallback_(rec.meterLalu, 0);
+  var meterKiniNum = parseSyncFiniteOrFallback_(rec.meterKini, meterLalu);
+  var parsedPemakaian = parseSyncFiniteOrFallback_(rec.pemakaian, NaN);
+  var pemakaian = isFinite(parsedPemakaian) ? Math.max(0, parsedPemakaian) : Math.max(0, meterKiniNum - meterLalu);
+  var parsedTarif = parseSyncFiniteOrFallback_(rec.tarif, NaN);
+  var tarif = (isFinite(parsedTarif) && parsedTarif >= 0) ? parsedTarif : defaultTarif;
+  var biayaAir = parseSyncFiniteOrFallback_(rec.biayaAir, pemakaian * tarif);
+  var tunggakanLalu = parseSyncFiniteOrFallback_(rec.tunggakanLalu, 0);
+  var parsedTotalTagihan = parseSyncFiniteOrFallback_(rec.totalTagihan, NaN);
+  var totalTagihan = isFinite(parsedTotalTagihan) ? Math.max(parsedTotalTagihan, biayaAir + tunggakanLalu) : (biayaAir + tunggakanLalu);
+  var terbayar = parseSyncFiniteOrFallback_(rec.terbayar, 0);
+  var parsedSisa = parseSyncFiniteOrFallback_(rec.sisaTagihan, NaN);
+  var sisaTagihan = isFinite(parsedSisa)
+    ? Math.max(0, parsedSisa)
     : (String(rec.status || "").toUpperCase() === "LUNAS" ? 0 : Math.max(0, totalTagihan - terbayar));
 
   var meterKiniCell = (rec.isRecorded || meterKiniNum !== meterLalu) ? meterKiniNum : "";
@@ -2939,7 +3931,7 @@ function buildInputMeterSyncRow_(row, rec, defaultTarif, cleanPeriode, meterStat
   if (rawFoto.indexOf("data:image/") === 0 && typeof simpanFotoMeterKeDrive === "function") {
     var uploadedUrl = simpanFotoMeterKeDrive(rec.id, rec.nama, cleanPeriode, rawFoto);
     if (uploadedUrl) fotoUrlFinal = uploadedUrl;
-  } else if (/^drive:[A-Za-z0-9_-]{10,120}$/.test(rawFoto) || /^https?:\/\//i.test(rawFoto)) {
+  } else if (rawFoto && typeof extractDriveFileIdGas_ === "function" && extractDriveFileIdGas_(rawFoto)) {
     fotoUrlFinal = rawFoto;
   }
 
@@ -2980,6 +3972,14 @@ function sinkronkanSemuaDataDariApp(payload) {
   var customers = Array.isArray(req.customers) ? req.customers : [];
   var meterRecords = Array.isArray(req.meterRecords) ? req.meterRecords : [];
   var transactions = Array.isArray(req.transactions) ? req.transactions : [];
+  if (customers.length > MAX_SYNC_CUSTOMERS || meterRecords.length > MAX_SYNC_METERS || transactions.length > MAX_SYNC_TX) {
+    return {
+      success: false,
+      status: "error",
+      code: "SYNC_LIMIT_EXCEEDED",
+      message: "Jumlah data sinkronisasi melebihi batas aman server (maks " + MAX_SYNC_CUSTOMERS + " pelanggan/meter, " + MAX_SYNC_TX + " transaksi)."
+    };
+  }
   var settings = req.settings || {};
   var defaultTarif = Number(settings.tarifDefault) || 19000;
   var cleanPeriode = formatPeriodeSheet(settings.periodeAktif);
@@ -3295,13 +4295,16 @@ function sinkronkanSemuaDataDariApp(payload) {
   var counts = {
     customersAdded: 0,
     customersReplaced: 0,
+    customersSkipped: 0,
     metersAdded: 0,
     metersReplaced: 0,
     transactionsAdded: 0,
     transactionsSkipped: 0,
     settingsUpdated: 0
   };
+  var skippedCustomers = [];
   var skippedTransactions = [];
+  var addedCustKeys = {};
 
   if (mode === "append-missing") {
     if (sheetInput && String(sheetInput.getRange(1, 11).getValue() || "").trim() === "") {
@@ -3351,14 +4354,45 @@ function sinkronkanSemuaDataDariApp(payload) {
         }
       }
       var newCustRows = [];
+      var maxMeterSync = typeof MAX_METER_READING !== "undefined" ? MAX_METER_READING : 9999999;
       for (var cj = 0; cj < customers.length; cj++) {
         var c = customers[cj];
         var cKey = String((c && c.id) || "").trim().toUpperCase();
         if (!cKey || existingCustIds[cKey]) continue;
+        var cNamaClean = String((c && c.nama) || "").trim();
+        if (!cNamaClean) {
+          counts.customersSkipped++;
+          if (skippedCustomers.length < 50) {
+            skippedCustomers.push({ id: String(c.id).trim(), reason: "EMPTY_NAME" });
+          }
+          continue;
+        }
+        var cMeterRaw = c.meterAwal;
+        var cMeterVal = (cMeterRaw === undefined || cMeterRaw === null || String(cMeterRaw).trim() === "")
+          ? 0
+          : parseStrictNumberInput_(cMeterRaw);
+        if (!isFinite(cMeterVal) || cMeterVal < 0 || cMeterVal > maxMeterSync) {
+          counts.customersSkipped++;
+          if (skippedCustomers.length < 50) {
+            skippedCustomers.push({ id: String(c.id).trim(), reason: "INVALID_METER_AWAL", value: String(cMeterRaw) });
+          }
+          continue;
+        }
+        var cTunggakanRaw = c.tunggakan;
+        var cTunggakanVal = (cTunggakanRaw === undefined || cTunggakanRaw === null || String(cTunggakanRaw).trim() === "")
+          ? 0
+          : parseStrictNumberInput_(cTunggakanRaw);
+        if (!isFinite(cTunggakanVal) || cTunggakanVal < 0) {
+          counts.customersSkipped++;
+          if (skippedCustomers.length < 50) {
+            skippedCustomers.push({ id: String(c.id).trim(), reason: "INVALID_TUNGGAKAN", value: String(cTunggakanRaw) });
+          }
+          continue;
+        }
         existingCustIds[cKey] = true;
-        var tunggakanVal = Math.max(0, Number(c.tunggakan) || 0);
-        var cStatusFinal = tunggakanVal > 0 ? "BELUM LUNAS" : "LUNAS";
-        newCustRows.push([safeCell_(String(c.id).trim()), safeCell_(String(c.nama || "").trim()), Number(c.meterAwal) || 0, tunggakanVal, cStatusFinal]);
+        addedCustKeys[cKey] = true;
+        var cStatusFinal = cTunggakanVal > 0 ? "BELUM LUNAS" : "LUNAS";
+        newCustRows.push([safeCell_(String(c.id).trim()), safeCell_(cNamaClean), cMeterVal, cTunggakanVal, cStatusFinal]);
       }
       if (newCustRows.length > 0) {
         var cStart = sheetPelanggan.getLastRow() + 1;
@@ -3445,8 +4479,9 @@ function sinkronkanSemuaDataDariApp(payload) {
           }
           continue;
         }
-        var rawBayar = Number(t.jumlahBayar);
-        if (!isFinite(rawBayar) || rawBayar < 0 || Math.floor(rawBayar) !== rawBayar) {
+        var rawBayar = parseStrictNumberInput_(t.jumlahBayar);
+        var isRegularPaymentMethod = cleanM === "Tunai" || cleanM === "Transfer";
+        if (!isFinite(rawBayar) || rawBayar < 0 || Math.floor(rawBayar) !== rawBayar || (isRegularPaymentMethod && rawBayar <= 0)) {
           counts.transactionsSkipped++;
           if (skippedTransactions.length < 50) {
             skippedTransactions.push({ noTransaksi: noTrx, reason: "INVALID_AMOUNT", value: String(t.jumlahBayar) });
@@ -3495,7 +4530,7 @@ function sinkronkanSemuaDataDariApp(payload) {
         var isSameActivePeriodSync = Boolean(serverMonthKeySync && txMonthKeySync && txMonthKeySync === serverMonthKeySync);
         if (isSameActivePeriodSync && cleanM !== "DIBATALKAN" && cleanM !== "PENYESUAIAN" && cleanM !== "REVISI METER" && cleanM !== "REVISI PEMBAYARAN" && bayarVal > 0) {
           var txCustKeySync = String(t.idPelanggan || "").trim().toUpperCase();
-          if (txCustKeySync && preExistingCustKeys[txCustKeySync]) {
+          if (txCustKeySync && (preExistingCustKeys[txCustKeySync] || addedCustKeys[txCustKeySync])) {
             activePaymentsByCustKey[txCustKeySync] = (activePaymentsByCustKey[txCustKeySync] || 0) + bayarVal;
           }
         }
@@ -3782,8 +4817,11 @@ function sinkronkanSemuaDataDariApp(payload) {
   }
 
   SpreadsheetApp.flush();
-  var skippedNotice = counts.transactionsSkipped > 0
-    ? " (" + counts.transactionsSkipped + " transaksi dilewati karena tidak valid)"
+  var skippedParts = [];
+  if (counts.customersSkipped > 0) skippedParts.push(counts.customersSkipped + " pelanggan dilewati");
+  if (counts.transactionsSkipped > 0) skippedParts.push(counts.transactionsSkipped + " transaksi dilewati");
+  var skippedNotice = skippedParts.length > 0
+    ? " (" + skippedParts.join(", ") + " karena tidak valid)"
     : "";
   var msg = mode === "append-missing"
     ? "Sinkronisasi tambah data baru selesai: +" +
@@ -3791,6 +4829,9 @@ function sinkronkanSemuaDataDariApp(payload) {
     : "Sinkronisasi ganti data master selesai (backup: " + backupName + "): " +
       counts.customersReplaced + " pelanggan dan " + counts.metersReplaced + " meter diperbarui. Riwayat pembayaran tidak diubah.";
   var syncAuditMeta = backupName ? { backupName: backupName } : { mode: mode, backupSkipped: true };
+  if (counts.customersSkipped > 0) {
+    syncAuditMeta.customersSkipped = counts.customersSkipped;
+  }
   if (counts.transactionsSkipped > 0) {
     syncAuditMeta.transactionsSkipped = counts.transactionsSkipped;
   }
@@ -3799,6 +4840,7 @@ function sinkronkanSemuaDataDariApp(payload) {
     mode: mode,
     backupName: backupName,
     counts: counts,
+    skippedCustomers: skippedCustomers,
     skippedTransactions: skippedTransactions,
     periodeAktif: cleanPeriode,
     message: msg,
@@ -3896,11 +4938,17 @@ function bersihkanBackupDriveLama_(maxKeepRecent, dailyRetentionDays) {
     return a.name < b.name ? 1 : (a.name > b.name ? -1 : 0);
   };
 
+  var trashFailures = 0;
   var pruneSimple = function(list, maxKeep) {
     if (list.length <= maxKeep) return;
     list.sort(sortNewestFirst);
     for (var idx = maxKeep; idx < list.length; idx++) {
-      try { list[idx].file.setTrashed(true); } catch (errTrashSimple) {}
+      try {
+        list[idx].file.setTrashed(true);
+      } catch (errTrashSimple) {
+        trashFailures++;
+        console.error("Gagal membuang backup lama '" + list[idx].name + "': " + errTrashSimple);
+      }
     }
   };
 
@@ -3922,13 +4970,19 @@ function bersihkanBackupDriveLama_(maxKeepRecent, dailyRetentionDays) {
       }
       try {
         b.file.setTrashed(true);
-      } catch (errTrash) {}
+      } catch (errTrash) {
+        trashFailures++;
+        console.error("Gagal membuang backup manual lama '" + b.name + "': " + errTrash);
+      }
     }
   }
 
   pruneSimple(groups.harian, keepHarian);
   pruneSimple(groups.tutup, keepTutupPeriode);
   pruneSimple(groups.ops, keepOps);
+  if (trashFailures > 0) {
+    console.error("Peringatan pembersihan backup Drive: " + trashFailures + " file gagal dibuang.");
+  }
 }
 
 function bersihkanSheetUsersPadaBackup_(backupFile) {
@@ -3938,12 +4992,20 @@ function bersihkanSheetUsersPadaBackup_(backupFile) {
   if (!sheetUsers) return;
   var lastRow = sheetUsers.getLastRow();
   if (lastRow >= 2) {
+    var count = lastRow - 1;
     var redactedValues = [];
-    for (var r = 2; r <= lastRow; r++) {
+    for (var r = 0; r < count; r++) {
       redactedValues.push(["[REDACTED]"]);
     }
-    sheetUsers.getRange(2, 3, redactedValues.length, 1).setValues(redactedValues);
+    sheetUsers.getRange(2, 3, count, 1).setValues(redactedValues);
     SpreadsheetApp.flush();
+    // DR-005: verifikasi ulang seluruh kolom password benar-benar ter-redaksi.
+    var verifiedValues = sheetUsers.getRange(2, 3, count, 1).getValues();
+    for (var vr = 0; vr < verifiedValues.length; vr++) {
+      if (String(verifiedValues[vr][0] || "") !== "[REDACTED]") {
+        throw new Error("Verifikasi redaksi password backup gagal pada baris USERS " + (vr + 2) + ".");
+      }
+    }
   }
 }
 
@@ -4256,6 +5318,12 @@ function ambilDataPelanggan() {
   return { status: "success", customers: customers };
 }
 
+function parseStrictRoleGas_(roleRaw) {
+  var r = String(roleRaw === undefined || roleRaw === null ? "" : roleRaw).trim().toLowerCase();
+  if (r === "admin" || r === "petugas" || r === "pencatat") return r;
+  return null;
+}
+
 function normalizeRoleGas_(roleRaw) {
   var r = String(roleRaw || "").trim().toLowerCase();
   if (r === "admin") return "admin";
@@ -4557,8 +5625,35 @@ function submitRevisionRequestApi_(data, session) {
   }
 
   var dataLama = serverDataLama || stripDataImages_(safeParseJsonObj_(data && data.dataLama));
-  var dataBaru = stripDataImages_(safeParseJsonObj_(data && data.dataBaru));
+  var rawDataBaru = safeParseJsonObj_(data && data.dataBaru);
+  var dataBaru = stripDataImages_(rawDataBaru);
   if (tipe === "REVISI_METER") {
+    // F-06: Kontrak eksplisit — bandingkan fotoUrl dan fotoMeter secara independen terhadap foto lama
+    var hasRawFotoUrl = rawDataBaru && Object.prototype.hasOwnProperty.call(rawDataBaru, "fotoUrl") && rawDataBaru.fotoUrl !== undefined;
+    var hasRawFotoMeter = rawDataBaru && Object.prototype.hasOwnProperty.call(rawDataBaru, "fotoMeter") && rawDataBaru.fotoMeter !== undefined;
+    var oldFotoVal = String(dataLama.fotoUrl || dataLama.fotoMeter || "").trim();
+    var fotoUrlChanged = false;
+    var fotoMeterChanged = false;
+    if (hasRawFotoUrl) {
+      var rawFotoUrlField = rawDataBaru.fotoUrl;
+      fotoUrlChanged = (rawFotoUrlField !== null && typeof rawFotoUrlField !== "string")
+        ? true
+        : String(rawFotoUrlField === null ? "" : rawFotoUrlField).trim() !== oldFotoVal;
+    }
+    if (hasRawFotoMeter) {
+      var rawFotoMeterField = rawDataBaru.fotoMeter;
+      fotoMeterChanged = (rawFotoMeterField !== null && typeof rawFotoMeterField !== "string")
+        ? true
+        : String(rawFotoMeterField === null ? "" : rawFotoMeterField).trim() !== oldFotoVal;
+    }
+    if (fotoUrlChanged || fotoMeterChanged) {
+      return {
+        success: false,
+        status: "error",
+        code: "PHOTO_REVISION_UNSUPPORTED",
+        message: "Perubahan foto meter belum didukung melalui jalur pengajuan revisi; ubah foto langsung melalui Admin."
+      };
+    }
     var reqMeterLalu = dataBaru.meterLalu !== undefined && dataBaru.meterLalu !== "" && dataBaru.meterLalu !== null
       ? Number(dataBaru.meterLalu)
       : Number(dataLama.meterLalu);
@@ -4574,7 +5669,7 @@ function submitRevisionRequestApi_(data, session) {
     }
     var oldMeterLalu = dataLama.meterLalu !== undefined && dataLama.meterLalu !== "" ? Number(dataLama.meterLalu) : NaN;
     var oldMeterKini = dataLama.meterKini !== undefined && dataLama.meterKini !== "" ? Number(dataLama.meterKini) : NaN;
-    var sameFoto = String(dataBaru.fotoUrl || dataBaru.fotoMeter || "").trim() === String(dataLama.fotoUrl || dataLama.fotoMeter || "").trim();
+    var sameFoto = !fotoUrlChanged && !fotoMeterChanged;
     if (isFinite(oldMeterLalu) && isFinite(oldMeterKini) && reqMeterLalu === oldMeterLalu && reqMeterKini === oldMeterKini && sameFoto) {
       return { success: false, status: "error", message: "Data baru identik dengan data lama. Tidak ada perubahan untuk diajukan." };
     }
@@ -4610,6 +5705,18 @@ function submitRevisionRequestApi_(data, session) {
       var eTarget = String(existingRows[i][3] || "").trim().toUpperCase();
       var eStatus = String(existingRows[i][12] || "").trim().toUpperCase();
       if (requestedId && eId && eId === requestedId) {
+        var existingPemohonUser = String(existingRows[i][9] || "").trim().toLowerCase();
+        var reqPemohonUser = String((session && session.username) || "").trim().toLowerCase();
+        var sameOwner = Boolean(reqPemohonUser && existingPemohonUser === reqPemohonUser);
+        var sameScope = eTipe === tipe && eTarget === targetUpper;
+        if (!sameOwner || !sameScope) {
+          return {
+            success: false,
+            status: "error",
+            code: "SUBMISSION_ID_CONFLICT",
+            message: "ID pengajuan sudah digunakan."
+          };
+        }
         return {
           success: true,
           status: "success",
@@ -4784,7 +5891,8 @@ function approveRevisionRequestApi_(data, session) {
       execRes = batalCatatMeter(existingObj.targetId, combinedReason, {
         periode: existingObj.periode || undefined,
         expectedMeterKini: expectedResetKini,
-        actionId: idAjuan
+        actionId: idAjuan,
+        petugas: adminName
       });
     } else if (existingObj.tipe === "REVISI_BAYAR") {
       var oldDataRevPay = existingObj.dataLama || {};
@@ -5055,6 +6163,93 @@ function ambilTransaksiPerBulan(periodeFilter, session) {
 var ALL_DATA_CACHE_PREFIX = "AIR_ALL_DATA_V3_";
 var ALL_DATA_CACHE_TTL = 60; // Simpan cache selama 60 detik
 
+var DATA_WRITE_SEQ_PROP_KEY = "AIR_DATA_WRITE_SEQ";
+var DATA_WRITE_TS_PROP_KEY = "AIR_DATA_WRITE_TS";
+var DATA_WRITE_STALE_MS = 390000; // 6,5 menit (melampaui batas eksekusi 6 menit Google Apps Script)
+
+function getDataWriteSeqState_() {
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var rawSeq = props.getProperty(DATA_WRITE_SEQ_PROP_KEY);
+    var rawTs = props.getProperty(DATA_WRITE_TS_PROP_KEY);
+    var parsedSeq = parseInt(rawSeq, 10);
+    var seq = (isFinite(parsedSeq) && parsedSeq >= 0) ? parsedSeq : 0;
+    var startedAt = parseInt(rawTs, 10);
+    if (!isFinite(startedAt) || startedAt < 0) startedAt = 0;
+    var isOdd = (seq % 2) === 1;
+    var isStale = isOdd && startedAt > 0 && (Date.now() - startedAt > DATA_WRITE_STALE_MS);
+    return {
+      seq: seq,
+      startedAt: startedAt,
+      inProgress: isOdd && !isStale,
+      stale: isStale,
+      error: false
+    };
+  } catch (e) {
+    console.error("Gagal membaca status seqlock ScriptProperties: " + e);
+    // Fail-closed: anggap snapshot tidak stabil bila ScriptProperties gagal dibaca
+    return { seq: -1, startedAt: 0, inProgress: true, stale: false, error: true };
+  }
+}
+
+function beginDataMutation_() {
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var state = getDataWriteSeqState_();
+    if (state.error) {
+      console.error("Gagal menandai awal mutasi seqlock: status sebelumnya tidak dapat dibaca.");
+      return -1;
+    }
+    var prevWasOdd = (state.seq % 2) === 1;
+    var prevStartedAt = state.startedAt;
+    var baseEven = prevWasOdd ? state.seq + 1 : state.seq;
+    var oddSeq = baseEven + 1;
+    // Tulis timestamp terlebih dulu agar pembaca yang melihat seq ganjil selalu memiliki ts yang valid
+    props.setProperty(DATA_WRITE_TS_PROP_KEY, String(Date.now()));
+    try {
+      props.setProperty(DATA_WRITE_SEQ_PROP_KEY, String(oddSeq));
+    } catch (eSeq) {
+      try {
+        if (prevWasOdd && prevStartedAt > 0) {
+          // F-02-R1: pulihkan timestamp lama bila sequence sebelumnya masih ganjil/stale
+          // agar status tidak berubah menjadi startedAt=0 (inProgress permanen).
+          props.setProperty(DATA_WRITE_TS_PROP_KEY, String(prevStartedAt));
+        } else if (!prevWasOdd) {
+          props.deleteProperty(DATA_WRITE_TS_PROP_KEY);
+        }
+      } catch (eCleanTs) {}
+      throw eSeq;
+    }
+    return oddSeq;
+  } catch (e) {
+    console.error("Gagal menandai awal mutasi seqlock: " + e);
+    return -1;
+  }
+}
+
+function endDataMutation_(oddSeq) {
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var targetEven;
+    if (typeof oddSeq === "number" && oddSeq >= 1 && oddSeq % 2 === 1) {
+      targetEven = oddSeq + 1;
+    } else {
+      var st = getDataWriteSeqState_();
+      if (st.error) {
+        console.error("Gagal menutup penanda mutasi seqlock: status tidak dapat dibaca.");
+        return -1;
+      }
+      targetEven = (st.seq % 2 === 1) ? st.seq + 1 : st.seq;
+    }
+    props.setProperty(DATA_WRITE_SEQ_PROP_KEY, String(targetEven));
+    props.deleteProperty(DATA_WRITE_TS_PROP_KEY);
+    return targetEven;
+  } catch (e) {
+    console.error("Gagal menutup penanda mutasi seqlock: " + e);
+    return -1;
+  }
+}
+
 function getDataVersion_() {
   try {
     var raw = PropertiesService.getScriptProperties().getProperty(DATA_VERSION_PROP_KEY);
@@ -5306,12 +6501,22 @@ function ambilArchivedReports_(ss, settings, allTransactions) {
         var hasValidMKini = mKiniRaw !== "" && mKiniRaw !== null && mKiniRaw !== undefined && isFinite(Number(mKiniRaw));
         var isRecorded = hasValidMKini && Number(mKiniRaw) >= mLalu;
         var mKini = hasValidMKini ? Number(mKiniRaw) : mLalu;
-        var mPemakaian = Number(mRows[m][4]) || Math.max(0, mKini - mLalu);
-        var mTarif = Number(mRows[m][5]) || fallbackTarif;
+        var parseArchiveNumOrFallback_ = function(rawVal, fallbackVal) {
+          if (rawVal === "" || rawVal === null || rawVal === undefined || typeof rawVal === "boolean") {
+            return fallbackVal;
+          }
+          if (typeof rawVal === "string" && rawVal.trim() === "") {
+            return fallbackVal;
+          }
+          var parsedVal = Number(rawVal);
+          return isFinite(parsedVal) ? parsedVal : fallbackVal;
+        };
+        var mPemakaian = parseArchiveNumOrFallback_(mRows[m][4], Math.max(0, mKini - mLalu));
+        var mTarif = parseArchiveNumOrFallback_(mRows[m][5], fallbackTarif);
         if (!detectedTarif && mTarif > 0) detectedTarif = mTarif;
-        var mBiayaAir = Number(mRows[m][6]) || (mPemakaian * mTarif);
-        var mTunggakanLalu = Number(mRows[m][7]) || 0;
-        var mTotalTagihan = Number(mRows[m][8]) || (mBiayaAir + mTunggakanLalu);
+        var mBiayaAir = parseArchiveNumOrFallback_(mRows[m][6], mPemakaian * mTarif);
+        var mTunggakanLalu = parseArchiveNumOrFallback_(mRows[m][7], 0);
+        var mTotalTagihan = parseArchiveNumOrFallback_(mRows[m][8], mBiayaAir + mTunggakanLalu);
         var mStatusRaw = String(mRows[m][9] || "").trim().toUpperCase();
         var mFotoUrl = String(mRows[m][10] || "").trim();
         var matchedCust = archCustMap[mIdUpper];
@@ -5454,7 +6659,7 @@ function finalizeAllDataForSession_(payloadResult, session) {
       var method = String(t.metode || "").toUpperCase();
       return !t.isCancelled && method !== "REVISI METER" && method !== "REVISI PEMBAYARAN";
     }).length;
-    return {
+    var nonAdminOut = {
       status: payloadResult.status,
       apiVersion: payloadResult.apiVersion,
       dataVersion: payloadResult.dataVersion,
@@ -5472,8 +6677,12 @@ function finalizeAllDataForSession_(payloadResult, session) {
       hasOlderHistory: false,
       includeAllHistory: false
     };
+    if (payloadResult.snapshotUnstable) {
+      nonAdminOut.snapshotUnstable = true;
+    }
+    return nonAdminOut;
   }
-  return {
+  var adminOut = {
     status: payloadResult.status,
     apiVersion: payloadResult.apiVersion,
     dataVersion: payloadResult.dataVersion,
@@ -5486,6 +6695,10 @@ function finalizeAllDataForSession_(payloadResult, session) {
     hasOlderHistory: payloadResult.hasOlderHistory === true,
     includeAllHistory: payloadResult.includeAllHistory === true
   };
+  if (payloadResult.snapshotUnstable) {
+    adminOut.snapshotUnstable = true;
+  }
+  return adminOut;
 }
 
 function ambilSemuaData(periodeFilter, session, includeAllHistory, _retryAttempt) {
@@ -5493,14 +6706,25 @@ function ambilSemuaData(periodeFilter, session, includeAllHistory, _retryAttempt
   var isNonAdmin = isPetugasSession_(session) || isPencatatSession_(session);
   var effectiveFilter = isNonAdmin ? "" : periodeFilter;
   var effectiveIncludeAll = !isNonAdmin && includeAllHistory === true;
+  var startWriteState = getDataWriteSeqState_();
   var startVersion = getDataVersion_();
   var cacheKey = getAllDataCacheKey_(effectiveFilter, effectiveIncludeAll, startVersion);
-  try {
-    var cachedJson = readChunkedAllDataCache_(CacheService.getScriptCache(), cacheKey);
-    if (cachedJson) {
-      return finalizeAllDataForSession_(JSON.parse(cachedJson), session);
+  if (!startWriteState.inProgress && !startWriteState.error) {
+    try {
+      var cachedJson = readChunkedAllDataCache_(CacheService.getScriptCache(), cacheKey);
+      if (cachedJson) {
+        var checkWriteAfterCache = getDataWriteSeqState_();
+        if (!checkWriteAfterCache.error && !checkWriteAfterCache.inProgress && checkWriteAfterCache.seq === startWriteState.seq) {
+          return finalizeAllDataForSession_(JSON.parse(cachedJson), session);
+        }
+      }
+    } catch (e) {}
+  } else if (retryAttempt < 2) {
+    if (typeof Utilities !== "undefined" && typeof Utilities.sleep === "function") {
+      try { Utilities.sleep(150); } catch (eSleep) {}
     }
-  } catch (e) {}
+    return ambilSemuaData(periodeFilter, session, includeAllHistory, retryAttempt + 1);
+  }
 
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var settings = ambilSettings().settings;
@@ -5621,9 +6845,31 @@ function ambilSemuaData(periodeFilter, session, includeAllHistory, _retryAttempt
   
   var revisionRequests = ambilPengajuanRevisi_(ss);
 
+  var endWriteState = getDataWriteSeqState_();
   var endVersion = getDataVersion_();
-  if (endVersion !== startVersion && retryAttempt < 1) {
+  var snapshotUnstable = (
+    startWriteState.error ||
+    endWriteState.error ||
+    startWriteState.inProgress ||
+    endWriteState.inProgress ||
+    endWriteState.seq !== startWriteState.seq ||
+    endVersion !== startVersion
+  );
+  if (snapshotUnstable && retryAttempt < 2) {
+    if ((endWriteState.inProgress || endWriteState.error) && typeof Utilities !== "undefined" && typeof Utilities.sleep === "function") {
+      try { Utilities.sleep(150); } catch (eSleepEnd) {}
+    }
     return ambilSemuaData(periodeFilter, session, includeAllHistory, retryAttempt + 1);
+  }
+
+  if (snapshotUnstable) {
+    return {
+      success: false,
+      status: "error",
+      retryable: true,
+      code: "SNAPSHOT_UNSTABLE",
+      message: "Data server sedang berubah dan belum dapat dibaca secara konsisten. Silakan coba lagi."
+    };
   }
 
   var payloadResult = {
@@ -5645,12 +6891,10 @@ function ambilSemuaData(periodeFilter, session, includeAllHistory, _retryAttempt
     includeAllHistory: effectiveIncludeAll
   };
 
-  if (endVersion === startVersion) {
-    try {
-      var serialized = JSON.stringify(payloadResult);
-      writeChunkedAllDataCache_(CacheService.getScriptCache(), cacheKey, serialized, ALL_DATA_CACHE_TTL);
-    } catch (e) {}
-  }
+  try {
+    var serialized = JSON.stringify(payloadResult);
+    writeChunkedAllDataCache_(CacheService.getScriptCache(), cacheKey, serialized, ALL_DATA_CACHE_TTL);
+  } catch (e) {}
 
   return finalizeAllDataForSession_(payloadResult, session);
 }
@@ -5664,13 +6908,14 @@ function ambilAuditLogsApi_(data) {
       status: "success",
       logs: [],
       totalCount: 0,
+      offset: 0,
+      hasMore: false,
       availableActions: []
     };
   }
 
   var lastRow = sheet.getLastRow();
   var colCount = Math.min(11, sheet.getMaxColumns());
-  var rows = sheet.getRange(2, 1, lastRow - 1, colCount).getValues();
 
   var cleanCell = function(val) {
     return String(val || "").replace(/^'/, "");
@@ -5680,67 +6925,79 @@ function ambilAuditLogsApi_(data) {
   var filterEntityType = String((data && data.entityType) || "").trim().toLowerCase();
   var search = String((data && data.search) || "").trim().toLowerCase();
   var limit = Math.min(500, Math.max(20, Number(data && data.limit) || 250));
+  var offset = Math.max(0, Math.floor(Number(data && data.offset) || 0));
 
   var actionSet = {};
-  var matchedLogs = [];
+  var matchedCount = 0;
+  var pageLogs = [];
+  var CHUNK_ROWS = 500;
 
-  for (var i = rows.length - 1; i >= 0; i--) {
-    var row = rows[i];
-    var timestamp = formatTanggalSheet(row[0]);
-    var requestId = cleanCell(row[1]);
-    var username = cleanCell(row[2]);
-    var role = cleanCell(row[3]);
-    var aksi = cleanCell(row[4]);
-    var entityType = cleanCell(row[5]);
-    var entityId = cleanCell(row[6]);
-    var sebelum = cleanCell(row[7]);
-    var sesudah = cleanCell(row[8]);
-    var alasan = cleanCell(row[9]);
-    var meta = cleanCell(row[10]);
+  // AUDIT-PERF-001: baca secara bertahap dari baris terbaru untuk menekan puncak memori tanpa mengubah kontrak paginasi.
+  for (var endRow = lastRow; endRow >= 2; endRow -= CHUNK_ROWS) {
+    var startRow = Math.max(2, endRow - CHUNK_ROWS + 1);
+    var numRows = endRow - startRow + 1;
+    var rows = sheet.getRange(startRow, 1, numRows, colCount).getValues();
+    for (var i = rows.length - 1; i >= 0; i--) {
+      var row = rows[i];
+      var timestamp = formatTanggalSheet(row[0]);
+      var requestId = cleanCell(row[1]);
+      var username = cleanCell(row[2]);
+      var role = cleanCell(row[3]);
+      var aksi = cleanCell(row[4]);
+      var entityType = cleanCell(row[5]);
+      var entityId = cleanCell(row[6]);
+      var sebelum = cleanCell(row[7]);
+      var sesudah = cleanCell(row[8]);
+      var alasan = cleanCell(row[9]);
+      var meta = cleanCell(row[10]);
 
-    if (!timestamp && !requestId && !username && !aksi) continue;
+      if (!timestamp && !requestId && !username && !aksi) continue;
 
-    if (aksi) {
-      actionSet[aksi] = true;
-    }
+      if (aksi) {
+        actionSet[aksi] = true;
+      }
 
-    if (filterAksi && filterAksi !== "all" && aksi.toLowerCase() !== filterAksi) {
-      continue;
-    }
-    if (filterEntityType && filterEntityType !== "all" && entityType.toLowerCase() !== filterEntityType) {
-      continue;
-    }
-    if (search) {
-      var haystack = (
-        timestamp + " " +
-        requestId + " " +
-        username + " " +
-        aksi + " " +
-        entityType + " " +
-        entityId + " " +
-        alasan + " " +
-        sebelum + " " +
-        sesudah + " " +
-        meta
-      ).toLowerCase();
-      if (haystack.indexOf(search) === -1) {
+      if (filterAksi && filterAksi !== "all" && aksi.toLowerCase() !== filterAksi) {
         continue;
       }
-    }
+      if (filterEntityType && filterEntityType !== "all" && entityType.toLowerCase() !== filterEntityType) {
+        continue;
+      }
+      if (search) {
+        var haystack = (
+          timestamp + " " +
+          requestId + " " +
+          username + " " +
+          aksi + " " +
+          entityType + " " +
+          entityId + " " +
+          alasan + " " +
+          sebelum + " " +
+          sesudah + " " +
+          meta
+        ).toLowerCase();
+        if (haystack.indexOf(search) === -1) {
+          continue;
+        }
+      }
 
-    matchedLogs.push({
-      timestamp: timestamp,
-      requestId: requestId,
-      username: username,
-      role: role,
-      aksi: aksi,
-      entityType: entityType,
-      entityId: entityId,
-      sebelum: sebelum,
-      sesudah: sesudah,
-      alasan: alasan,
-      meta: meta
-    });
+      if (matchedCount >= offset && pageLogs.length < limit) {
+        pageLogs.push({
+          timestamp: timestamp,
+          requestId: requestId,
+          username: username,
+          role: role,
+          aksi: aksi,
+          entityType: entityType,
+          entityId: entityId,
+          sebelum: sebelum,
+          sesudah: sesudah,
+          alasan: alasan,
+          meta: meta
+        });
+      }
+      matchedCount++;
+    }
   }
 
   var availableActions = Object.keys(actionSet).sort();
@@ -5748,22 +7005,34 @@ function ambilAuditLogsApi_(data) {
   return {
     success: true,
     status: "success",
-    logs: matchedLogs.slice(0, limit),
-    totalCount: matchedLogs.length,
+    logs: pageLogs,
+    totalCount: matchedCount,
+    offset: offset,
+    hasMore: offset + pageLogs.length < matchedCount,
     availableActions: availableActions
   };
 }
 
 function onEdit(e) {
   var lock = LockService.getScriptLock();
-  if (!lock.tryLock(3000)) return;
+  var hasLock = false;
+  try {
+    hasLock = lock.tryLock(3000);
+  } catch (errLock) {}
+  // SYNC-002: jangan menjalankan invalidasi cache & increment dataVersion non-atomik bila lock gagal diperoleh.
+  if (!hasLock) {
+    console.warn("onEdit melewati invalidasi cache/dataVersion karena ScriptLock sedang sibuk.");
+    return;
+  }
   try {
     clearAllDataCache_();
     try {
       naikkanDataVersion_();
-    } catch (errVer) {}
+    } catch (errVer) {
+      console.error("Gagal menaikkan dataVersion saat onEdit: " + errVer);
+    }
   } finally {
-    lock.releaseLock();
+    try { lock.releaseLock(); } catch (errRel) {}
   }
 }
 
@@ -5819,7 +7088,7 @@ function resetPasswordAdminDarurat(usernameInput, passwordBaruInput) {
     sheetUsers.getRange(foundRow, 3).setNumberFormat("@").setValue(hashedPass);
     SpreadsheetApp.flush();
 
-    revokeSessionsForUsername(foundUser);
+    var emergencyRevokeRes = revokeSessionsForUsername(foundUser);
     clearUserActivityCache_(foundUser);
     clearUserRoleCache_(foundUser);
 
@@ -5843,10 +7112,20 @@ function resetPasswordAdminDarurat(usernameInput, passwordBaruInput) {
       meta: { source: "apps-script-editor" }
     });
 
-    return {
+    var emergencyResp = {
       success: true,
-      message: "Password Admin '" + foundUser + "' berhasil direset. Seluruh sesi lama telah dicabut."
+      message: (emergencyRevokeRes && !emergencyRevokeRes.ok)
+        ? "Password Admin '" + foundUser + "' berhasil direset, tetapi pencabutan sebagian sesi lama belum tuntas."
+        : "Password Admin '" + foundUser + "' berhasil direset. Seluruh sesi lama telah dicabut."
     };
+    if (emergencyRevokeRes && !emergencyRevokeRes.ok) {
+      emergencyResp.sessionRevocationFailed = true;
+      emergencyResp.revocationErrors = emergencyRevokeRes.errors;
+      emergencyResp.sessionRevocationWarning = emergencyRevokeRes.authVersion < 0
+        ? "authVersion dan pembersihan sesi lama gagal dipastikan."
+        : "authVersion telah dinaikkan, tetapi sebagian pembersihan cache/properti sesi gagal.";
+    }
+    return emergencyResp;
   } finally {
     if (hasLock) {
       try { lock.releaseLock(); } catch (eRel) {}

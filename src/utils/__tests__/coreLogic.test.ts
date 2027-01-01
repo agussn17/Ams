@@ -1,8 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { extractDriveFileId, formatPeriode, formatTanggal, isSafeMeterPhotoRef, isValidGasWebAppUrl, sanitizeSpreadsheetFormulaValue } from '../formatters';
+import { extractDriveFileId, formatPeriode, formatTanggal, generateWhatsAppMessage, isFrozenMeterTarif, isSafeImageSrc, isSafeMeterPhotoRef, isValidGasWebAppUrl, resolveMeterTarif, sanitizeSpreadsheetFormulaValue } from '../formatters';
+import { generateSetupGsCode } from '../appsScriptCode';
 import { hashPasswordLocal, hashPasswordSha256, normalizeUserRole, validateNewPassword, verifyLocalUserPassword } from '../auth';
 import { parseCashReconciliationInput, summarizeCashBreakdown } from '../../components/modals/CashReconciliationModal';
 import { periodNameToKey, reconstructReportForMonthKey, shiftMonthKey } from '../periodReports';
+import { buildAllPeriodsSummaryRows, buildTemplatePembayaranRows } from '../sheetGenerator';
+import { isReconstructedSubtitle, resolvePrintRemainingBalance } from '../../components/modals/ReportPrintModal';
+import { collectPaymentRevisionEntries, getMeterRevisionTypeMeta } from '../../components/modals/RevisionLogModal';
+import { validateCustomerFormInput } from '../../components/views/DataPelangganView';
+import { resolveReceiptMeterContext } from '../../components/views/RiwayatPembayaranView';
+import { validateMeterReadingInput } from '../../components/views/InputMeterView';
+import { validatePaymentAmount } from '../../components/views/PembayaranView';
+import { validateSystemSettingsInput } from '../../components/views/SettingView';
 import {
   classifyOfflineOwner,
   clearOfflineDeadLetters,
@@ -146,6 +155,24 @@ describe('auth', () => {
 
     const userWithPlaintext: AppUser = { ...baseUser, passwordHash: 'RahasiaPBKDF2!' };
     expect(await verifyLocalUserPassword('RahasiaPBKDF2!', userWithPlaintext)).toBe(false);
+  });
+
+  it('hashPasswordLocal rejects instead of falling back to unsalted SHA-256 when Web Crypto is unavailable', async () => {
+    const origCrypto = globalThis.crypto;
+    Object.defineProperty(globalThis, 'crypto', {
+      value: undefined,
+      configurable: true,
+      writable: true
+    });
+    try {
+      await expect(hashPasswordLocal('RahasiaTanpaCrypto!')).rejects.toThrow(/Web Crypto/i);
+    } finally {
+      Object.defineProperty(globalThis, 'crypto', {
+        value: origCrypto,
+        configurable: true,
+        writable: true
+      });
+    }
   });
 
   it('validateNewPassword rejects short passwords and username matches', () => {
@@ -1225,6 +1252,13 @@ describe('bulkParser', () => {
     expect(replaceRes.parsed).toEqual([
       { id: 'A001', nama: 'Rina', meterAwal: 10, tunggakan: 0, status: 'LUNAS' }
     ]);
+  });
+
+  it('rejects meterAwal exceeding 9.999.999 matching server MAX_METER_READING', () => {
+    const res = parseBulkCustomersText('P900 | Terlalu Besar | 10000000 | 0', [], false);
+    expect(res.parsed).toHaveLength(0);
+    expect(res.errors).toHaveLength(1);
+    expect(res.errors[0].message).toContain('9.999.999');
   });
 });
 
@@ -5147,7 +5181,721 @@ describe('AMS audit remediation regressions (API v3, S6-S8, AMS-12/13/14)', () =
       window.removeEventListener('offline-storage-full', onStorageFull);
     }
   });
+
+  it('UI-08-01: isSafeImageSrc allows only CSP-allowlisted HTTPS hosts and safe base64 images', () => {
+    expect(isSafeImageSrc('https://drive.google.com/thumbnail?id=1234567890&sz=w1000')).toBe('https://drive.google.com/thumbnail?id=1234567890&sz=w1000');
+    expect(isSafeImageSrc('https://lh3.googleusercontent.com/d/1234567890')).toBe('https://lh3.googleusercontent.com/d/1234567890');
+    expect(isSafeImageSrc('https://docs.google.com/uc?id=1234567890')).toBe('https://docs.google.com/uc?id=1234567890');
+    expect(isSafeImageSrc('data:image/png;base64,iVBORw0KGgo=')).toBe('data:image/png;base64,iVBORw0KGgo=');
+    expect(isSafeImageSrc('https://evil.example.com/pixel.png')).toBeUndefined();
+    expect(isSafeImageSrc('https://drive.google.com.evil.example/img.png')).toBeUndefined();
+    expect(isSafeImageSrc('http://drive.google.com/thumbnail?id=123')).toBeUndefined();
+  });
+
+  it('WA-01: generateWhatsAppMessage displays remaining balance or LUNAS status for billing messages', () => {
+    const base = {
+      namaUsaha: 'Air Desa',
+      namaPelanggan: 'Budi',
+      idPelanggan: 'A001',
+      periode: 'Desember 2026',
+      meterLalu: 10,
+      meterKini: 20,
+      pemakaian: 10,
+      tarif: 10000,
+      biayaAir: 100000,
+      tunggakanLalu: 0,
+      totalTagihan: 100000
+    };
+
+    const legacyUnpaid = generateWhatsAppMessage(base);
+    expect(legacyUnpaid).toContain('*TOTAL TAGIHAN :');
+    expect(legacyUnpaid).not.toContain('Sudah Dibayar');
+    expect(legacyUnpaid).not.toContain('SISA TAGIHAN');
+
+    const unpaidExplicit = generateWhatsAppMessage({ ...base, sudahDibayar: 0, sisaTunggakan: 100000 });
+    expect(unpaidExplicit).toContain('*TOTAL TAGIHAN :');
+    expect(unpaidExplicit).not.toContain('Sudah Dibayar');
+
+    const partial = generateWhatsAppMessage({ ...base, sudahDibayar: 40000, sisaTunggakan: 60000 });
+    expect(partial).toContain('Total Tagihan :');
+    expect(partial).toContain('Sudah Dibayar :');
+    expect(partial).toContain('40.000');
+    expect(partial).toContain('*SISA TAGIHAN :');
+    expect(partial).toContain('60.000');
+    expect(partial).not.toContain('BUKTI PEMBAYARAN');
+
+    const paidFull = generateWhatsAppMessage({ ...base, sudahDibayar: 100000, sisaTunggakan: 0 });
+    expect(paidFull).toContain('Total Tagihan :');
+    expect(paidFull).toContain('Sudah Dibayar :');
+    expect(paidFull).toContain('*STATUS : LUNAS ✅*');
+    expect(paidFull).not.toContain('SISA TAGIHAN');
+
+    const usageOnly = generateWhatsAppMessage({ ...base, sudahDibayar: 40000, sisaTunggakan: 60000, usageOnly: true });
+    expect(usageOnly).toContain('*RINCIAN PEMAKAIAN AIR*');
+    expect(usageOnly).not.toContain('SISA TAGIHAN');
+  });
+
+  it('BULK-001: rejects ambiguous unquoted decimal-comma lines and extra columns while accepting quoted CSV', () => {
+    const ambiguous = parseBulkCustomersText('Budi,125,5,10000', []);
+    expect(ambiguous.parsed).toHaveLength(0);
+    expect(ambiguous.errors).toHaveLength(1);
+    expect(ambiguous.errors[0].message).toMatch(/ambigu|berlebih/i);
+
+    const extraPipe = parseBulkCustomersText('A001 | Budi | 100 | 0 | ekstra', []);
+    expect(extraPipe.parsed).toHaveLength(0);
+    expect(extraPipe.errors).toHaveLength(1);
+
+    const quotedOk = parseBulkCustomersText('Budi,"125,5",10000', []);
+    expect(quotedOk.errors).toHaveLength(0);
+    expect(quotedOk.parsed).toHaveLength(1);
+    expect(quotedOk.parsed[0].meterAwal).toBe(125.5);
+    expect(quotedOk.parsed[0].tunggakan).toBe(10000);
+  });
+
+  it('BULK-002: auto-generated customer IDs skip explicit IDs declared in the same batch', () => {
+    const existing = [{ id: 'A001', nama: 'Awal', meterAwal: 10, tunggakan: 0, status: 'LUNAS' as const }];
+    const batch = 'A002 | Budi | 100 | 0\nSiti | 200 | 0';
+    const res = parseBulkCustomersText(batch, existing);
+    expect(res.errors).toHaveLength(0);
+    expect(res.parsed.map(p => p.id)).toEqual(['A002', 'A003']);
+  });
+
+  it('CONTRACT-001/002: sendOrQueueActionWithResult forwards auditWarning, auditQueueError, and versionRefreshPending', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        success: true,
+        auditWarning: 'Perubahan tersimpan, tetapi jejak audit gagal masuk antrean retry.',
+        auditQueueError: true,
+        versionRefreshPending: true
+      })
+    }));
+
+    const res = await sendOrQueueActionWithResult(TEST_GAS_URL, 'tok-1', {
+      action: 'saveMeter',
+      id: 'A001',
+      meterKini: 50
+    });
+    expect(res.status).toBe('synced');
+    expect(res.ok).toBe(true);
+    expect(res.serverData?.auditWarning).toContain('jejak audit');
+    expect(res.serverData?.auditQueueError).toBe(true);
+    expect(res.serverData?.versionRefreshPending).toBe(true);
+  });
+
+  it('OFFLINE-001: flushOfflineActions skips overlapping execution via localStorage lease when Web Locks are unavailable', async () => {
+    const origLocks = (navigator as any).locks;
+    Object.defineProperty(navigator, 'locks', { value: undefined, configurable: true });
+    try {
+      setOfflineContext({ username: 'kasir1' });
+      saveOfflineQueue([
+        {
+          id: 'q-lease-1',
+          createdAt: '2026-12-15T10:00:00Z',
+          username: 'kasir1',
+          payload: { action: 'saveMeter', id: 'A001', meterKini: 12 }
+        }
+      ]);
+      // Simulasikan tab lain memegang lease aktif
+      localStorage.setItem('air_system_lock_lease_v1_air-offline-flush', JSON.stringify({
+        owner: 'other-tab-owner',
+        expiresAt: Date.now() + 20_000
+      }));
+      const fetchSpy = vi.fn();
+      vi.stubGlobal('fetch', fetchSpy);
+
+      const flushed = await flushOfflineActions(TEST_GAS_URL, 'tok-1');
+      expect(flushed).toBe(0);
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Setelah lease kedaluwarsa, flush harus dapat mengambil alih dan mengirim
+      localStorage.setItem('air_system_lock_lease_v1_air-offline-flush', JSON.stringify({
+        owner: 'stale-tab',
+        expiresAt: Date.now() - 1000
+      }));
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true })
+      }));
+      const flushedAfter = await flushOfflineActions(TEST_GAS_URL, 'tok-1');
+      expect(flushedAfter).toBe(1);
+    } finally {
+      Object.defineProperty(navigator, 'locks', { value: origLocks, configurable: true });
+      localStorage.removeItem('air_system_lock_lease_v1_air-offline-flush');
+      clearOfflineQueue();
+    }
+  });
+
+  it('F-04: localStorage lease stops flush immediately when ownership is lost and preserves the new owner lease', async () => {
+    const origLocks = (navigator as any).locks;
+    Object.defineProperty(navigator, 'locks', { value: undefined, configurable: true });
+    const leaseKey = 'air_system_lock_lease_v1_air-offline-flush';
+    try {
+      setOfflineContext({ username: 'kasir1' });
+      saveOfflineQueue([
+        {
+          id: 'q-loss-1',
+          createdAt: '2026-12-15T10:00:00Z',
+          username: 'kasir1',
+          payload: { action: 'saveMeter', id: 'A001', meterKini: 12 }
+        },
+        {
+          id: 'q-loss-2',
+          createdAt: '2026-12-15T10:01:00Z',
+          username: 'kasir1',
+          payload: { action: 'saveMeter', id: 'A002', meterKini: 15 }
+        }
+      ]);
+      const fetchSpy = vi.fn().mockImplementation(async () => {
+        // Simulasikan tab lain mengambil alih lease saat tab ini sempat tertahan
+        localStorage.setItem(leaseKey, JSON.stringify({
+          owner: 'new-owner-tab',
+          expiresAt: Date.now() + 30_000
+        }));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true })
+        };
+      });
+      vi.stubGlobal('fetch', fetchSpy);
+
+      const flushed = await flushOfflineActions(TEST_GAS_URL, 'tok-1');
+      expect(flushed).toBe(1);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(loadOfflineQueue().map(i => i.id)).toEqual(['q-loss-2']);
+      const leaseAfter = JSON.parse(localStorage.getItem(leaseKey) || '{}');
+      expect(leaseAfter.owner).toBe('new-owner-tab');
+    } finally {
+      Object.defineProperty(navigator, 'locks', { value: origLocks, configurable: true });
+      localStorage.removeItem(leaseKey);
+      clearOfflineQueue();
+    }
+  });
+
+  it('F-04: localStorage lease renews expiresAt via heartbeat during a long-running flush', async () => {
+    const origLocks = (navigator as any).locks;
+    Object.defineProperty(navigator, 'locks', { value: undefined, configurable: true });
+    const leaseKey = 'air_system_lock_lease_v1_air-offline-flush';
+    try {
+      setOfflineContext({ username: 'kasir1' });
+      saveOfflineQueue([
+        {
+          id: 'q-renew-1',
+          createdAt: '2026-12-15T10:00:00Z',
+          username: 'kasir1',
+          payload: { action: 'saveMeter', id: 'A001', meterKini: 20 }
+        }
+      ]);
+      const startNow = Date.now();
+      let initialExpiresAt = 0;
+      let renewedExpiresAt = 0;
+      let resolveFetch!: (val: unknown) => void;
+      vi.stubGlobal('fetch', vi.fn().mockImplementation(() => {
+        const raw = localStorage.getItem(leaseKey);
+        initialExpiresAt = raw ? JSON.parse(raw).expiresAt : 0;
+        return new Promise(resolve => { resolveFetch = resolve; });
+      }));
+
+      const flushPromise = flushOfflineActions(TEST_GAS_URL, 'tok-1');
+      // Majukan waktu melewati 1/3 TTL (10 detik dari 30 detik) agar heartbeat berjalan
+      await vi.advanceTimersByTimeAsync(11_000);
+      const midRaw = localStorage.getItem(leaseKey);
+      renewedExpiresAt = midRaw ? JSON.parse(midRaw).expiresAt : 0;
+      resolveFetch({ ok: true, status: 200, json: async () => ({ success: true }) });
+      const flushed = await flushPromise;
+
+      expect(flushed).toBe(1);
+      expect(initialExpiresAt).toBe(startNow + 30_000);
+      expect(renewedExpiresAt).toBeGreaterThan(initialExpiresAt);
+      expect(localStorage.getItem(leaseKey)).toBeNull();
+    } finally {
+      Object.defineProperty(navigator, 'locks', { value: origLocks, configurable: true });
+      localStorage.removeItem(leaseKey);
+      clearOfflineQueue();
+    }
+  });
 });
 
+describe('Audit Mendalam Putaran 2: Tarif Beku 0 & Rekonstruksi Periode', () => {
+  it('isFrozenMeterTarif & resolveMeterTarif preserve explicit frozen tarif=0 on recorded meters', () => {
+    expect(isFrozenMeterTarif({ tarif: 0, isRecorded: true })).toBe(true);
+    expect(isFrozenMeterTarif({ tarif: 0, isRecorded: false })).toBe(false);
+    expect(isFrozenMeterTarif({ tarif: 5000, isRecorded: false })).toBe(true);
+    expect(isFrozenMeterTarif({ tarif: '', isRecorded: true })).toBe(false);
+    expect(isFrozenMeterTarif({ tarif: null, isRecorded: true })).toBe(false);
+    expect(isFrozenMeterTarif({ tarif: true as unknown as number, isRecorded: true })).toBe(false);
 
+    expect(resolveMeterTarif({ tarif: 0, isRecorded: true }, 19000)).toBe(0);
+    expect(resolveMeterTarif({ tarif: 0, isRecorded: false }, 19000)).toBe(19000);
+    expect(resolveMeterTarif({ tarif: undefined, isRecorded: true }, 19000)).toBe(19000);
+    expect(resolveMeterTarif({ tarif: 12000, isRecorded: true }, 19000)).toBe(12000);
+    expect(resolveMeterTarif(undefined, 19000)).toBe(19000);
+  });
 
+  it('reconcileBalancesByCustomerAuthority preserves frozen tarif=0 for recorded meter rows', () => {
+    const res = reconcileBalancesByCustomerAuthority({
+      customers: [{ id: 'G001', nama: 'Pelanggan Gratis', meterAwal: 10, tunggakan: 5000, status: 'BELUM LUNAS' }],
+      meterRecords: [
+        {
+          id: 'G001',
+          nama: 'Pelanggan Gratis',
+          meterLalu: 10,
+          meterKini: 25,
+          pemakaian: 15,
+          tarif: 0,
+          biayaAir: 0,
+          tunggakanLalu: 5000,
+          totalTagihan: 5000,
+          terbayar: 0,
+          sisaTagihan: 5000,
+          status: 'BELUM LUNAS',
+          isRecorded: true
+        }
+      ],
+      defaultTarif: 19000
+    });
+
+    expect(res.meterRecords[0].tarif).toBe(0);
+    expect(res.meterRecords[0].biayaAir).toBe(0);
+    expect(res.meterRecords[0].totalTagihan).toBe(5000);
+  });
+
+  it('reconcileBalancesByCustomerAuthority falls back to defaultTarif for unrecorded tarif=0 rows', () => {
+    const res = reconcileBalancesByCustomerAuthority({
+      customers: [{ id: 'G002', nama: 'Pelanggan Baru', meterAwal: 0, tunggakan: 0, status: 'LUNAS' }],
+      meterRecords: [
+        {
+          id: 'G002',
+          nama: 'Pelanggan Baru',
+          meterLalu: 0,
+          meterKini: 0,
+          pemakaian: 0,
+          tarif: 0,
+          biayaAir: 0,
+          tunggakanLalu: 0,
+          totalTagihan: 0,
+          terbayar: 0,
+          sisaTagihan: 0,
+          status: 'BELUM INPUT',
+          isRecorded: false
+        }
+      ],
+      defaultTarif: 19000
+    });
+
+    expect(res.meterRecords[0].tarif).toBe(19000);
+  });
+
+  it('generateSetupGsCode preserves frozen tarif=0 on recorded meter rows', () => {
+    const rawSetup = 'var customerData = [];\nvar meterData = [];\nvar sample = [];\nvar txData = [];';
+    const out = generateSetupGsCode(
+      rawSetup,
+      {
+        namaUsaha: 'BANYU',
+        alamatUsaha: 'Jl. Air',
+        kontakHp: '0812',
+        tarifDefault: 19000,
+        periodeAktif: 'Desember 2026',
+        catatanStruk: '',
+        namaBankRek: ''
+      },
+      [{ id: 'G001', nama: 'Pelanggan Gratis', meterAwal: 10, tunggakan: 0, status: 'LUNAS' }],
+      [
+        {
+          id: 'G001',
+          nama: 'Pelanggan Gratis',
+          meterLalu: 10,
+          meterKini: 20,
+          pemakaian: 10,
+          tarif: 0,
+          biayaAir: 0,
+          tunggakanLalu: 0,
+          totalTagihan: 0,
+          terbayar: 0,
+          sisaTagihan: 0,
+          status: 'LUNAS',
+          isRecorded: true
+        }
+      ],
+      []
+    );
+    expect(out).toMatch(/20,\s*"=IF\(D2=\\"\\"; \\"\\"; MAX\(0; D2-C2\)\)",\s*0,/);
+  });
+
+  it('reconstructReportForMonthKey ignores revision logs and breaks same-day ties deterministically by noTransaksi', () => {
+    const rep = reconstructReportForMonthKey(
+      '2026-11',
+      {
+        namaUsaha: 'BANYU',
+        alamatUsaha: '',
+        kontakHp: '',
+        tarifDefault: 19000,
+        periodeAktif: 'Desember 2026',
+        catatanStruk: '',
+        namaBankRek: ''
+      },
+      [],
+      [],
+      [
+        {
+          noTransaksi: 'TRX-20261110-120000-b',
+          tanggal: '2026-11-10',
+          idPelanggan: 'A001',
+          namaPelanggan: 'Budi',
+          totalTagihan: 30000,
+          jumlahBayar: 30000,
+          sisaTunggakan: 0,
+          statusPembayaran: 'LUNAS',
+          metode: 'Tunai',
+          kasir: 'Admin',
+          keterangan: 'Pelunasan'
+        },
+        {
+          noTransaksi: 'TRX-20261110-090000-a',
+          tanggal: '2026-11-10',
+          idPelanggan: 'A001',
+          namaPelanggan: 'Budi',
+          totalTagihan: 50000,
+          jumlahBayar: 20000,
+          sisaTunggakan: 30000,
+          statusPembayaran: 'CICILAN',
+          metode: 'Tunai',
+          kasir: 'Admin',
+          keterangan: 'Cicilan 1'
+        },
+        {
+          noTransaksi: 'REV-MTR-ORPHAN',
+          tanggal: '2026-11-10',
+          idPelanggan: 'ORPHAN',
+          namaPelanggan: 'Orphan',
+          totalTagihan: 0,
+          jumlahBayar: 0,
+          sisaTunggakan: 0,
+          statusPembayaran: 'LUNAS',
+          metode: 'REVISI METER',
+          kasir: 'Admin',
+          keterangan: 'Log'
+        }
+      ],
+      false
+    );
+
+    const budi = rep.meterRecords.find(m => m.id === 'A001');
+    expect(budi?.terbayar).toBe(50000);
+    expect(budi?.sisaTagihan).toBe(0);
+    expect(budi?.totalTagihan).toBe(50000);
+    expect(rep.meterRecords.find(m => m.id === 'ORPHAN')).toBeUndefined();
+  });
+
+  it('sheetGenerator filters revision logs from PEMBAYARAN template and aligns multi-period summary with reconstructed/tunggakan rules', () => {
+    const txs: PaymentTransaction[] = [
+      {
+        noTransaksi: 'TRX-202612-001',
+        tanggal: '2026-12-10 09:00:00',
+        idPelanggan: 'A001',
+        namaPelanggan: 'Budi',
+        totalTagihan: 50000,
+        jumlahBayar: 50000,
+        sisaTunggakan: 0,
+        statusPembayaran: 'LUNAS',
+        metode: 'Tunai',
+        kasir: 'Admin',
+        keterangan: 'Lunas'
+      },
+      {
+        noTransaksi: 'REV-MTR-001',
+        tanggal: '2026-12-10 10:00:00',
+        idPelanggan: 'A001',
+        namaPelanggan: 'Budi',
+        totalTagihan: 0,
+        jumlahBayar: 0,
+        sisaTunggakan: 0,
+        statusPembayaran: 'LUNAS',
+        metode: 'REVISI METER',
+        kasir: 'Admin',
+        keterangan: 'Log revisi meter'
+      },
+      {
+        noTransaksi: 'REV-PAY-001',
+        tanggal: '2026-12-10 11:00:00',
+        idPelanggan: 'A001',
+        namaPelanggan: 'Budi',
+        totalTagihan: 0,
+        jumlahBayar: 0,
+        sisaTunggakan: 0,
+        statusPembayaran: 'LUNAS',
+        metode: 'REVISI PEMBAYARAN',
+        kasir: 'Admin',
+        keterangan: 'Log revisi bayar'
+      }
+    ];
+
+    const pembRows = buildTemplatePembayaranRows(txs);
+    expect(pembRows.length).toBe(2);
+    expect(pembRows[1][0]).toBe('TRX-202612-001');
+
+    const baseSettings: SystemSettings = {
+      namaUsaha: 'BANYU',
+      alamatUsaha: '',
+      kontakHp: '',
+      tarifDefault: 19000,
+      periodeAktif: 'November 2026',
+      catatanStruk: '',
+      namaBankRek: ''
+    };
+    const summaryRows = buildAllPeriodsSummaryRows('BANYU', [
+      {
+        periode: 'November 2026',
+        sourceLabel: 'Rekonstruksi dari Riwayat Pembayaran',
+        settings: baseSettings,
+        customers: [
+          // Status sengaja stale: tunggakan > 0 tapi status 'LUNAS'
+          { id: 'A001', nama: 'Budi', meterAwal: 0, tunggakan: 25000, status: 'LUNAS' },
+          // Status sengaja stale: tunggakan = 0 tapi status 'BELUM LUNAS'
+          { id: 'A002', nama: 'Siti', meterAwal: 0, tunggakan: 0, status: 'BELUM LUNAS' }
+        ],
+        meterRecords: [
+          {
+            id: 'A001',
+            nama: 'Budi',
+            meterLalu: 0,
+            meterKini: 0,
+            pemakaian: 0,
+            tarif: 19000,
+            biayaAir: 0,
+            tunggakanLalu: 0,
+            totalTagihan: 25000,
+            terbayar: 0,
+            sisaTagihan: 25000,
+            status: 'BELUM LUNAS',
+            isRecorded: false
+          }
+        ],
+        transactions: []
+      }
+    ]);
+
+    const dataRow = summaryRows[4];
+    expect(dataRow[3]).toBe(2); // Jml Pelanggan
+    expect(dataRow[4]).toBe(1); // Lunas berdasarkan tunggakan <= 0
+    expect(dataRow[5]).toBe(1); // Belum Lunas berdasarkan tunggakan > 0
+    expect(dataRow[6]).toBe('—'); // Pemakaian direkonstruksi -> em-dash
+  });
+
+  it('detects reconstructed report subtitle and clamps remaining balance in ReportPrintModal helpers', () => {
+    expect(isReconstructedSubtitle('Rekonstruksi dari Riwayat Pembayaran')).toBe(true);
+    expect(isReconstructedSubtitle('Arsip Resmi Tutup Periode')).toBe(false);
+    expect(isReconstructedSubtitle(undefined)).toBe(false);
+
+    const meter: MeterRecord = {
+      id: 'A001',
+      nama: 'Budi',
+      meterLalu: 100,
+      meterKini: 110,
+      pemakaian: 10,
+      tarif: 5000,
+      biayaAir: 50000,
+      tunggakanLalu: 0,
+      totalTagihan: 50000,
+      terbayar: 60000,
+      sisaTagihan: -10000,
+      status: 'LUNAS',
+      isRecorded: true
+    };
+    expect(resolvePrintRemainingBalance(meter, { id: 'A001', nama: 'Budi', meterAwal: 100, tunggakan: -5000, status: 'LUNAS' })).toBe(0);
+    expect(resolvePrintRemainingBalance(meter, undefined)).toBe(0);
+    expect(resolvePrintRemainingBalance({ ...meter, sisaTagihan: Number.NaN }, undefined)).toBe(50000);
+    expect(resolvePrintRemainingBalance({ ...meter, sisaTagihan: 15000 }, { id: 'A001', nama: 'Budi', meterAwal: 100, tunggakan: Number.NaN, status: 'BELUM LUNAS' })).toBe(15000);
+  });
+
+  it('classifies payment revision vs cancellation and meter GANTI_FOTO entries accurately in RevisionLogModal', () => {
+    const entries = collectPaymentRevisionEntries([
+      {
+        noTransaksi: 'TRX-001',
+        tanggal: '2026-12-10 09:00:00',
+        idPelanggan: 'A001',
+        namaPelanggan: 'Budi',
+        totalTagihan: 50000,
+        jumlahBayar: 30000,
+        sisaTunggakan: 20000,
+        statusPembayaran: 'DIBATALKAN',
+        metode: 'Tunai',
+        kasir: 'Admin',
+        keterangan: '',
+        isRevised: true,
+        isCancelled: true,
+        revisionHistory: [
+          {
+            id: 'REV-VOID-1',
+            timestamp: '2026-12-10 11:00:00',
+            jumlahBayarSebelum: 30000,
+            jumlahBayarSesudah: 0,
+            alasan: 'Dibatalkan: salah pelanggan',
+            petugas: 'Admin',
+            tipe: 'BATAL_TRANSAKSI'
+          },
+          {
+            id: 'REV-TX-1',
+            timestamp: '2026-12-10 10:00:00',
+            jumlahBayarSebelum: 20000,
+            jumlahBayarSesudah: 30000,
+            alasan: 'Koreksi nominal awal',
+            petugas: 'Admin',
+            tipe: 'REVISI_NOMINAL'
+          }
+        ]
+      }
+    ]);
+
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toMatchObject({ status: 'DIBATALKAN', isCancelled: true, jumlahSesudah: 0 });
+    expect(entries[1]).toMatchObject({ status: 'DIREVISI', isCancelled: false, jumlahSesudah: 30000 });
+
+    const legacyRevisedCancelled = collectPaymentRevisionEntries([
+      {
+        noTransaksi: 'TRX-LEGACY',
+        tanggal: '2026-12-10 09:00:00',
+        idPelanggan: 'A002',
+        namaPelanggan: 'Siti',
+        totalTagihan: 50000,
+        jumlahBayar: 20000,
+        sisaTunggakan: 30000,
+        statusPembayaran: 'DIBATALKAN',
+        metode: 'Tunai',
+        kasir: 'Admin',
+        keterangan: '',
+        isRevised: true,
+        isCancelled: true
+      }
+    ]);
+    expect(legacyRevisedCancelled[0]).toMatchObject({ status: 'DIREVISI', isCancelled: false });
+
+    expect(getMeterRevisionTypeMeta('BATAL_CATAT').label).toBe('Pembatalan Catat');
+    expect(getMeterRevisionTypeMeta('GANTI_FOTO').label).toBe('Ganti Foto');
+    expect(getMeterRevisionTypeMeta('REVISI_ANGKA').label).toBe('Revisi Angka');
+  });
+
+  it('validates customer form numeric bounds cleanly in DataPelangganView', () => {
+    expect(validateCustomerFormInput('', '')).toEqual({ valid: true, meterAwal: 0, tunggakan: 0 });
+    expect(validateCustomerFormInput('125.5', '50000.6')).toEqual({ valid: true, meterAwal: 125.5, tunggakan: 50001 });
+    expect(validateCustomerFormInput('-1', '0').valid).toBe(false);
+    expect(validateCustomerFormInput('10000000', '0').valid).toBe(false);
+    expect(validateCustomerFormInput('0', '-5000').valid).toBe(false);
+    expect(validateCustomerFormInput('abc', '0').valid).toBe(false);
+    expect(validateCustomerFormInput('0', '1e30').valid).toBe(false);
+  });
+
+  it('scopes receipt meter context to active period only and normalizes customer IDs', () => {
+    const meters: MeterRecord[] = [
+      {
+        id: ' a001 ',
+        nama: 'Budi',
+        meterLalu: 100,
+        meterKini: 120,
+        pemakaian: 20,
+        tarif: 5000,
+        biayaAir: 100000,
+        tunggakanLalu: 0,
+        totalTagihan: 100000,
+        terbayar: 100000,
+        sisaTagihan: 0,
+        status: 'LUNAS',
+        isRecorded: true
+      }
+    ];
+    const baseTx: PaymentTransaction = {
+      noTransaksi: 'TRX-202612-001',
+      tanggal: '2026-12-10 10:00:00',
+      idPelanggan: 'A001',
+      namaPelanggan: 'Budi',
+      totalTagihan: 100000,
+      jumlahBayar: 100000,
+      sisaTunggakan: 0,
+      statusPembayaran: 'LUNAS',
+      metode: 'Tunai',
+      kasir: 'Admin',
+      keterangan: ''
+    };
+    expect(resolveReceiptMeterContext(baseTx, meters, '2026-12')?.pemakaian).toBe(20);
+    expect(resolveReceiptMeterContext({ ...baseTx, tanggal: '2026-11-10 10:00:00' }, meters, '2026-12')).toBeUndefined();
+    expect(resolveReceiptMeterContext({ ...baseTx, idPelanggan: 'a001' }, meters, '2026-12')?.id).toBe(' a001 ');
+  });
+
+  it('validates meter reading bounds cleanly in InputMeterView', () => {
+    expect(validateMeterReadingInput('120', 100)).toEqual({ ok: true, value: 120 });
+    expect(validateMeterReadingInput('100', 100)).toEqual({ ok: true, value: 100 });
+    expect(validateMeterReadingInput('', 100).ok).toBe(false);
+    expect(validateMeterReadingInput('99', 100).ok).toBe(false);
+    expect(validateMeterReadingInput('10000000', 0).ok).toBe(false);
+    expect(validateMeterReadingInput('Infinity', 0).ok).toBe(false);
+    expect(validateMeterReadingInput('abc', 0).ok).toBe(false);
+  });
+
+  it('validates payment input bounds cleanly in PembayaranView', () => {
+    expect(validatePaymentAmount('50000', 100000)).toEqual({ ok: true, value: 50000 });
+    expect(validatePaymentAmount('', 100000).ok).toBe(false);
+    expect(validatePaymentAmount('0', 100000).ok).toBe(false);
+    expect(validatePaymentAmount('-1000', 100000).ok).toBe(false);
+    expect(validatePaymentAmount('1000000000', 100000).ok).toBe(false);
+    expect(validatePaymentAmount('Infinity', 100000).ok).toBe(false);
+    expect(validatePaymentAmount('50000', 0).ok).toBe(false);
+  });
+
+  it('rejects invalid numeric bounds instead of silently resetting defaults in SettingView', () => {
+    expect(
+      validateSystemSettingsInput({
+        tarifInput: '5000',
+        batasLonjakanInput: '40',
+        batasSelisihInput: '50000',
+        kontakHp: '08123456789',
+        reason: 'Penyesuaian tarif rapat RT'
+      })
+    ).toEqual({
+      ok: true,
+      tarifDefault: 5000,
+      batasLonjakan: 40,
+      batasSelisihRekonsiliasi: 50000,
+      kontakHp: '08123456789',
+      reason: 'Penyesuaian tarif rapat RT'
+    });
+    expect(
+      validateSystemSettingsInput({
+        tarifInput: '5000',
+        batasLonjakanInput: '-10',
+        batasSelisihInput: '50000',
+        kontakHp: '',
+        reason: 'Uji batas lonjakan negatif'
+      }).ok
+    ).toBe(false);
+    expect(
+      validateSystemSettingsInput({
+        tarifInput: '5000',
+        batasLonjakanInput: '40',
+        batasSelisihInput: '-1',
+        kontakHp: '',
+        reason: 'Uji batas selisih negatif'
+      }).ok
+    ).toBe(false);
+    expect(
+      validateSystemSettingsInput({
+        tarifInput: '100000001',
+        batasLonjakanInput: '40',
+        batasSelisihInput: '0',
+        kontakHp: '',
+        reason: 'Uji tarif berlebih'
+      }).ok
+    ).toBe(false);
+    expect(
+      validateSystemSettingsInput({
+        tarifInput: '5000',
+        batasLonjakanInput: '40',
+        batasSelisihInput: '0',
+        kontakHp: '',
+        reason: '1234'
+      }).ok
+    ).toBe(false);
+  });
+});

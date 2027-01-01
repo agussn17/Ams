@@ -27,7 +27,7 @@ const SyncModal = React.lazy(() => import('./components/modals/SyncModal').then(
 import { ConfirmModal } from './components/modals/ConfirmModal';
 import { ToastNotification, ToastItem, ToastType } from './components/modals/ToastNotification';
 import { createSnapshotFromState, filterTransactionsByPeriod, getTxMonthKey, periodNameToKey } from './utils/periodReports';
-import { formatPeriode, formatTanggal, formatRupiah, formatNumber, isRevisionLogMethod, isValidGasWebAppUrl } from './utils/formatters';
+import { formatPeriode, formatTanggal, formatRupiah, formatNumber, isRevisionLogMethod, isValidGasWebAppUrl, resolveMeterTarif } from './utils/formatters';
 import { hashPasswordLocal, normalizeUserRole, validateNewPassword, verifyLocalUserPassword } from './utils/auth';
 import {
   sendOrQueueActionWithResult, flushOfflineActions, setOfflineContext, hasPendingOfflineActions,
@@ -38,6 +38,7 @@ import {
   readQueueAndDeadLetterPhotoRefsSafe,
   OFFLINE_QUEUE_CHANGED_EVENT, OFFLINE_DEAD_LETTER_CHANGED_EVENT,
   REQUIRED_API_VERSION, parseApiVersion, setWritesBlockedByApiVersion,
+  isSnapshotUnstableResponse, canApplySnapshotResponse,
   OfflineActionResult, OfflineRejection, OfflineStorageFullDetail, OfflinePhotoWarningDetail
 } from './utils/offlineSync';
 import { clearPrivatePhotoCache } from './utils/photoLoader';
@@ -746,6 +747,26 @@ export function resolveAdminWriteFeedback(
   }
 ): AdminWriteFeedback {
   if (result.status === 'synced') {
+    const serverData = result.serverData;
+    const warnings: string[] = [];
+    if (serverData?.auditWarning) warnings.push(serverData.auditWarning);
+    if (serverData?.versionRefreshPending) {
+      warnings.push('Penyegaran versi/cache server tertunda; perangkat lain mungkin memerlukan refresh manual.');
+    }
+    if (warnings.length > 0) {
+      return {
+        popup: {
+          title: labels.syncedTitle,
+          message: labels.syncedMessage,
+          variant: 'success'
+        },
+        toast: {
+          title: serverData?.auditQueueError ? 'Peringatan Jejak Audit' : 'Peringatan Sinkronisasi',
+          message: warnings.join(' '),
+          type: serverData?.auditQueueError ? 'error' : 'warning'
+        }
+      };
+    }
     return {
       popup: {
         title: labels.syncedTitle,
@@ -1630,8 +1651,9 @@ export function reconcileBalancesByCustomerAuthority(params: {
         ? Number(rawM.pemakaian)
         : meterKini - meterLalu
     );
-    const rawTarif = Number(rawM.tarif);
-    const tarif = rawTarif > 0 && Number.isFinite(rawTarif) ? rawTarif : cleanDefaultTarif;
+    // IMPORT-001: terima isRecorded hanya jika boolean asli agar string "false" tidak berubah menjadi true.
+    const isRecorded = typeof rawM.isRecorded === 'boolean' ? rawM.isRecorded : meterKini > meterLalu;
+    const tarif = resolveMeterTarif({ ...rawM, isRecorded }, cleanDefaultTarif);
     const biayaAir = rawM.biayaAir !== undefined && rawM.biayaAir !== null && Number.isFinite(Number(rawM.biayaAir))
       ? Math.max(0, Number(rawM.biayaAir))
       : pemakaian * tarif;
@@ -1642,7 +1664,6 @@ export function reconcileBalancesByCustomerAuthority(params: {
       ? Math.max(0, Number(rawM.totalTagihan))
       : 0;
     const computedTotal = Math.max(rawTotal, biayaAir + tunggakanLalu);
-    const isRecorded = rawM.isRecorded !== undefined ? Boolean(rawM.isRecorded) : meterKini > meterLalu;
 
     let sisaTagihan: number;
     let totalTagihan: number;
@@ -2115,7 +2136,13 @@ export default function App() {
     const reconciled = reconcileBalancesByCustomerAuthority({
       customers: sourceCustomers,
       meterRecords: sourceMeters,
-      defaultTarif: data.settings?.tarifDefault || settings.tarifDefault,
+      defaultTarif:
+        data.settings?.tarifDefault !== undefined &&
+        data.settings?.tarifDefault !== null &&
+        Number.isFinite(Number(data.settings.tarifDefault)) &&
+        Number(data.settings.tarifDefault) >= 0
+          ? Number(data.settings.tarifDefault)
+          : settings.tarifDefault,
       existingMeters: meterRecords,
       resolvePhotos: (existing, incoming) => {
         const fotoUrl = incoming.fotoUrl || undefined;
@@ -2297,7 +2324,8 @@ export default function App() {
         if (!isSamePullSession()) return;
       }
 
-      if (detectedVersion === null || detectedVersion >= REQUIRED_API_VERSION) {
+      // COMPAT-001: jangan flush antrean offline sebelum kompatibilitas versi backend terverifikasi.
+      if (detectedVersion !== null && detectedVersion >= REQUIRED_API_VERSION) {
         const flushedCount = await flushOfflineActions(activeUrl, activeToken);
         if (!isSamePullSession()) return;
         if (flushedCount > 0) {
@@ -2331,13 +2359,24 @@ export default function App() {
         return;
       }
 
-      if (d && d.status === 'success') {
+      if (isSnapshotUnstableResponse(d)) {
+        if (!options?.silent) {
+          showToast(
+            'Data server sedang berubah dan belum dapat dibaca secara konsisten. Coba sinkronkan kembali.',
+            'warning',
+            'Snapshot Server Belum Stabil'
+          );
+        }
+        return;
+      }
+
+      if (canApplySnapshotResponse(d)) {
         updateBackendApiVersion(d.apiVersion);
       }
 
       if (!canApplyPullResult()) return;
 
-      if (d && d.status === 'success') {
+      if (canApplySnapshotResponse(d)) {
         if (
           typeof d.dataVersion === 'number' &&
           Number.isFinite(d.dataVersion) &&
@@ -2448,7 +2487,10 @@ export default function App() {
         window.dispatchEvent(new Event('auth-expired'));
         return;
       }
-      if (!d || d.status !== 'success') {
+      if (isSnapshotUnstableResponse(d)) {
+        throw new Error('SNAPSHOT_UNSTABLE');
+      }
+      if (!canApplySnapshotResponse(d)) {
         throw new Error((d && d.message) || 'Respons tidak valid.');
       }
       if (hasPendingOfflineActions() || hasInflightActions()) {
@@ -2480,6 +2522,14 @@ export default function App() {
       );
     } catch (err: any) {
       if (!isSameSession()) return;
+      if (err?.message === 'SNAPSHOT_UNSTABLE') {
+        showToast(
+          'Data server sedang berubah dan belum dapat dibaca secara konsisten. Riwayat sebelumnya tetap dipertahankan.',
+          'warning',
+          'Snapshot Server Belum Stabil'
+        );
+        return;
+      }
       const msg = err?.name === 'AbortError'
         ? 'Waktu tunggu habis saat memuat semua riwayat (30 detik). Silakan coba lagi.'
         : 'Gagal memuat semua riwayat dari Google Sheets.';
@@ -2566,6 +2616,18 @@ export default function App() {
         'error',
         'Versi Backend Kedaluwarsa'
       );
+      return false;
+    }
+    const cleanUrl = (syncConfig.webAppUrl || '').trim();
+    const isCurrentlyOnline = typeof navigator === 'undefined' || navigator.onLine;
+    // COMPAT-001: fail-closed saat online dan versi backend belum terverifikasi kompatibel.
+    if (isValidGasWebAppUrl(cleanUrl) && isCurrentlyOnline && backendApiVersionRef.current === null) {
+      showToast(
+        `Versi backend Apps Script belum terverifikasi. Periksa koneksi lalu tunggu pemeriksaan versi selesai sebelum ${actionLabel}.`,
+        'warning',
+        'Memeriksa Versi Backend'
+      );
+      void checkBackendVersion(cleanUrl);
       return false;
     }
     return true;
@@ -2708,9 +2770,15 @@ export default function App() {
     const cleanUrl = (syncConfig.webAppUrl || '').trim();
     backendApiVersionRef.current = null;
     setBackendApiVersion(null);
-    setWritesBlockedByApiVersion(false);
-    if (!isValidGasWebAppUrl(cleanUrl)) return;
-    void checkBackendVersion(cleanUrl);
+    const hasRemote = isValidGasWebAppUrl(cleanUrl);
+    const isCurrentlyOnline = typeof navigator === 'undefined' || navigator.onLine;
+    setWritesBlockedByApiVersion(hasRemote && isCurrentlyOnline);
+    if (!hasRemote) return;
+    void checkBackendVersion(cleanUrl).then(ver => {
+      if (ver === null && (typeof navigator !== 'undefined' && !navigator.onLine)) {
+        setWritesBlockedByApiVersion(false);
+      }
+    });
   }, [syncConfig.webAppUrl, checkBackendVersion]);
 
   useEffect(() => {
@@ -2831,9 +2899,11 @@ export default function App() {
     const scheduleNext = (delayMs: number) => {
       clearTimer();
       if (cancelled || document.visibilityState !== 'visible') return;
+      // PERF-007: tambahkan jitter acak (±15%) agar perangkat aktif tidak melakukan polling serentak.
+      const jitteredDelay = Math.max(1000, Math.round(delayMs * (0.85 + Math.random() * 0.3)));
       timerId = window.setTimeout(() => {
         void runVersionCheck();
-      }, delayMs);
+      }, jitteredDelay);
     };
 
     const runVersionCheck = async () => {
@@ -3056,16 +3126,18 @@ export default function App() {
 
   const handleLogout = useCallback(() => {
     const myPending = getPendingOfflineCountForCurrentUser();
+    const myDead = getDeadLetterCountForCurrentUser();
     const inflight = hasInflightActions();
-    if (myPending > 0 || inflight) {
-      const detailText = myPending > 0
-        ? `Masih ada ${myPending} aksi offline milik akun Anda yang belum terkirim ke server.`
-        : 'Masih ada proses sinkronisasi yang sedang berjalan.';
+    if (myPending > 0 || myDead > 0 || inflight) {
+      const details: string[] = [];
+      if (myPending > 0) details.push(`${myPending} aksi offline milik akun Anda yang belum terkirim ke server`);
+      if (myDead > 0) details.push(`${myDead} item antrean gagal (dead-letter) yang perlu ditinjau`);
+      if (inflight) details.push('proses sinkronisasi yang sedang berjalan');
       requestConfirmRef.current(
-        'Keluar dengan Antrean Offline',
-        `${detailText}\n\nAntrean offline dan foto meter lokal akan tetap disimpan aman di perangkat ini dan akan dikirim otomatis saat Anda login kembali dengan akun yang sama.`,
+        'Keluar dengan Data Offline Lokal',
+        `Masih ada ${details.join(' serta ')}.\n\nPerhatian: logout normal TIDAK menghapus antrean offline, dead-letter, maupun foto meter lokal di profil browser ini agar data tidak hilang. Hindari memakai profil browser bersama.`,
         performSessionExit,
-        'Ya, Keluar & Simpan Antrean',
+        'Ya, Keluar & Pertahankan Data Lokal',
         false
       );
       return;
@@ -3227,8 +3299,14 @@ export default function App() {
 
     const passwordHash = await hashPasswordLocal(payload.password);
     if (!isSameSession()) return { success: false, message: 'Sesi telah berubah. Silakan ulangi tindakan.' };
-    const maxNum = users.reduce((max, u) => { const m = String(u.id).match(/\d+/); const n = m ? parseInt(m[0], 10) : 0; return n > max ? n : max; }, 0);
-    const newId = remoteAssignedId || `U${String(maxNum + 1).padStart(3, '0')}`;
+    const existingUserIds = new Set(users.map(u => String(u.id || '').trim().toUpperCase()));
+    let nextUserNum = users.reduce((max, u) => { const m = String(u.id).match(/\d+/); const n = m ? parseInt(m[0], 10) : 0; return n > max ? n : max; }, 0) + 1;
+    let fallbackId = `U${nextUserNum < 1000 ? String(nextUserNum).padStart(3, '0') : String(nextUserNum)}`;
+    while (existingUserIds.has(fallbackId.toUpperCase())) {
+      nextUserNum += 1;
+      fallbackId = `U${nextUserNum < 1000 ? String(nextUserNum).padStart(3, '0') : String(nextUserNum)}`;
+    }
+    const newId = remoteAssignedId || fallbackId;
 
     setUsers(prev => [...prev, { id: newId, username: cleanUsername, role: cleanRole, namaLengkap: cleanNama, passwordHash, createdAt: new Date().toISOString().slice(0, 10) }]);
     return { success: true, message: `Pengguna "${cleanNama}" ditambahkan.` };
@@ -3891,13 +3969,16 @@ export default function App() {
           const prevUser = currentUserRef.current;
           const nextUsername = parsedSession.user.username.trim().toLowerCase();
           const prevUsername = (prevUser?.username || '').trim().toLowerCase();
+          const prevToken = String(prevUser?.token || '');
+          const nextToken = String(parsedSession.user.token || '');
           sessionMetaRef.current = {
             username: parsedSession.user.username,
-            token: parsedSession.user.token || '',
+            token: nextToken,
             savedAt: parsedSession.savedAt ?? Date.now(),
             expiresAt: parsedSession.expiresAt ?? (Date.now() + PERSISTED_SESSION_TTL_MS)
           };
-          if (prevUsername && prevUsername === nextUsername) {
+          // AUTH-002: perubahan token pada username yang sama tetap dianggap pergantian sesi agar callback async lama tidak diterapkan.
+          if (prevUsername && prevUsername === nextUsername && prevToken === nextToken) {
             setCurrentUser(parsedSession.user);
             return;
           }
@@ -5836,7 +5917,9 @@ export default function App() {
         noTransaksi: txKey,
         alasan: cleanReason,
         reason: cleanReason,
-        allowClosedPeriod: Boolean(allowClosedPeriod)
+        allowClosedPeriod: Boolean(allowClosedPeriod),
+        expectedJumlahBayar: bayarToRevert,
+        expectedMetode: tx.metode
       }).then((result) => {
         const sameSession = isSameActiveAsyncSession(
           sessionEpochBefore,
@@ -6469,6 +6552,7 @@ export default function App() {
       customers: latestSnapshot.customers,
       meterRecords: latestSnapshot.meterRecords,
       transactions: latestSnapshot.transactions,
+      revisionRequests,
       periodReports: latestSnapshot.periodReports,
       syncConfig: backupSyncConfig,
       exportedAt: latestSnapshot.savedAt,
@@ -6565,7 +6649,9 @@ export default function App() {
           }
           const m = rawM as MeterRecord;
           const id = String(m.id || '').trim();
-          if (!id || !isNonNegFinite(m.meterLalu) || (m.meterKini !== null && m.meterKini !== undefined && !isNonNegFinite(m.meterKini))) {
+          const hasMeterKini = m.meterKini !== null && m.meterKini !== undefined;
+          const meterKiniInvalid = hasMeterKini && (!isNonNegFinite(m.meterKini) || Number(m.meterKini) < Number(m.meterLalu));
+          if (!id || !isNonNegFinite(m.meterLalu) || meterKiniInvalid) {
             invalidSkipped += 1;
             continue;
           }
@@ -6581,6 +6667,137 @@ export default function App() {
         const reconciledCustomers = reconciled.customers;
         const finalMeters = reconciled.meterRecords;
 
+        let cleanTxs: PaymentTransaction[] | null = null;
+        if (data.transactions !== undefined) {
+          if (!Array.isArray(data.transactions)) {
+            showToast('Bagian transactions pada file JSON harus berupa array.', 'error', 'Format Salah');
+            return;
+          }
+          const seenTxNos = new Set<string>();
+          cleanTxs = [];
+          for (const rawTx of data.transactions as unknown[]) {
+            if (!rawTx || typeof rawTx !== 'object') {
+              invalidSkipped += 1;
+              continue;
+            }
+            const t = rawTx as PaymentTransaction;
+            const txNo = String(t.noTransaksi || '').trim();
+            const txKey = txNo.toUpperCase();
+            if (!txNo || seenTxNos.has(txKey) || !isNonNegFinite(t.jumlahBayar)) {
+              invalidSkipped += 1;
+              continue;
+            }
+            seenTxNos.add(txKey);
+            cleanTxs.push({ ...t, noTransaksi: txNo, tanggal: formatTanggal(t.tanggal) || t.tanggal });
+          }
+        }
+
+        let cleanRevs: RevisionRequest[] | null = null;
+        if (data.revisionRequests !== undefined) {
+          if (!Array.isArray(data.revisionRequests)) {
+            showToast('Bagian revisionRequests pada file JSON harus berupa array.', 'error', 'Format Salah');
+            return;
+          }
+          const filteredRevs = data.revisionRequests.filter(
+            (r: unknown): r is RevisionRequest => {
+              if (!r || typeof r !== 'object' || Array.isArray(r)) return false;
+              const rec = r as Record<string, unknown>;
+              return typeof rec.idAjuan === 'string' && rec.idAjuan.trim().length > 0;
+            }
+          );
+          invalidSkipped += data.revisionRequests.length - filteredRevs.length;
+          cleanRevs = filteredRevs;
+        }
+
+        let cleanReports: ArchivedPeriodReport[] | null = null;
+        if (data.periodReports !== undefined) {
+          if (!Array.isArray(data.periodReports)) {
+            showToast('Bagian periodReports pada file JSON harus berupa array.', 'error', 'Format Salah');
+            return;
+          }
+          cleanReports = [];
+          for (const rawRep of data.periodReports as unknown[]) {
+            if (!rawRep || typeof rawRep !== 'object' || Array.isArray(rawRep)) {
+              showToast('Terdapat entri tidak valid di dalam periodReports. Impor dibatalkan agar data tidak setengah berubah.', 'error', 'Format Salah');
+              return;
+            }
+            const r = rawRep as ArchivedPeriodReport;
+            if (!r.periode || typeof r.periode !== 'string') {
+              showToast('Entri periodReports tidak memiliki periode valid. Impor dibatalkan.', 'error', 'Format Salah');
+              return;
+            }
+            const repSeenTxNos = new Set<string>();
+            const repTxs: PaymentTransaction[] = [];
+            if (Array.isArray(r.transactions)) {
+              for (const rawRepTx of r.transactions as unknown[]) {
+                if (!rawRepTx || typeof rawRepTx !== 'object' || Array.isArray(rawRepTx)) {
+                  invalidSkipped += 1;
+                  continue;
+                }
+                const rt = rawRepTx as PaymentTransaction;
+                const rtNo = String(rt.noTransaksi || '').trim();
+                const rtKey = rtNo.toUpperCase();
+                if (!rtNo || repSeenTxNos.has(rtKey) || !isNonNegFinite(rt.jumlahBayar)) {
+                  invalidSkipped += 1;
+                  continue;
+                }
+                repSeenTxNos.add(rtKey);
+                repTxs.push({ ...rt, noTransaksi: rtNo, tanggal: formatTanggal(rt.tanggal) || rt.tanggal });
+              }
+            }
+            cleanReports.push({ ...r, periode: formatPeriode(r.periode) || r.periode, transactions: repTxs });
+          }
+        }
+
+        let restoredSyncConfig: typeof syncConfig | null = null;
+        if (data.syncConfig !== undefined) {
+          if (!data.syncConfig || typeof data.syncConfig !== 'object' || Array.isArray(data.syncConfig)) {
+            showToast('Bagian syncConfig pada file JSON tidak valid. Impor dibatalkan.', 'error', 'Format Salah');
+            return;
+          }
+          const currentActiveUrl = (syncConfig.webAppUrl || '').trim();
+          const importedUrl = typeof data.syncConfig.webAppUrl === 'string' ? data.syncConfig.webAppUrl.trim() : '';
+          const safeImportedUrl = isValidGasWebAppUrl(importedUrl) ? importedUrl : '';
+          restoredSyncConfig = {
+            ...data.syncConfig,
+            webAppUrl: currentActiveUrl ? syncConfig.webAppUrl : safeImportedUrl
+          };
+        }
+
+        const storageWrites: Array<[string, string]> = [
+          [STORAGE_KEY_SETTINGS, JSON.stringify(normalizedSettings)],
+          [STORAGE_KEY_CUSTOMERS, JSON.stringify(reconciledCustomers)],
+          [STORAGE_KEY_METERS, JSON.stringify(finalMeters)],
+        ];
+        if (cleanTxs !== null) storageWrites.push([STORAGE_KEY_TRANSACTIONS, JSON.stringify(cleanTxs)]);
+        if (cleanRevs !== null) storageWrites.push([STORAGE_KEY_REVISION_REQUESTS, JSON.stringify(cleanRevs)]);
+        if (cleanReports !== null) storageWrites.push([STORAGE_KEY_PERIOD_REPORTS, JSON.stringify(cleanReports)]);
+        if (restoredSyncConfig !== null) storageWrites.push([STORAGE_KEY_SYNC, JSON.stringify(restoredSyncConfig)]);
+
+        const prevStorage = new Map<string, string | null>();
+        for (const [key] of storageWrites) {
+          try {
+            prevStorage.set(key, localStorage.getItem(key));
+          } catch {
+            prevStorage.set(key, null);
+          }
+        }
+        for (const [key, val] of storageWrites) {
+          if (!safeSetLocalStorage(key, val)) {
+            // Rollback previously written keys so local storage stays consistent
+            for (const [rbKey, rbVal] of prevStorage.entries()) {
+              try {
+                if (rbVal === null) localStorage.removeItem(rbKey);
+                else localStorage.setItem(rbKey, rbVal);
+              } catch {
+                // ignore rollback failure
+              }
+            }
+            showToast('Penyimpanan lokal perangkat penuh. Impor JSON dibatalkan agar data tidak terpotong.', 'error', 'Gagal Menyimpan');
+            return;
+          }
+        }
+
         appliedSyncSeqRef.current += 1;
         latestMeterOpRef.current.clear();
         customerMeterVersionRef.current.clear();
@@ -6589,52 +6806,18 @@ export default function App() {
         setSettings(normalizedSettings);
         setCustomers(reconciledCustomers);
         setMeterRecords(finalMeters);
-        safeSetLocalStorage(STORAGE_KEY_SETTINGS, JSON.stringify(normalizedSettings));
-        safeSetLocalStorage(STORAGE_KEY_CUSTOMERS, JSON.stringify(reconciledCustomers));
-        safeSetLocalStorage(STORAGE_KEY_METERS, JSON.stringify(finalMeters));
-        if (Array.isArray(data.transactions)) {
-          const seenTxNos = new Set<string>();
-          const cleanTxs: PaymentTransaction[] = [];
-          for (const rawTx of data.transactions as PaymentTransaction[]) {
-            if (!rawTx || typeof rawTx !== 'object') {
-              invalidSkipped += 1;
-              continue;
-            }
-            const txNo = String(rawTx.noTransaksi || '').trim();
-            const txKey = txNo.toUpperCase();
-            if (!txNo || seenTxNos.has(txKey) || !isNonNegFinite(rawTx.jumlahBayar)) {
-              invalidSkipped += 1;
-              continue;
-            }
-            seenTxNos.add(txKey);
-            cleanTxs.push({ ...rawTx, noTransaksi: txNo, tanggal: formatTanggal(rawTx.tanggal) || rawTx.tanggal });
-          }
+        if (cleanTxs !== null) {
           pendingOptimisticPaymentsRef.current.clear();
           setTransactions(cleanTxs);
-          safeSetLocalStorage(STORAGE_KEY_TRANSACTIONS, JSON.stringify(cleanTxs));
         }
-        if (Array.isArray(data.revisionRequests)) {
-          const cleanRevs: RevisionRequest[] = data.revisionRequests.filter(
-            (r: unknown): r is RevisionRequest => Boolean(r && typeof r === 'object' && 'idAjuan' in r)
-          );
+        if (cleanRevs !== null) {
           setRevisionRequests(cleanRevs);
-          safeSetLocalStorage(STORAGE_KEY_REVISION_REQUESTS, JSON.stringify(cleanRevs));
         }
-        if (Array.isArray(data.periodReports)) {
-          const cleanReports = data.periodReports.map((r: ArchivedPeriodReport) => ({ ...r, periode: formatPeriode(r.periode) || r.periode, transactions: Array.isArray(r.transactions) ? r.transactions.map((t: PaymentTransaction) => ({ ...t, tanggal: formatTanggal(t.tanggal) || t.tanggal })) : [] }));
+        if (cleanReports !== null) {
           setPeriodReports(cleanReports);
-          safeSetLocalStorage(STORAGE_KEY_PERIOD_REPORTS, JSON.stringify(cleanReports));
         }
-        if (data.syncConfig && typeof data.syncConfig === 'object') {
-          const currentActiveUrl = (syncConfig.webAppUrl || '').trim();
-          const importedUrl = typeof data.syncConfig.webAppUrl === 'string' ? data.syncConfig.webAppUrl.trim() : '';
-          const safeImportedUrl = isValidGasWebAppUrl(importedUrl) ? importedUrl : '';
-          const restoredSyncConfig = {
-            ...data.syncConfig,
-            webAppUrl: currentActiveUrl ? syncConfig.webAppUrl : safeImportedUrl
-          };
+        if (restoredSyncConfig !== null) {
           setSyncConfig(restoredSyncConfig);
-          safeSetLocalStorage(STORAGE_KEY_SYNC, JSON.stringify(restoredSyncConfig));
         }
         setTargetCustomerId('');
         setPendingLocalRestore(true);

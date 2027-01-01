@@ -14,11 +14,24 @@ import {
   ScrollText
 } from 'lucide-react';
 import { Customer, MeterRecord, PaymentTransaction, SystemSettings, UserRole } from '../../types';
-import { formatPeriode, formatTanggal, formatRupiah, generateWhatsAppMessage, isRevisionLogMethod, safeOpenWhatsApp } from '../../utils/formatters';
+import { formatPeriode, formatTanggal, formatRupiah, generateWhatsAppMessage, isRevisionLogMethod, resolveMeterTarif, safeOpenWhatsApp } from '../../utils/formatters';
 import { getTxMonthKey, keyToPeriodName, periodNameToKey } from '../../utils/periodReports';
 import { PaymentRevisionModal } from '../modals/PaymentRevisionModal';
 import { RevisionLogModal } from '../modals/RevisionLogModal';
 import { useModalDialog } from '../../hooks/useModalDialog';
+
+export function resolveReceiptMeterContext(
+  tx: PaymentTransaction,
+  meterRecords: MeterRecord[],
+  activeMonthKey: string | null
+): MeterRecord | undefined {
+  const txMonthKey = getTxMonthKey(tx);
+  if (txMonthKey && activeMonthKey && txMonthKey !== activeMonthKey) {
+    return undefined;
+  }
+  const targetUpper = String(tx.idPelanggan || '').trim().toUpperCase();
+  return meterRecords.find(m => String(m.id || '').trim().toUpperCase() === targetUpper);
+}
 
 interface RiwayatPembayaranViewProps {
   transactions: PaymentTransaction[];
@@ -159,7 +172,7 @@ export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
 
   const handleOpenCancelPrompt = (t: PaymentTransaction) => {
     setCancelPromptTx(t);
-    setCancelReasonInput('Salah input transaksi kasir');
+    setCancelReasonInput('');
     setCancelAllowClosed(false);
     setCancelError('');
   };
@@ -194,7 +207,7 @@ export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
       }
       return;
     }
-    const custMeter = meterRecords.find(m => m.id === t.idPelanggan);
+    const custMeter = resolveReceiptMeterContext(t, meterRecords, activeMonthKey);
     const txMonthKey = getTxMonthKey(t);
     const txPeriode = (txMonthKey ? keyToPeriodName(txMonthKey) : '') || formatPeriode(settings.periodeAktif) || settings.periodeAktif;
     const msg = generateWhatsAppMessage({
@@ -205,7 +218,7 @@ export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
       meterLalu: custMeter?.meterLalu || 0,
       meterKini: custMeter?.meterKini || 0,
       pemakaian: custMeter?.pemakaian || 0,
-      tarif: custMeter?.tarif && custMeter.tarif > 0 ? custMeter.tarif : settings.tarifDefault,
+      tarif: resolveMeterTarif(custMeter, settings.tarifDefault),
       biayaAir: custMeter?.biayaAir || 0,
       tunggakanLalu: custMeter?.tunggakanLalu || 0,
       totalTagihan: t.totalTagihan,
@@ -674,9 +687,10 @@ export const RiwayatPembayaranView: React.FC<RiwayatPembayaranViewProps> = ({
         transaction={selectedTx}
         customerBalance={(() => {
           if (!selectedTx) return undefined;
-          const m = meterRecords.find(item => item.id === selectedTx.idPelanggan);
+          const targetUpper = String(selectedTx.idPelanggan || '').trim().toUpperCase();
+          const m = meterRecords.find(item => String(item.id || '').trim().toUpperCase() === targetUpper);
           if (m !== undefined) return Math.max(0, Number(m.sisaTagihan) || 0);
-          const c = customers.find(item => item.id === selectedTx.idPelanggan);
+          const c = customers.find(item => String(item.id || '').trim().toUpperCase() === targetUpper);
           if (c !== undefined) return Math.max(0, Number(c.tunggakan) || 0);
           return undefined;
         })()}

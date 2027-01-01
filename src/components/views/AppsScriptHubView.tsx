@@ -147,7 +147,7 @@ export const AppsScriptHubView: React.FC<AppsScriptHubViewProps> = ({
     a.href = url;
     a.download = fileName;
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   return (
     <div className="space-y-6 pb-20 md:pb-6">

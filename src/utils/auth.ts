@@ -89,7 +89,7 @@ export async function hashPasswordLocal(rawPassword: string): Promise<string> {
     );
     return `${LOCAL_PBKDF2_PREFIX}$${LOCAL_PBKDF2_ITERATIONS}$${bytesToHex(salt)}$${bytesToHex(new Uint8Array(derivedBits))}`;
   }
-  return hashPasswordSha256(normalized);
+  throw new Error('Browser/lingkungan ini tidak mendukung Web Crypto (PBKDF2) untuk menyimpan password lokal secara aman.');
 }
 
 export async function verifyLocalUserPassword(candidatePassword: string, user: AppUser): Promise<boolean> {

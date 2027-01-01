@@ -38,7 +38,7 @@ export function exportLaporanToPDF(
   }, 0);
   const lunasCount = meterRecords.filter(m => {
     const cust = customers.find(c => c.id === m.id);
-    const sisa = cust ? cust.tunggakan : (m.sisaTagihan ?? m.totalTagihan);
+    const sisa = cust ? Math.max(0, Number(cust.tunggakan) || 0) : Math.max(0, Number(m.sisaTagihan ?? m.totalTagihan ?? 0) || 0);
     return sisa <= 0;
   }).length;
   const belumLunasCount = meterRecords.length - lunasCount;
@@ -76,22 +76,22 @@ export function exportLaporanToPDF(
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(15, 23, 42);
 
+  const isReconstructed = Boolean(options?.subtitle && /rekonstruksi/i.test(options.subtitle));
   const summaryY = 35.5;
   doc.text(`Tarif Air: ${formatRupiah(settings.tarifDefault)} / m3`, 14, summaryY);
   doc.text(`Total Pelanggan: ${customers.length} Warga (${lunasCount} Lunas, ${belumLunasCount} Belum Lunas)`, 72, summaryY);
-  doc.text(`Total Pemakaian: ${formatNumber(totalPemakaian)} m3`, 182, summaryY);
+  doc.text(`Total Pemakaian: ${isReconstructed ? '-' : `${formatNumber(totalPemakaian)} m3`}`, 182, summaryY);
 
   doc.text(`Total Tagihan: ${formatRupiah(totalTagihan)}`, 14, summaryY + 5);
   doc.text(`Kas Diterima (${activeTransactions.length} Trx): ${formatRupiah(totalKasMasuk)}`, 72, summaryY + 5);
   doc.text(`Sisa Piutang: ${formatRupiah(totalSisaPiutang)}`, 182, summaryY + 5);
 
-  const isReconstructed = Boolean(options?.subtitle && /rekonstruksi/i.test(options.subtitle));
   if (isReconstructed) {
     doc.setFontSize(7.5);
     doc.setFont('helvetica', 'italic');
     doc.setTextColor(180, 83, 9);
     doc.text(
-      'Catatan: Kolom Pemakaian (m3) dan Biaya Air bernilai 0 karena laporan direkonstruksi dari riwayat pembayaran tanpa snapshot arsip tutup periode.',
+      "Catatan: Kolom Pemakaian (m3) dan Biaya Air tidak tersedia (ditandai '-') karena laporan direkonstruksi dari riwayat pembayaran tanpa snapshot arsip tutup periode.",
       14,
       summaryY + 9.5
     );
@@ -100,7 +100,7 @@ export function exportLaporanToPDF(
   // Prepare table data
   const tableData = meterRecords.map((m, index) => {
     const cust = customers.find(c => c.id === m.id);
-    const sisa = cust ? cust.tunggakan : (m.sisaTagihan ?? m.totalTagihan);
+    const sisa = cust ? Math.max(0, Number(cust.tunggakan) || 0) : Math.max(0, Number(m.sisaTagihan ?? m.totalTagihan ?? 0) || 0);
     const status = sisa <= 0 ? 'LUNAS' : 'BELUM LUNAS';
 
     return [
@@ -109,8 +109,8 @@ export function exportLaporanToPDF(
       m.nama,
       formatNumber(m.meterLalu),
       m.isRecorded || m.meterKini > 0 ? formatNumber(m.meterKini) : '-',
-      (m.isRecorded || m.meterKini > 0) && m.pemakaian > 0 ? formatNumber(m.pemakaian) : '0',
-      formatRupiah(m.biayaAir),
+      isReconstructed ? '-' : ((m.isRecorded || m.meterKini > 0) && m.pemakaian > 0 ? formatNumber(m.pemakaian) : '0'),
+      isReconstructed ? '-' : formatRupiah(m.biayaAir),
       formatRupiah(m.tunggakanLalu),
       formatRupiah(m.totalTagihan),
       formatRupiah(m.terbayar || 0),
@@ -143,8 +143,8 @@ export function exportLaporanToPDF(
       'TOTAL KESELURUHAN',
       '',
       '',
-      `${formatNumber(totalPemakaian)} m3`,
-      formatRupiah(totalBiayaAir),
+      isReconstructed ? '-' : `${formatNumber(totalPemakaian)} m3`,
+      isReconstructed ? '-' : formatRupiah(totalBiayaAir),
       formatRupiah(totalTunggakanLalu),
       formatRupiah(totalTagihan),
       formatRupiah(totalTerbayarMeter),

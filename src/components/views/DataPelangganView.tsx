@@ -17,10 +17,36 @@ import {
   X
 } from 'lucide-react';
 import { Customer, MeterRecord, PaymentTransaction, SystemSettings, UserRole } from '../../types';
-import { formatPeriode, formatRupiah, formatNumber, generateWhatsAppMessage, isRevisionLogMethod, safeOpenWhatsApp } from '../../utils/formatters';
+import { formatPeriode, formatRupiah, formatNumber, generateWhatsAppMessage, isRevisionLogMethod, resolveMeterTarif, safeOpenWhatsApp } from '../../utils/formatters';
 import { filterTransactionsByPeriod } from '../../utils/periodReports';
 import { BulkParseError, getNextCustomerId, parseBulkCustomersText } from '../../utils/bulkParser';
 import { useModalDialog } from '../../hooks/useModalDialog';
+
+export const MAX_CUSTOMER_METER_AWAL = 9_999_999;
+
+export function validateCustomerFormInput(
+  rawMeterAwal: string,
+  rawTunggakan: string
+): { valid: boolean; meterAwal: number; tunggakan: number; message?: string } {
+  const cleanMeter = String(rawMeterAwal ?? '').trim();
+  const cleanTunggakan = String(rawTunggakan ?? '').trim();
+  const meterAwal = cleanMeter === '' ? 0 : Number(cleanMeter);
+  if (!Number.isFinite(meterAwal) || meterAwal < 0) {
+    return { valid: false, meterAwal: NaN, tunggakan: NaN, message: 'Meter awal harus berupa angka nol atau lebih.' };
+  }
+  if (meterAwal > MAX_CUSTOMER_METER_AWAL) {
+    return { valid: false, meterAwal: NaN, tunggakan: NaN, message: 'Meter awal melebihi batas maksimum (9.999.999 m³).' };
+  }
+  const tunggakanRaw = cleanTunggakan === '' ? 0 : Number(cleanTunggakan);
+  if (!Number.isFinite(tunggakanRaw) || tunggakanRaw < 0) {
+    return { valid: false, meterAwal: NaN, tunggakan: NaN, message: 'Tunggakan harus berupa angka nol atau lebih.' };
+  }
+  const tunggakan = Math.round(tunggakanRaw);
+  if (!Number.isSafeInteger(tunggakan)) {
+    return { valid: false, meterAwal: NaN, tunggakan: NaN, message: 'Nominal tunggakan terlalu besar atau tidak valid.' };
+  }
+  return { valid: true, meterAwal, tunggakan };
+}
 
 interface DataPelangganViewProps {
   customers: Customer[];
@@ -195,13 +221,18 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
       return;
     }
 
-    const tunggakanVal = Number(formTunggakan) || 0;
+    const numericCheck = validateCustomerFormInput(formMeterAwal, formTunggakan);
+    if (!numericCheck.valid) {
+      setErrorMsg(numericCheck.message || 'Nilai angka tidak valid.');
+      return;
+    }
+
     const customerObj: Customer = {
       id: formId.trim().toUpperCase(),
       nama: formNama.trim(),
-      meterAwal: Number(formMeterAwal) || 0,
-      tunggakan: tunggakanVal,
-      status: tunggakanVal <= 0 ? 'LUNAS' : 'BELUM LUNAS'
+      meterAwal: numericCheck.meterAwal,
+      tunggakan: numericCheck.tunggakan,
+      status: numericCheck.tunggakan <= 0 ? 'LUNAS' : 'BELUM LUNAS'
     };
 
     if (editingCustomer) {
@@ -263,9 +294,9 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
   };
 
   // Samakan sumber saldo tunggakan dengan DashboardView
-  const meterMap = new Map(meterRecords.map(m => [m.id, m]));
+  const meterMap = new Map(meterRecords.map(m => [String(m.id || '').trim().toUpperCase(), m]));
   const customersWithSyncedDebt = customers.map(c => {
-    const m = meterMap.get(c.id);
+    const m = meterMap.get(String(c.id || '').trim().toUpperCase());
     const effectiveTunggakan = m ? Math.max(0, Number(m.sisaTagihan) || 0) : Math.max(0, Number(c.tunggakan) || 0);
     return {
       ...c,
@@ -285,7 +316,7 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
   });
 
   const handleSendWA = (c: Customer) => {
-    const meter = meterMap.get(c.id);
+    const meter = meterMap.get(String(c.id || '').trim().toUpperCase());
     const msg = generateWhatsAppMessage({
       namaUsaha: settings.namaUsaha,
       namaPelanggan: c.nama,
@@ -294,10 +325,12 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
       meterLalu: meter ? meter.meterLalu : c.meterAwal,
       meterKini: meter ? meter.meterKini : c.meterAwal,
       pemakaian: meter ? meter.pemakaian : 0,
-      tarif: meter?.tarif && meter.tarif > 0 ? meter.tarif : settings.tarifDefault,
+      tarif: resolveMeterTarif(meter, settings.tarifDefault),
       biayaAir: meter ? meter.biayaAir : 0,
       tunggakanLalu: meter ? meter.tunggakanLalu : c.tunggakan,
       totalTagihan: meter ? meter.totalTagihan : c.tunggakan,
+      sudahDibayar: meter ? Math.max(0, Number(meter.terbayar) || 0) : 0,
+      sisaTunggakan: meter ? Math.max(0, Number(meter.sisaTagihan) || 0) : Math.max(0, Number(c.tunggakan) || 0),
       namaBankRek: settings.namaBankRek,
       catatan: settings.catatanStruk,
       usageOnly: isPencatat
@@ -707,7 +740,9 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
         >
           <div className="bg-slate-800 border border-slate-700 rounded-2xl w-full max-w-2xl p-6 shadow-2xl relative max-h-[90vh] flex flex-col">
             <button
+              type="button"
               onClick={() => setIsBulkModalOpen(false)}
+              aria-label="Tutup modal tempel massal"
               className="absolute top-4 right-4 p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-700"
             >
               <X className="w-5 h-5" />
@@ -907,6 +942,7 @@ Rudi Hartono	90	Rp 19.000`}
               <button
                 type="button"
                 onClick={() => setForceDeleteTarget(null)}
+                aria-label="Tutup konfirmasi hapus paksa"
                 className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-700"
               >
                 <X className="w-4 h-4" />

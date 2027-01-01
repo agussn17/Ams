@@ -26,7 +26,9 @@ export const PeriodeRolloverModal: React.FC<PeriodeRolloverModalProps> = ({
   onConfirmRollover,
   onClose
 }) => {
-  useModalDialog(true, onClose);
+  const [confirmedCheck, setConfirmedCheck] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  useModalDialog(true, onClose, isSubmitting);
   const currentPeriod = formatPeriode(settings.periodeAktif) || settings.periodeAktif;
   const [newPeriod] = useState(() => {
     const parts = currentPeriod.split(' ');
@@ -45,8 +47,6 @@ export const PeriodeRolloverModal: React.FC<PeriodeRolloverModalProps> = ({
     return 'Bulan Baru';
   });
 
-  const [confirmedCheck, setConfirmedCheck] = useState(false);
-  const [isSubmitting, setIsSubmitting] = useState(false);
   const hasUnsyncedActions =
     (pendingSyncCount || 0) > 0 ||
     (deadLetterCount || 0) > 0 ||
@@ -75,8 +75,11 @@ export const PeriodeRolloverModal: React.FC<PeriodeRolloverModalProps> = ({
     >
       <div className="bg-slate-800 border border-slate-700 rounded-2xl w-full max-w-lg p-6 shadow-2xl relative">
         <button
+          type="button"
+          disabled={isSubmitting}
           onClick={onClose}
-          className="absolute top-4 right-4 p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-700"
+          aria-label="Tutup modal tutup periode"
+          className="absolute top-4 right-4 p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-700 disabled:opacity-50"
         >
           <X className="w-5 h-5" />
         </button>
@@ -178,8 +181,9 @@ export const PeriodeRolloverModal: React.FC<PeriodeRolloverModalProps> = ({
           <div className="flex items-center justify-end gap-2 pt-2">
             <button
               type="button"
+              disabled={isSubmitting}
               onClick={onClose}
-              className="px-4 py-2 rounded-xl bg-slate-700 text-slate-300 hover:text-white text-xs font-semibold"
+              className="px-4 py-2 rounded-xl bg-slate-700 text-slate-300 hover:text-white disabled:opacity-50 text-xs font-semibold"
             >
               Batal
             </button>

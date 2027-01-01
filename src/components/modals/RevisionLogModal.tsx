@@ -11,43 +11,56 @@ import { MeterRecord, PaymentTransaction } from '../../types';
 import { formatRupiah, formatNumber, formatTanggal } from '../../utils/formatters';
 import { useModalDialog } from '../../hooks/useModalDialog';
 
-interface RevisionLogModalProps {
-  isOpen: boolean;
-  onClose: () => void;
-  meterRecords: MeterRecord[];
-  transactions: PaymentTransaction[];
+export interface MeterRevisionViewItem {
+  id: string;
+  customerName: string;
+  logId: string;
+  timestamp: string;
+  meterKiniSebelum: number;
+  meterKiniSesudah: number;
+  meterLaluSebelum?: number;
+  meterLaluSesudah?: number;
+  pemakaianSebelum?: number;
+  pemakaianSesudah?: number;
+  alasan: string;
+  petugas: string;
+  tipe: string;
 }
 
-export const RevisionLogModal: React.FC<RevisionLogModalProps> = ({
-  isOpen,
-  onClose,
-  meterRecords,
-  transactions
-}) => {
-  const [activeTab, setActiveTab] = useState<'meter' | 'payment'>('meter');
-  const [searchTerm, setSearchTerm] = useState('');
+export interface PaymentRevisionViewItem {
+  noTransaksi: string;
+  idPelanggan: string;
+  namaPelanggan: string;
+  timestamp: string;
+  jumlahSebelum: number;
+  jumlahSesudah: number;
+  alasan: string;
+  petugas: string;
+  status: 'DIREVISI' | 'DIBATALKAN';
+  isCancelled: boolean;
+}
 
-  useModalDialog(isOpen, onClose);
+export function getMeterRevisionTypeMeta(tipe: string): { label: string; className: string } {
+  if (tipe === 'BATAL_CATAT') {
+    return {
+      label: 'Pembatalan Catat',
+      className: 'text-rose-300 bg-rose-500/15 border border-rose-500/30'
+    };
+  }
+  if (tipe === 'GANTI_FOTO') {
+    return {
+      label: 'Ganti Foto',
+      className: 'text-cyan-300 bg-cyan-500/15 border border-cyan-500/30'
+    };
+  }
+  return {
+    label: 'Revisi Angka',
+    className: 'text-amber-400 bg-amber-500/10 border border-amber-500/20'
+  };
+}
 
-  if (!isOpen) return null;
-
-  // Collect all meter revisions
-  const meterRevisions: Array<{
-    id: string;
-    customerName: string;
-    logId: string;
-    timestamp: string;
-    meterKiniSebelum: number;
-    meterKiniSesudah: number;
-    meterLaluSebelum?: number;
-    meterLaluSesudah?: number;
-    pemakaianSebelum?: number;
-    pemakaianSesudah?: number;
-    alasan: string;
-    petugas: string;
-    tipe: string;
-  }> = [];
-
+export function collectMeterRevisionEntries(meterRecords: MeterRecord[]): MeterRevisionViewItem[] {
+  const meterRevisions: MeterRevisionViewItem[] = [];
   meterRecords.forEach(m => {
     if (m.revisionHistory && m.revisionHistory.length > 0) {
       m.revisionHistory.forEach(log => {
@@ -82,24 +95,15 @@ export const RevisionLogModal: React.FC<RevisionLogModalProps> = ({
       });
     }
   });
+  return meterRevisions;
+}
 
-  // Collect all payment revisions & cancellations
-  const paymentRevisions: Array<{
-    noTransaksi: string;
-    idPelanggan: string;
-    namaPelanggan: string;
-    timestamp: string;
-    jumlahSebelum: number;
-    jumlahSesudah: number;
-    alasan: string;
-    petugas: string;
-    status: string;
-    isCancelled?: boolean;
-  }> = [];
-
+export function collectPaymentRevisionEntries(transactions: PaymentTransaction[]): PaymentRevisionViewItem[] {
+  const paymentRevisions: PaymentRevisionViewItem[] = [];
   transactions.forEach(t => {
     if (t.revisionHistory && t.revisionHistory.length > 0) {
       t.revisionHistory.forEach(log => {
+        const isVoidEntry = log.tipe === 'BATAL_TRANSAKSI';
         paymentRevisions.push({
           noTransaksi: t.noTransaksi,
           idPelanggan: t.idPelanggan,
@@ -109,8 +113,8 @@ export const RevisionLogModal: React.FC<RevisionLogModalProps> = ({
           jumlahSesudah: log.jumlahBayarSesudah,
           alasan: log.alasan,
           petugas: log.petugas,
-          status: 'DIREVISI',
-          isCancelled: t.isCancelled
+          status: isVoidEntry ? 'DIBATALKAN' : 'DIREVISI',
+          isCancelled: isVoidEntry
         });
       });
     } else if (t.isRevised) {
@@ -124,7 +128,7 @@ export const RevisionLogModal: React.FC<RevisionLogModalProps> = ({
         alasan: t.lastRevisionReason || 'Revisi pembayaran',
         petugas: t.kasir,
         status: 'DIREVISI',
-        isCancelled: t.isCancelled
+        isCancelled: false
       });
     } else if (t.isCancelled) {
       paymentRevisions.push({
@@ -141,6 +145,31 @@ export const RevisionLogModal: React.FC<RevisionLogModalProps> = ({
       });
     }
   });
+  return paymentRevisions;
+}
+
+interface RevisionLogModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  meterRecords: MeterRecord[];
+  transactions: PaymentTransaction[];
+}
+
+export const RevisionLogModal: React.FC<RevisionLogModalProps> = ({
+  isOpen,
+  onClose,
+  meterRecords,
+  transactions
+}) => {
+  const [activeTab, setActiveTab] = useState<'meter' | 'payment'>('meter');
+  const [searchTerm, setSearchTerm] = useState('');
+
+  useModalDialog(isOpen, onClose);
+
+  if (!isOpen) return null;
+
+  const meterRevisions = collectMeterRevisionEntries(meterRecords);
+  const paymentRevisions = collectPaymentRevisionEntries(transactions);
 
   const parseTimestampMs = (raw?: string): number => {
     if (!raw || raw === '-') return 0;
@@ -194,6 +223,7 @@ export const RevisionLogModal: React.FC<RevisionLogModalProps> = ({
           </div>
           <button
             onClick={onClose}
+            aria-label="Tutup log revisi"
             className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-700 transition-colors"
           >
             <X className="w-5 h-5" />
@@ -287,9 +317,14 @@ export const RevisionLogModal: React.FC<RevisionLogModalProps> = ({
 
                   <div className="flex justify-between items-center text-[11px] text-slate-400 pt-1">
                     <span>Petugas: <strong className="text-slate-300">{rev.petugas || 'Admin Air'}</strong></span>
-                    <span className="text-amber-400 bg-amber-500/10 border border-amber-500/20 px-2 py-0.2 rounded-full font-semibold">
-                      {rev.tipe === 'BATAL_CATAT' ? 'Pembatalan Catat' : 'Revisi Angka'}
-                    </span>
+                    {(() => {
+                      const meta = getMeterRevisionTypeMeta(rev.tipe);
+                      return (
+                        <span className={`${meta.className} px-2 py-0.5 rounded-full font-semibold`}>
+                          {meta.label}
+                        </span>
+                      );
+                    })()}
                   </div>
                 </div>
               ))

@@ -257,6 +257,7 @@ export function generateWhatsAppMessage(params: {
   biayaAir: number;
   tunggakanLalu: number;
   totalTagihan: number;
+  sudahDibayar?: number;
   jumlahBayar?: number;
   sisaTunggakan?: number;
   noTransaksi?: string;
@@ -304,6 +305,17 @@ Rincian Meter:
 Terima kasih.`;
   }
 
+  const paid = Math.max(0, Number(params.sudahDibayar) || 0);
+  const hasExplicitSisa = params.sisaTunggakan !== undefined && params.sisaTunggakan !== null;
+  const sisa = hasExplicitSisa
+    ? Math.max(0, Number(params.sisaTunggakan) || 0)
+    : Math.max(0, params.totalTagihan - paid);
+  const showBalanceBreakdown = (paid > 0) || (hasExplicitSisa && sisa !== Math.max(0, params.totalTagihan));
+  const summarySection = showBalanceBreakdown
+    ? `Total Tagihan : ${formatRupiah(params.totalTagihan)}${paid > 0 ? `\nSudah Dibayar : ${formatRupiah(paid)}` : ''}
+${sisa <= 0 ? '*STATUS : LUNAS ✅*' : `*SISA TAGIHAN : ${formatRupiah(sisa)}*`}`
+    : `*TOTAL TAGIHAN : ${formatRupiah(params.totalTagihan)}*`;
+
   return `${headerPrefix}*TAGIHAN PEMAKAIAN AIR*
 ----------------------------------------
 Nama : *${params.namaPelanggan}*
@@ -318,7 +330,7 @@ Rincian Tagihan:
 • Biaya Air : ${formatRupiah(params.biayaAir)}
 • Tunggakan Lalu : ${formatRupiah(params.tunggakanLalu)}
 ----------------------------------------
-*TOTAL TAGIHAN : ${formatRupiah(params.totalTagihan)}*
+${summarySection}
 ----------------------------------------
 ${rekeningSection}Terima kasih.`;
 }
@@ -409,7 +421,14 @@ export function isSafeImageSrc(src?: string | null): string | undefined {
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol === 'https:') {
-      return parsed.toString();
+      const host = parsed.hostname.toLowerCase();
+      if (
+        host === 'drive.google.com' ||
+        host === 'docs.google.com' ||
+        host.endsWith('.googleusercontent.com')
+      ) {
+        return parsed.toString();
+      }
     }
   } catch {
     return undefined;
@@ -530,4 +549,30 @@ export function sanitizeFileNameSegment(raw?: string | null, fallback = 'AIR'): 
   return cleaned || fallback;
 }
 
+function parseNonNegFiniteTarif(raw: unknown): number | null {
+  if (raw === undefined || raw === null || typeof raw === 'boolean') return null;
+  if (typeof raw === 'string' && raw.trim() === '') return null;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
 
+/** True bila baris meter memiliki tarif terkunci yang valid (termasuk tarif = 0 saat sudah tercatat). */
+export function isFrozenMeterTarif(
+  meter?: { tarif?: unknown; isRecorded?: unknown } | null
+): boolean {
+  if (!meter) return false;
+  const parsed = parseNonNegFiniteTarif(meter.tarif);
+  if (parsed === null) return false;
+  return Boolean(meter.isRecorded === true) || parsed > 0;
+}
+
+/** Kembalikan tarif efektif baris meter tanpa menimpa tarif beku 0 dengan tarif default. */
+export function resolveMeterTarif(
+  meter: { tarif?: unknown; isRecorded?: unknown } | null | undefined,
+  defaultTarif: unknown
+): number {
+  if (meter && isFrozenMeterTarif(meter)) {
+    return parseNonNegFiniteTarif(meter.tarif) ?? 0;
+  }
+  return parseNonNegFiniteTarif(defaultTarif) ?? 0;
+}

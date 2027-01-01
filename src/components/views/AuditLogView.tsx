@@ -133,6 +133,8 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
   const [searchInput, setSearchInput] = useState<string>('');
   const [debouncedSearch, setDebouncedSearch] = useState<string>('');
   const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [isLoadingMore, setIsLoadingMore] = useState<boolean>(false);
+  const [isExportingCsv, setIsExportingCsv] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [selectedLog, setSelectedLog] = useState<AuditLogEntry | null>(null);
   const [copiedRequestId, setCopiedRequestId] = useState<boolean>(false);
@@ -170,19 +172,27 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
   }, [selectedLog]);
 
   const fetchAuditLogs = useCallback(
-    async (notifyOnError = false) => {
+    async (notifyOnError = false, offset = 0, append = false) => {
       if (!canQueryServer || !webAppUrl || !authToken) return;
 
-      abortControllerRef.current?.abort();
+      if (!append) {
+        abortControllerRef.current?.abort();
+      }
       const controller = new AbortController();
-      abortControllerRef.current = controller;
+      if (!append) {
+        abortControllerRef.current = controller;
+      }
       let timedOut = false;
       const timeoutId = window.setTimeout(() => {
         timedOut = true;
         controller.abort();
       }, 15_000);
 
-      setIsLoading(true);
+      if (append) {
+        setIsLoadingMore(true);
+      } else {
+        setIsLoading(true);
+      }
       setErrorMsg('');
 
       try {
@@ -193,6 +203,7 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
             action: 'getAuditLogs',
             token: authToken,
             limit: 250,
+            offset,
             aksi: selectedAksi,
             entityType: selectedEntityType,
             search: debouncedSearch
@@ -201,7 +212,7 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
         });
 
         const payload = await res.json();
-        if (controller.signal.aborted || abortControllerRef.current !== controller) return;
+        if (controller.signal.aborted || (!append && abortControllerRef.current !== controller)) return;
 
         if (payload?.authRequired === true) {
           window.dispatchEvent(new Event('auth-expired'));
@@ -217,14 +228,19 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
           return;
         }
 
-        setLogs(Array.isArray(payload?.logs) ? payload.logs : []);
+        const nextRows: AuditLogEntry[] = Array.isArray(payload?.logs) ? payload.logs : [];
+        if (append) {
+          setLogs((prev) => [...prev, ...nextRows]);
+        } else {
+          setLogs(nextRows);
+        }
         setTotalCount(Number(payload?.totalCount) || 0);
         if (Array.isArray(payload?.availableActions)) {
           setAvailableActions(payload.availableActions);
         }
       } catch (err) {
         if ((err as Error)?.name === 'AbortError') {
-          if (timedOut && abortControllerRef.current === controller) {
+          if (timedOut && (append || abortControllerRef.current === controller)) {
             const msg = 'Waktu tunggu habis saat memuat log audit (15 detik). Silakan coba lagi.';
             setErrorMsg(msg);
             if (notifyOnError) {
@@ -233,7 +249,7 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
           }
           return;
         }
-        if (abortControllerRef.current !== controller) return;
+        if (!append && abortControllerRef.current !== controller) return;
         const msg = 'Tidak dapat terhubung ke server Google Apps Script. Periksa koneksi internet Anda.';
         setErrorMsg(msg);
         if (notifyOnError) {
@@ -241,7 +257,9 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
         }
       } finally {
         window.clearTimeout(timeoutId);
-        if (abortControllerRef.current === controller) {
+        if (append) {
+          setIsLoadingMore(false);
+        } else if (abortControllerRef.current === controller) {
           abortControllerRef.current = null;
           setIsLoading(false);
         }
@@ -268,8 +286,77 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
     return Array.from(unique).sort((a, b) => getActionLabel(a).localeCompare(getActionLabel(b), 'id'));
   }, [availableActions]);
 
-  const handleExportCsv = () => {
-    if (logs.length === 0) return;
+  const handleExportCsv = async () => {
+    if (logs.length === 0 || isExportingCsv) return;
+
+    let rowsToExport: AuditLogEntry[] = logs;
+    let exportTruncated = false;
+
+    if (totalCount > logs.length && canQueryServer && webAppUrl && authToken) {
+      setIsExportingCsv(true);
+      try {
+        const collected: AuditLogEntry[] = [];
+        const pageSize = 500;
+        const maxPages = 20;
+        let offset = 0;
+        let serverTotal = totalCount;
+
+        for (let page = 0; page < maxPages; page++) {
+          const controller = new AbortController();
+          const timeoutId = window.setTimeout(() => controller.abort(), 15_000);
+          let payload: any;
+          try {
+            const res = await fetch(webAppUrl.trim(), {
+              method: 'POST',
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify({
+                action: 'getAuditLogs',
+                token: authToken,
+                limit: pageSize,
+                offset,
+                aksi: selectedAksi,
+                entityType: selectedEntityType,
+                search: debouncedSearch
+              }),
+              signal: controller.signal
+            });
+            payload = await res.json();
+            if (payload?.authRequired === true) {
+              window.dispatchEvent(new Event('auth-expired'));
+              return;
+            }
+            if (!res.ok || payload?.success === false || payload?.status === 'error') {
+              throw new Error(payload?.message || 'Gagal mengambil seluruh halaman log audit.');
+            }
+          } finally {
+            window.clearTimeout(timeoutId);
+          }
+
+          const batch: AuditLogEntry[] = Array.isArray(payload?.logs) ? payload.logs : [];
+          collected.push(...batch);
+          serverTotal = Number(payload?.totalCount) || collected.length;
+          offset += batch.length;
+
+          if (!payload?.hasMore || batch.length === 0 || offset >= serverTotal) {
+            break;
+          }
+          if (page === maxPages - 1 && offset < serverTotal) {
+            exportTruncated = true;
+          }
+        }
+
+        if (collected.length > 0) {
+          rowsToExport = collected;
+        }
+      } catch (err) {
+        const msg = (err as Error)?.message || 'Gagal memuat seluruh log audit dari server.';
+        onShowToast?.(msg, 'error', 'Export CSV Gagal');
+        setIsExportingCsv(false);
+        return;
+      } finally {
+        setIsExportingCsv(false);
+      }
+    }
 
     const headers = [
       'Timestamp',
@@ -288,7 +375,7 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
 
     const lines = [
       headers.map(sanitizeCsvCell).join(','),
-      ...logs.map((row) =>
+      ...rowsToExport.map((row) =>
         [
           row.timestamp,
           row.requestId,
@@ -318,9 +405,15 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
     document.body.appendChild(anchor);
     anchor.click();
     document.body.removeChild(anchor);
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 
-    onShowToast?.(`${logs.length} baris log audit berhasil diekspor ke CSV.`, 'success', 'Export CSV Sukses');
+    onShowToast?.(
+      exportTruncated
+        ? `${rowsToExport.length} dari ${totalCount} baris log audit diekspor (batas maksimum 10.000 baris per file). Gunakan filter untuk sisa data.`
+        : `${rowsToExport.length} baris log audit berhasil diekspor ke CSV.`,
+      exportTruncated ? 'warning' : 'success',
+      'Export CSV Sukses'
+    );
   };
 
   const handleCopyRequestId = async (requestId: string) => {
@@ -376,12 +469,16 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
 
           <button
             type="button"
-            onClick={handleExportCsv}
-            disabled={logs.length === 0}
+            onClick={() => void handleExportCsv()}
+            disabled={logs.length === 0 || isExportingCsv}
             className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white px-3.5 py-2 rounded-xl text-xs font-semibold shadow-md shadow-emerald-600/20 transition-colors cursor-pointer"
           >
-            <Download className="w-3.5 h-3.5" />
-            <span>Export CSV</span>
+            {isExportingCsv ? (
+              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Download className="w-3.5 h-3.5" />
+            )}
+            <span>{isExportingCsv ? 'Mengekspor...' : 'Export CSV'}</span>
           </button>
         </div>
       </div>
@@ -543,8 +640,19 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({
               </table>
             </div>
             {totalCount > logs.length && (
-              <div className="px-4 py-2.5 bg-slate-950/60 border-t border-slate-800 text-[11px] text-slate-400">
-                Menampilkan {logs.length} log terbaru dari total {totalCount} log yang cocok. Gunakan filter atau pencarian untuk mempersempit hasil.
+              <div className="px-4 py-3 bg-slate-950/60 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-slate-400">
+                <span>
+                  Menampilkan {logs.length} log terbaru dari total {totalCount} log yang cocok.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void fetchAuditLogs(true, logs.length, true)}
+                  disabled={isLoadingMore || isLoading}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 disabled:cursor-not-allowed text-cyan-300 border border-slate-700 text-[11px] font-semibold transition-colors cursor-pointer shrink-0"
+                >
+                  {isLoadingMore && <RefreshCw className="w-3 h-3 animate-spin" />}
+                  <span>{isLoadingMore ? 'Memuat...' : `Muat Berikutnya (${totalCount - logs.length} lagi)`}</span>
+                </button>
               </div>
             )}
           </div>

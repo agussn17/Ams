@@ -5,7 +5,7 @@ import {
   PaymentTransaction,
   SystemSettings
 } from '../types';
-import { formatPeriode, formatTanggal } from './formatters';
+import { formatPeriode, formatTanggal, isRevisionLogMethod } from './formatters';
 
 export const MONTH_NAMES_ID = [
   'Januari',
@@ -221,11 +221,11 @@ export function reconstructReportForMonthKey(
       ...t,
       tanggal: formatTanggal(t.tanggal) || t.tanggal
     }))
-    .sort((a, b) => a.tanggal.localeCompare(b.tanggal));
+    .sort((a, b) => a.tanggal.localeCompare(b.tanggal) || String(a.noTransaksi || '').localeCompare(String(b.noTransaksi || '')));
 
   const activeMonthTxs = monthTxs.filter(t => !t.isCancelled);
   const customerPaymentTxs = activeMonthTxs.filter(t =>
-    t.idPelanggan !== 'SYS' && !['PENYESUAIAN', 'REVISI METER', 'REVISI PEMBAYARAN'].includes(String(t.metode || '').toUpperCase())
+    t.idPelanggan !== 'SYS' && String(t.metode || '').toUpperCase() !== 'PENYESUAIAN' && !isRevisionLogMethod(t.metode)
   );
 
   // Collect all unique customer IDs in consistent order (case-insensitive)
@@ -246,7 +246,7 @@ export function reconstructReportForMonthKey(
       orderedIds.push(m.id);
     }
   });
-  monthTxs.filter(t => normalizeId(t.idPelanggan) !== 'SYS' && String(t.metode || '').toUpperCase() !== 'PENYESUAIAN').forEach(t => {
+  monthTxs.filter(t => normalizeId(t.idPelanggan) !== 'SYS' && String(t.metode || '').toUpperCase() !== 'PENYESUAIAN' && !isRevisionLogMethod(t.metode)).forEach(t => {
     const key = normalizeId(t.idPelanggan);
     if (key && !seen.has(key)) {
       seen.add(key);

@@ -289,8 +289,12 @@ function migrasiV2(dryRun) {
 
         var formulaStr = String(tarifFormulas[rIdx][0] || "").trim();
         if (formulaStr.indexOf("=") === 0) {
-          var currentTarifNum = Number(inputVals[rIdx][5]);
-          var frozenValue = (isFinite(currentTarifNum) && currentTarifNum > 0) ? currentTarifNum : defaultTarif;
+          var rawTarifCell = inputVals[rIdx][5];
+          var currentTarifNum = Number(rawTarifCell);
+          var hasExplicitTarif = rawTarifCell !== "" && rawTarifCell !== null && rawTarifCell !== undefined &&
+            typeof rawTarifCell !== "boolean" && String(rawTarifCell).trim() !== "" &&
+            isFinite(currentTarifNum) && currentTarifNum >= 0;
+          var frozenValue = hasExplicitTarif ? currentTarifNum : defaultTarif;
           rowsToFreeze.push({ row: rIdx + 2, value: frozenValue });
         }
       }

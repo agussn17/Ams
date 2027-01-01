@@ -122,11 +122,18 @@ export const LoginView: React.FC<LoginViewProps> = ({
       }
       const data = await res.json();
       if (data && data.status === 'success') {
-        const versionText = data.apiVersion ? ` (API v${data.apiVersion})` : '';
-        setConnectionTestResult({
-          ok: true,
-          message: `Koneksi berhasil${versionText}. Server siap dihubungkan.`
-        });
+        const apiVer = Number(data.apiVersion);
+        if (!Number.isFinite(apiVer) || apiVer < 3) {
+          setConnectionTestResult({
+            ok: false,
+            message: `Terhubung, tetapi versi API server (${Number.isFinite(apiVer) ? `v${apiVer}` : 'lama'}) perlu diperbarui ke API v3 sebelum digunakan.`
+          });
+        } else {
+          setConnectionTestResult({
+            ok: true,
+            message: `Koneksi berhasil (API v${apiVer}). Server siap dihubungkan.`
+          });
+        }
       } else {
         setConnectionTestResult({
           ok: false,

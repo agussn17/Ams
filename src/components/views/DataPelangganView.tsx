@@ -9,7 +9,7 @@ import {
   ClipboardList,
 } from 'lucide-react';
 import { Customer, MeterRecord, PaymentTransaction, SystemSettings, UserRole } from '../../types';
-import { formatPeriode, formatRupiah, formatNumber, generateWhatsAppMessage, isRevisionLogMethod, resolveMeterTarif, safeOpenWhatsApp } from '../../utils/formatters';
+import { formatPeriode, formatRupiah, generateWhatsAppMessage, isRevisionLogMethod, resolveMeterTarif, safeOpenWhatsApp } from '../../utils/formatters';
 import { filterTransactionsByPeriod } from '../../utils/periodReports';
 import { BulkParseError, getNextCustomerId, parseBulkCustomersText } from '../../utils/bulkParser';
 import { useModalDialog } from '../../hooks/useModalDialog';

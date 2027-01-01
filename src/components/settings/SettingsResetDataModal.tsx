@@ -5,6 +5,7 @@ export interface SettingsResetDataModalProps {
   isOpen: boolean;
   dialogRef: React.Ref<HTMLDivElement>;
   isResetting: boolean;
+  canReset: boolean;
   confirmText: string;
   adminPassword: string;
   showPassword: boolean;
@@ -21,6 +22,7 @@ export const SettingsResetDataModal: React.FC<SettingsResetDataModalProps> = ({
   isOpen,
   dialogRef,
   isResetting,
+  canReset,
   confirmText,
   adminPassword,
   showPassword,
@@ -57,29 +59,7 @@ export const SettingsResetDataModal: React.FC<SettingsResetDataModalProps> = ({
                     <X className="w-4 h-4" />
                   </button>
                 </div>
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    if (confirmText !== 'RESET' || adminPassword.length === 0 || isResetting || !onResetDefault) {
-                      return;
-                    }
-                    setResetError(null);
-                    setIsResettingData(true);
-                    try {
-                      const result = await onResetDefault(adminPassword);
-                      if (result.success) {
-                        onClose();
-                      } else {
-                        setResetError(result.message || 'Verifikasi gagal: Password Admin salah atau akses ditolak.');
-                      }
-                    } catch (err: any) {
-                      setResetError(err?.message || 'Gagal menjalankan reset data.');
-                    } finally {
-                      setIsResettingData(false);
-                    }
-                  }}
-                  className="p-5 space-y-4"
-                >
+                <form onSubmit={onSubmit} className="p-5 space-y-4">
                   <p className="text-xs text-slate-300 leading-relaxed">
                     Tindakan ini akan mengosongkan seluruh data operasional (pelanggan, input meter, pembayaran, riwayat transaksi, laporan, arsip, titik pulih lokal, dan antrean offline). Akun pengguna dan pengaturan tetap dipertahankan. Cadangan JSON akan diunduh otomatis tepat sebelum penghapusan.
                   </p>
@@ -145,20 +125,14 @@ export const SettingsResetDataModal: React.FC<SettingsResetDataModalProps> = ({
                     <button
                       type="button"
                       disabled={isResetting}
-                      onClick={() => {
-                        setIsResetModalOpen(false);
-                        setResetConfirmText('');
-                        setResetAdminPassword('');
-                        setShowResetPassword(false);
-                        setResetError(null);
-                      }}
+                      onClick={onClose}
                       className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-slate-200 text-xs font-medium transition-colors cursor-pointer"
                     >
                       Batal
                     </button>
                     <button
                       type="submit"
-                      disabled={confirmText !== 'RESET' || adminPassword.length === 0 || isResetting || !onResetDefault}
+                      disabled={confirmText !== 'RESET' || adminPassword.length === 0 || isResetting || !canReset}
                       className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:bg-slate-700 disabled:text-slate-400 disabled:cursor-not-allowed text-white text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
                     >
                       {isResetting ? (

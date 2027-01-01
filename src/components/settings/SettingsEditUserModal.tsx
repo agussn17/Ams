@@ -91,7 +91,7 @@ export const SettingsEditUserModal: React.FC<SettingsEditUserModalProps> = ({
                       />
                       <button
                         type="button"
-                        onClick={() => onToggleShowPassword((prev) => !prev)}
+                        onClick={() => onToggleShowPassword(!showPassword)}
                         className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 cursor-pointer"
                         aria-label={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
                       >

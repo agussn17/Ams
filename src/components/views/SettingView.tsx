@@ -25,7 +25,6 @@ import {
   Pencil,
   Trash2,
   LogOut,
-  X,
   KeyRound,
   ShieldCheck
 } from 'lucide-react';
@@ -1661,6 +1660,7 @@ export const SettingView: React.FC<SettingViewProps> = ({
         isOpen={isResetModalOpen}
         dialogRef={resetDialogRef}
         isResetting={isResettingData}
+        canReset={Boolean(onResetDefault)}
         confirmText={resetConfirmText}
         adminPassword={resetAdminPassword}
         showPassword={showResetPassword}

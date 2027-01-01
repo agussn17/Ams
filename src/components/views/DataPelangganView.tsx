@@ -22,7 +22,7 @@ import { filterTransactionsByPeriod } from '../../utils/periodReports';
 import { BulkParseError, getNextCustomerId, parseBulkCustomersText } from '../../utils/bulkParser';
 import { useModalDialog } from '../../hooks/useModalDialog';
 
-import { MAX_CUSTOMER_METER_AWAL, validateCustomerFormInput } from '../../utils/customerValidation';
+import { validateCustomerFormInput } from '../../utils/customerValidation';
 export { MAX_CUSTOMER_METER_AWAL, validateCustomerFormInput } from '../../utils/customerValidation';
 
 interface DataPelangganViewProps {

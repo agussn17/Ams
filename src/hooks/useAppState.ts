@@ -12,21 +12,21 @@ import type { ToastItem, ToastType } from '../components/modals/ToastNotificatio
 import {
   INITIAL_CUSTOMERS, INITIAL_METER_RECORDS, INITIAL_SETTINGS, INITIAL_TRANSACTIONS, INITIAL_PERIOD_REPORTS
 } from '../constants/initialData';
-import { formatPeriode, formatTanggal } from './formatters';
-import { normalizeUserRole } from './auth';
+import { formatPeriode, formatTanggal } from '../utils/formatters';
+import { normalizeUserRole } from '../utils/auth';
 import {
   getDeadLetterCountForCurrentUser,
   getPendingOfflineCountForCurrentUser,
   getUnownedOfflineQueueCount,
   OfflineActionResult
-} from './offlineSync';
+} from '../utils/offlineSync';
 import {
   STORAGE_KEY_SETTINGS, STORAGE_KEY_CUSTOMERS, STORAGE_KEY_METERS, STORAGE_KEY_TRANSACTIONS,
   STORAGE_KEY_SYNC, STORAGE_KEY_PERIOD_REPORTS, STORAGE_KEY_CHECKPOINT, STORAGE_KEY_CURRENT_USER,
   STORAGE_KEY_USERS, STORAGE_KEY_REVISION_REQUESTS, safeSetLocalStorage,
   PERSISTED_SESSION_TTL_MS, serializePersistedSession, parsePersistedSession,
   BalanceDraftState, PendingOptimisticPayment
-} from './appStateHelpers';
+} from '../utils/appStateHelpers';
 
 export function useAppState() {
   const [settings, setSettings] = useState<SystemSettings>(() => {

@@ -8,7 +8,7 @@ import {
   INITIAL_CUSTOMERS, INITIAL_METER_RECORDS, INITIAL_SETTINGS, INITIAL_TRANSACTIONS, INITIAL_PERIOD_REPORTS
 } from './constants/initialData';
 import { Header } from './components/Header';
-import { Navigation, TabKey } from './components/Navigation';
+import { Navigation } from './components/Navigation';
 import { LoginView } from './components/LoginView';
 const DashboardView = React.lazy(() => import('./components/views/DashboardView').then(m => ({ default: m.DashboardView })));
 const DataPelangganView = React.lazy(() => import('./components/views/DataPelangganView').then(m => ({ default: m.DataPelangganView })));
@@ -25,7 +25,7 @@ const UserGuideModal = React.lazy(() => import('./components/modals/UserGuideMod
 const CashReconciliationModal = React.lazy(() => import('./components/modals/CashReconciliationModal').then(m => ({ default: m.CashReconciliationModal })));
 const SyncModal = React.lazy(() => import('./components/modals/SyncModal').then(m => ({ default: m.SyncModal })));
 import { ConfirmModal } from './components/modals/ConfirmModal';
-import { ToastNotification, ToastItem, ToastType } from './components/modals/ToastNotification';
+import { ToastNotification } from './components/modals/ToastNotification';
 import { createSnapshotFromState, filterTransactionsByPeriod, getTxMonthKey, periodNameToKey } from './utils/periodReports';
 import { formatPeriode, formatTanggal, formatRupiah, formatNumber, isRevisionLogMethod, isValidGasWebAppUrl } from './utils/formatters';
 import { hashPasswordLocal, normalizeUserRole, validateNewPassword, verifyLocalUserPassword } from './utils/auth';
@@ -39,7 +39,7 @@ import {
   OFFLINE_QUEUE_CHANGED_EVENT, OFFLINE_DEAD_LETTER_CHANGED_EVENT,
   REQUIRED_API_VERSION, parseApiVersion, setWritesBlockedByApiVersion,
   isSnapshotUnstableResponse, canApplySnapshotResponse,
-  OfflineActionResult, OfflineRejection, OfflineStorageFullDetail, OfflinePhotoWarningDetail
+  OfflineRejection, OfflineStorageFullDetail, OfflinePhotoWarningDetail
 } from './utils/offlineSync';
 import { clearPrivatePhotoCache } from './utils/photoLoader';
 import {
@@ -52,7 +52,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { AlertTriangle, CheckCircle2, Clock, RefreshCw } from 'lucide-react';
 
 import { STORAGE_KEY_SETTINGS, STORAGE_KEY_CUSTOMERS, STORAGE_KEY_METERS, STORAGE_KEY_TRANSACTIONS, STORAGE_KEY_SYNC, STORAGE_KEY_PERIOD_REPORTS, STORAGE_KEY_CHECKPOINT, STORAGE_KEY_CURRENT_USER, STORAGE_KEY_USERS, STORAGE_KEY_REVISION_REQUESTS, safeSetLocalStorage, FETCH_TIMEOUT_MS, fetchWithTimeout, fetchJsonWithTimeout, PERSISTED_SESSION_TTL_MS, USERS_FETCH_COOLDOWN_MS, serializePersistedSession, parsePersistedSession, persistSessionEnvelopeForUser, isSameActiveAsyncSession, resolveTargetedRollbackStatus, restoreUnrecordedTariffSnapshots, restoreSingleEntityInList, removeAddedRecordsById, restoreTransactionSnapshotInList, applyAtomicPaymentMutationRollback, canSafePullAfterSkippedRollback, isPullApplySafe, captureBalanceMutationSignature, evaluateReplaceMasterRollbackAllowed, mergeBulkAppendIntoDraft, shouldDeleteOrphanPhotoAfterRollback, resolveAdminWriteFeedback, mergeRemoteUsersList, shouldRollbackOptimisticPayment, removeOptimisticTransactionById, rollbackMeterRecordPaymentDelta, registerInFlightPayment, releaseInFlightPayment, releasePendingOptimisticPayment, isPaymentTxInFlight, getUncommittedPaidDeltaForCustomer, computeRevisedMeterBilling, rollbackCustomerPaymentDeltaClamped, applySequentialMeterRevision, applySequentialPaymentRevision, applySequentialPaymentCancel, resolveSaveMeterCommitAllowed, applySafeSaveMeterRollback, reconcileBalancesByCustomerAuthority, applySequentialMeterReset } from './utils/appStateHelpers';
-import type { UnrecordedTariffSnapshot, PendingOptimisticPayment, BalanceDraftState } from './utils/appStateHelpers';
+import type { UnrecordedTariffSnapshot, PendingOptimisticPayment } from './utils/appStateHelpers';
 export * from './utils/appStateHelpers';
 
 import { useAppState } from './hooks/useAppState';
@@ -98,7 +98,6 @@ export default function App() {
     isSyncModalOpen,
     setIsSyncModalOpen,
     hasPendingLocalRestore,
-    setHasPendingLocalRestore,
     deadLetterCount,
     setDeadLetterCount,
     pendingSyncCount,
@@ -114,7 +113,6 @@ export default function App() {
     centerPopup,
     setCenterPopup,
     toasts,
-    setToasts,
     confirmConfig,
     setConfirmConfig,
     sessionMetaRef,

@@ -33,6 +33,7 @@ import { ReportSummaryCards } from '../reports/ReportSummaryCards';
 
 import { useReportPeriodData } from '../../hooks/useReportPeriodData';
 import { useReportPeriodSelection } from '../../hooks/useReportPeriodSelection';
+import { resolveReportRecordRemainingBalance } from '../../utils/reportCalculations';
 import { useReportExportActions } from '../../hooks/useReportExportActions';
 export { resolveReportRecordRemainingBalance } from '../../utils/reportCalculations';
 

@@ -4,7 +4,7 @@ import type {
   MeterRecord
 } from '../types';
 import type { PeriodReportOption } from '../utils/periodReports';
-import { isRevisionLogMethod, formatPeriode } from '../utils/formatters';
+import { isRevisionLogMethod } from '../utils/formatters';
 import { filterTransactionsByPeriod } from '../utils/periodReports';
 import { resolveReportRecordRemainingBalance } from '../utils/reportCalculations';
 

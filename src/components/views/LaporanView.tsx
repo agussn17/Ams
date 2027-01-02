@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   FileText,
   Download,
@@ -20,13 +20,12 @@ import {
   UserRole
 } from '../../types';
 import {
-  formatPeriode,
   generateGroupSummaryWhatsApp,
   isRevisionLogMethod,
   safeOpenWhatsApp,
   copyTextToClipboard
 } from '../../utils/formatters';
-import { buildAllPeriodReports, filterTransactionsByPeriod } from '../../utils/periodReports';
+import { filterTransactionsByPeriod } from '../../utils/periodReports';
 import { ReportPrintModal } from '../modals/ReportPrintModal';
 import { ReportPaymentDetails } from '../reports/ReportPaymentDetails';
 import { ReportRecordsTable } from '../reports/ReportRecordsTable';
@@ -34,6 +33,7 @@ import { ReportPeriodSelector } from '../reports/ReportPeriodSelector';
 import { ReportCashReconciliation } from '../reports/ReportCashReconciliation';
 import { ReportSummaryCards } from '../reports/ReportSummaryCards';
 
+import { useReportPeriodSelection } from '../../hooks/useReportPeriodSelection';
 import { useReportExportActions } from '../../hooks/useReportExportActions';
 import { resolveReportRecordRemainingBalance } from '../../utils/reportCalculations';
 export { resolveReportRecordRemainingBalance } from '../../utils/reportCalculations';
@@ -73,68 +73,29 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
   const isPencatat = userRole === 'pencatat';
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'LUNAS' | 'BELUM LUNAS' | 'BELUM INPUT'>('ALL');
-  const [selectedPeriodId, setSelectedPeriodId] = useState<string>('ACTIVE');
-  const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
-  const [isCopiedGroup, setIsCopiedGroup] = useState(false);
-  const [isReconciliationDetailOpen, setIsReconciliationDetailOpen] = useState(false);
-
-  // Build available reports: Active period + archived/reconstructed previous months (Petugas hanya periode aktif)
-  const periodOptions = useMemo(() => {
-    const all = buildAllPeriodReports(
-      settings,
-      customers,
-      meterRecords,
-      transactions,
-      isAdmin ? archivedReports : []
-    );
-    return isAdmin ? all : all.filter(p => p.isActive);
-  }, [settings, customers, meterRecords, transactions, archivedReports, isAdmin]);
-
-  const periodKasById = useMemo(() => {
-    const map = new Map<string, number>();
-    periodOptions.forEach(opt => {
-      const cleanOptPeriode = formatPeriode(opt.periode) || opt.periode;
-      const optKas = filterTransactionsByPeriod(opt.transactions, cleanOptPeriode)
-        .filter(t => !t.isCancelled && !isRevisionLogMethod(t.metode))
-        .reduce((acc, t) => acc + (t.jumlahBayar || 0), 0);
-      map.set(opt.id, optKas);
-    });
-    return map;
-  }, [periodOptions]);
-
-  const selectedReport = useMemo(() => {
-    if (!isAdmin) return periodOptions[0];
-    return periodOptions.find(p => p.id === selectedPeriodId) || periodOptions[0];
-  }, [periodOptions, selectedPeriodId, isAdmin]);
-
-  const requestedHistoryPeriodsRef = useRef<Set<string>>(new Set());
-  const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
-
-  useEffect(() => {
-    if (
-      !selectedReport ||
-      selectedReport.isActive ||
-      !hasOlderHistory ||
-      hasAllHistoryLoaded ||
-      !onLoadAllHistory ||
-      isLoadingAllHistory
-    ) {
-      return;
-    }
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      return;
-    }
-    if (requestedHistoryPeriodsRef.current.has(selectedReport.id)) {
-      return;
-    }
-    requestedHistoryPeriodsRef.current.add(selectedReport.id);
-    onLoadAllHistory();
-  }, [selectedReport, hasOlderHistory, hasAllHistoryLoaded, onLoadAllHistory, isLoadingAllHistory]);
-
-  const activeSettings = selectedReport.settings;
-  const activeCustomers = selectedReport.customers;
-  const activeMeters = selectedReport.meterRecords;
-  const displayPeriode = formatPeriode(selectedReport.periode) || selectedReport.periode;
+  const {
+    selectedPeriodId,
+    setSelectedPeriodId,
+    periodOptions,
+    periodKasById,
+    selectedReport,
+    activeSettings,
+    activeCustomers,
+    activeMeters,
+    displayPeriode,
+    isOnline
+  } = useReportPeriodSelection({
+    settings,
+    customers,
+    meterRecords,
+    transactions,
+    archivedReports,
+    isAdmin,
+    hasOlderHistory,
+    hasAllHistoryLoaded,
+    onLoadAllHistory,
+    isLoadingAllHistory
+  });
 
   const activeCustomerMap = useMemo(() => {
     const map = new Map<string, Customer>();

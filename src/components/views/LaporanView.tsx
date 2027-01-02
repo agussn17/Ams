@@ -34,6 +34,7 @@ import { ReportPeriodSelector } from '../reports/ReportPeriodSelector';
 import { ReportCashReconciliation } from '../reports/ReportCashReconciliation';
 import { ReportSummaryCards } from '../reports/ReportSummaryCards';
 
+import { useReportExportActions } from '../../hooks/useReportExportActions';
 import { resolveReportRecordRemainingBalance } from '../../utils/reportCalculations';
 export { resolveReportRecordRemainingBalance } from '../../utils/reportCalculations';
 
@@ -216,110 +217,24 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
 
   const hasActiveFilter = Boolean(searchTerm.trim() || statusFilter !== 'ALL');
 
-  // Export Excel for selected period (includes Laporan Rekap + Transaksi Pembayaran sheets)
-  const handleExportExcel = async () => {
-    if (!isAdmin) return;
-    try {
-      const { exportLaporanPeriodToExcel } = await import('../../utils/sheetGenerator');
-      await exportLaporanPeriodToExcel(
-        activeSettings,
-        activeCustomers,
-        activeMeters,
-        activeTxs,
-        selectedReport.isActive ? undefined : sourceLabel
-      );
-      if (hasActiveFilter) {
-        onShowToast?.(
-          'Mengekspor laporan lengkap seluruh periode (mengabaikan filter tampilan).',
-          'info',
-          'Filter Tampilan Diabaikan'
-        );
-      }
-      onShowToast?.(
-        `Laporan Excel periode ${displayPeriode} berhasil diunduh (.xlsx).`,
-        'success',
-        'Export Excel Sukses'
-      );
-    } catch {
-      onShowToast?.(
-        'Modul ekspor Excel gagal dimuat atau diproses. Pastikan koneksi tersedia lalu coba lagi.',
-        'error',
-        'Export Excel Gagal'
-      );
-    }
-  };
-
-  // Export ALL periods into 1 consolidated multi-sheet Excel workbook
-  const handleExportAllExcel = async () => {
-    if (!isAdmin) return;
-    try {
-      const { exportAllPeriodsToExcel } = await import('../../utils/sheetGenerator');
-      await exportAllPeriodsToExcel(
-        settings.namaUsaha,
-        periodOptions.map(p => {
-          const cleanPeriod = formatPeriode(p.periode) || p.periode;
-          return {
-            periode: cleanPeriod,
-            sourceLabel:
-              p.source === 'active'
-                ? 'Periode Aktif'
-                : p.source === 'rollover'
-                ? 'Arsip Tutup Bulan'
-                : p.source === 'manual'
-                ? 'Snapshot Tersimpan'
-                : 'Rekonstruksi Riwayat',
-            settings: p.settings,
-            customers: p.customers,
-            meterRecords: p.meterRecords,
-            transactions: filterTransactionsByPeriod(p.transactions, cleanPeriod)
-          };
-        })
-      );
-      onShowToast?.(
-        `Laporan Excel lengkap (${periodOptions.length} periode) berhasil diunduh.`,
-        'success',
-        'Export Semua Bulan Sukses'
-      );
-    } catch {
-      onShowToast?.(
-        'Modul ekspor Excel lengkap gagal dimuat atau diproses. Pastikan koneksi tersedia lalu coba lagi.',
-        'error',
-        'Export Excel Gagal'
-      );
-    }
-  };
-
-  const handleDownloadPDF = async () => {
-    if (!isAdmin) return;
-    try {
-      const { exportLaporanToPDF } = await import('../../utils/pdfGenerator');
-      exportLaporanToPDF(
-        activeSettings,
-        activeCustomers,
-        activeMeters,
-        activeTxs,
-        selectedReport.isActive ? undefined : { subtitle: sourceLabel }
-      );
-      if (hasActiveFilter) {
-        onShowToast?.(
-          'Mengekspor laporan lengkap seluruh periode (mengabaikan filter tampilan).',
-          'info',
-          'Filter Tampilan Diabaikan'
-        );
-      }
-      onShowToast?.(
-        `Laporan PDF periode ${displayPeriode} berhasil diunduh (.pdf).`,
-        'success',
-        'Download PDF Sukses'
-      );
-    } catch {
-      onShowToast?.(
-        'Modul ekspor PDF gagal dimuat atau diproses. Pastikan koneksi tersedia lalu coba lagi.',
-        'error',
-        'Download PDF Gagal'
-      );
-    }
-  };
+  const {
+    handleExportExcel,
+    handleExportAllExcel,
+    handleDownloadPDF
+  } = useReportExportActions({
+    isAdmin,
+    settings,
+    activeSettings,
+    activeCustomers,
+    activeMeters,
+    activeTxs,
+    periodOptions,
+    selectedReportIsActive: selectedReport.isActive,
+    sourceLabel,
+    displayPeriode,
+    hasActiveFilter,
+    onShowToast
+  });
 
   const summaryCustomersForWA = useMemo(() => {
     if (!isActivePeriod) return activeCustomers;

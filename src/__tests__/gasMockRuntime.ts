@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 
-const GAS_FILES = ['Setup.gs', 'Migrasi.gs', 'Code.gs', 'Api.gs'] as const;
+const GAS_FILES = ['Setup.gs', 'SheetProtection.gs', 'Migrasi.gs', 'CoreSpreadsheet.gs', 'AuditLog.gs', 'ApiMeterPhotos.gs', 'ApiSharedHelpers.gs', 'CashReconciliation.gs', 'PhotoCleanupQueue.gs', 'DriveStorage.gs', 'MeterOperations.gs', 'PaymentOperations.gs', 'PaymentAdjustments.gs', 'PeriodManagement.gs', 'SpreadsheetDialogs.gs', 'SpreadsheetMaintenance.gs', 'DailyBackup.gs', 'Code.gs', 'ApiAuth.gs', 'ApiSessionManagement.gs', 'ApiLoginProtection.gs', 'ApiPasswordSecurity.gs', 'ApiUserManagement.gs', 'ApiCustomers.gs', 'ApiSync.gs', 'ApiDriveBackup.gs', 'ApiSettings.gs', 'ApiRevisionRequests.gs', 'ApiTransactions.gs', 'ApiDataConsistency.gs', 'ApiResponseCache.gs', 'ApiReports.gs', 'ApiReadRoutes.gs', 'ApiAdminMaintenance.gs', 'Api.gs', 'ApiRouting.gs'] as const;
 
 export interface MockProtection {
   warningOnly: boolean;

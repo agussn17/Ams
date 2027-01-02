@@ -3,50 +3,23 @@ import {
   Users,
   Search,
   Plus,
-  Edit2,
-  Trash2,
-  CreditCard,
-  Gauge,
-  Send,
   CheckCircle2,
   AlertTriangle,
   Info,
   ClipboardList,
-  UploadCloud,
-  Check,
-  X
 } from 'lucide-react';
 import { Customer, MeterRecord, PaymentTransaction, SystemSettings, UserRole } from '../../types';
-import { formatPeriode, formatRupiah, formatNumber, generateWhatsAppMessage, isRevisionLogMethod, resolveMeterTarif, safeOpenWhatsApp } from '../../utils/formatters';
+import { formatPeriode, formatRupiah, generateWhatsAppMessage, isRevisionLogMethod, resolveMeterTarif, safeOpenWhatsApp } from '../../utils/formatters';
 import { filterTransactionsByPeriod } from '../../utils/periodReports';
 import { BulkParseError, getNextCustomerId, parseBulkCustomersText } from '../../utils/bulkParser';
 import { useModalDialog } from '../../hooks/useModalDialog';
+import { BulkCustomerImportModal } from '../modals/BulkCustomerImportModal';
+import { CustomerFormModal } from '../modals/CustomerFormModal';
+import { ForceDeleteCustomerModal } from '../modals/ForceDeleteCustomerModal';
+import { CustomerRecordsTable } from '../customers/CustomerRecordsTable';
 
-export const MAX_CUSTOMER_METER_AWAL = 9_999_999;
-
-export function validateCustomerFormInput(
-  rawMeterAwal: string,
-  rawTunggakan: string
-): { valid: boolean; meterAwal: number; tunggakan: number; message?: string } {
-  const cleanMeter = String(rawMeterAwal ?? '').trim();
-  const cleanTunggakan = String(rawTunggakan ?? '').trim();
-  const meterAwal = cleanMeter === '' ? 0 : Number(cleanMeter);
-  if (!Number.isFinite(meterAwal) || meterAwal < 0) {
-    return { valid: false, meterAwal: NaN, tunggakan: NaN, message: 'Meter awal harus berupa angka nol atau lebih.' };
-  }
-  if (meterAwal > MAX_CUSTOMER_METER_AWAL) {
-    return { valid: false, meterAwal: NaN, tunggakan: NaN, message: 'Meter awal melebihi batas maksimum (9.999.999 m³).' };
-  }
-  const tunggakanRaw = cleanTunggakan === '' ? 0 : Number(cleanTunggakan);
-  if (!Number.isFinite(tunggakanRaw) || tunggakanRaw < 0) {
-    return { valid: false, meterAwal: NaN, tunggakan: NaN, message: 'Tunggakan harus berupa angka nol atau lebih.' };
-  }
-  const tunggakan = Math.round(tunggakanRaw);
-  if (!Number.isSafeInteger(tunggakan)) {
-    return { valid: false, meterAwal: NaN, tunggakan: NaN, message: 'Nominal tunggakan terlalu besar atau tidak valid.' };
-  }
-  return { valid: true, meterAwal, tunggakan };
-}
+import { validateCustomerFormInput } from '../../utils/customerValidation';
+export { MAX_CUSTOMER_METER_AWAL, validateCustomerFormInput } from '../../utils/customerValidation';
 
 interface DataPelangganViewProps {
   customers: Customer[];
@@ -441,569 +414,72 @@ export const DataPelangganView: React.FC<DataPelangganViewProps> = ({
         </div>
       </div>
 
-      {/* Table Container */}
-      <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-lg">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs sm:text-sm text-slate-200">
-            <thead className="bg-slate-950/70 text-[11px] font-bold text-slate-400 uppercase tracking-wider border-b border-slate-800">
-              <tr>
-                <th className="py-3.5 px-3 sm:px-4 w-20 whitespace-nowrap sticky left-0 z-20 bg-slate-950">ID</th>
-                <th className="py-3.5 px-3 sm:px-4 min-w-[140px] whitespace-nowrap">Nama Pelanggan</th>
-                <th className="py-3.5 px-3 sm:px-4 text-right whitespace-nowrap">Meter Awal</th>
-                {!isPencatat && <th className="py-3.5 px-3 sm:px-4 text-right whitespace-nowrap">Tunggakan</th>}
-                <th className="py-3.5 px-3 sm:px-4 text-center whitespace-nowrap">Status</th>
-                <th className="py-3.5 px-3 sm:px-4 text-center whitespace-nowrap">Aksi Cepat</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/80 font-medium">
-              {filteredCustomers.length === 0 ? (
-                <tr>
-                  <td colSpan={isPencatat ? 5 : 6} className="py-12 text-center text-slate-400 text-xs">
-                    Tidak ada data pelanggan yang cocok dengan pencarian.
-                  </td>
-                </tr>
-              ) : (
-                filteredCustomers.map((c) => (
-                  <tr
-                    key={c.id}
-                    className="hover:bg-slate-800/50 transition-colors group"
-                  >
-                    {/* ID */}
-                    <td className="py-3 sm:py-3.5 px-3 sm:px-4 font-mono font-bold text-cyan-300 text-xs whitespace-nowrap sticky left-0 z-10 bg-slate-900">
-                      {c.id}
-                    </td>
-
-                    {/* Nama Pelanggan */}
-                    <td className="py-3 sm:py-3.5 px-3 sm:px-4 text-white font-semibold whitespace-nowrap">
-                      {c.nama}
-                    </td>
-
-                    {/* Meter Awal */}
-                    <td className="py-3 sm:py-3.5 px-3 sm:px-4 text-right font-mono tabular-nums text-slate-300 whitespace-nowrap">
-                      {formatNumber(c.meterAwal)} <span className="text-[10px] text-slate-500">m³</span>
-                    </td>
-
-                    {/* Tunggakan */}
-                    {!isPencatat && (
-                      <td className="py-3 sm:py-3.5 px-3 sm:px-4 text-right font-mono tabular-nums font-bold whitespace-nowrap">
-                        <span className={c.tunggakan > 0 ? 'text-rose-400' : 'text-slate-400'}>
-                          {formatRupiah(c.tunggakan)}
-                        </span>
-                      </td>
-                    )}
-
-                    {/* Status */}
-                    <td className="py-3 sm:py-3.5 px-3 sm:px-4 text-center whitespace-nowrap">
-                      <span
-                        className={`inline-flex items-center gap-1 text-[10px] sm:text-[11px] font-bold px-2.5 py-0.5 rounded-full whitespace-nowrap ${
-                          c.status === 'LUNAS'
-                            ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                            : 'bg-rose-500/15 text-rose-400 border border-rose-500/30'
-                        }`}
-                      >
-                        {c.status}
-                      </span>
-                    </td>
-
-                    {/* Actions */}
-                    <td className="py-3 sm:py-3.5 px-3 sm:px-4 whitespace-nowrap">
-                      <div className="flex items-center justify-center gap-2 sm:gap-1.5">
-                        {/* Input Meter Button */}
-                        <button
-                          onClick={() => onOpenMeterModal(c.id)}
-                          title="Input Meter"
-                          className="p-2 sm:p-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-400 transition-colors"
-                        >
-                          <Gauge className="w-3.5 h-3.5" />
-                        </button>
-
-                        {/* Bayar / Cicilan Button */}
-                        {!isPencatat && (
-                          <button
-                            onClick={() => onSelectCustomerForPayment(c.id)}
-                            title="Catat Pembayaran"
-                            className="p-2 sm:p-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 transition-colors"
-                          >
-                            <CreditCard className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-
-                        {/* WhatsApp Tagihan */}
-                        <button
-                          onClick={() => handleSendWA(c)}
-                          title="Kirim Tagihan via WhatsApp"
-                          className="p-2 sm:p-1.5 rounded-lg bg-green-500/15 hover:bg-green-500/25 text-green-400 transition-colors"
-                        >
-                          <Send className="w-3.5 h-3.5" />
-                        </button>
-
-                        {isAdmin && (
-                          <>
-                            {/* Edit */}
-                            <button
-                              onClick={() => handleOpenEdit(c)}
-                              title="Edit Pelanggan"
-                              className="p-2 sm:p-1.5 rounded-lg bg-slate-700/60 hover:bg-slate-700 text-slate-300 transition-colors"
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </button>
-
-                            {/* Delete */}
-                            <button
-                              onClick={() => handleDelete(c.id, c.nama)}
-                              title="Hapus Pelanggan"
-                              className="p-2 sm:p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 transition-colors"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* Modal Tambah / Edit Pelanggan */}
-      {isModalOpen && (
-        <div
-          ref={customerModalRef}
-          role="dialog"
-          aria-modal="true"
-          aria-label={editingCustomer ? 'Edit Data Pelanggan' : 'Tambah Pelanggan Baru'}
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
-        >
-          <div className="bg-slate-800 border border-slate-700 rounded-2xl w-full max-w-md p-6 shadow-2xl relative">
-            <h3 className="text-lg font-bold text-white mb-4 flex items-center gap-2">
-              <Users className="w-5 h-5 text-cyan-400" />
-              <span>{editingCustomer ? 'Edit Data Pelanggan' : 'Tambah Pelanggan Baru'}</span>
-            </h3>
-
-            {errorMsg && (
-              <div className="mb-4 p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-                <span>{errorMsg}</span>
-              </div>
-            )}
-
-            <form onSubmit={handleSave} className="space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1">
-                  ID Pelanggan
-                </label>
-                <input
-                  type="text"
-                  value={formId}
-                  onChange={(e) => setFormId(e.target.value)}
-                  placeholder="Contoh: A001"
-                  disabled={!!editingCustomer}
-                  className="w-full bg-slate-900 border border-slate-700 focus:border-cyan-500 rounded-xl px-3.5 py-2 text-sm text-white font-mono uppercase outline-none disabled:opacity-50"
-                  required
-                />
-                <p className="text-[10px] text-slate-400 mt-1">
-                  Kode identitas unik pelanggan (contoh: A001).
-                </p>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1">
-                  Nama Pelanggan
-                </label>
-                <input
-                  type="text"
-                  value={formNama}
-                  onChange={(e) => setFormNama(e.target.value)}
-                  placeholder="Contoh: Budi Santoso / Siti Aminah"
-                  className="w-full bg-slate-900 border border-slate-700 focus:border-cyan-500 rounded-xl px-3.5 py-2 text-sm text-white outline-none"
-                  required
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1">
-                    Meter Awal
-                  </label>
-                  <input
-                    type="number"
-                    inputMode="decimal"
-                    min="0"
-                    step="any"
-                    placeholder="0"
-                    value={formMeterAwal}
-                    readOnly={isEditingMeterRecorded}
-                    onChange={(e) => {
-                      if (isEditingMeterRecorded) return;
-                      const cleaned = e.target.value.replace(/^0+(?=\d)/, '');
-                      if (e.target.value !== cleaned) e.target.value = cleaned;
-                      setFormMeterAwal(cleaned);
-                    }}
-                    className={`w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-white font-mono outline-none ${
-                      isEditingMeterRecorded ? 'opacity-60 cursor-not-allowed' : 'focus:border-cyan-500'
-                    }`}
-                  />
-                  <span className={`text-[10px] ${isEditingMeterRecorded ? 'text-amber-300' : 'text-slate-400'}`}>
-                    {isEditingMeterRecorded
-                      ? 'Meter sudah tercatat. Ubah melalui menu Revisi Meter.'
-                      : 'Angka meteran awal (m³)'}
-                  </span>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1">
-                    Tunggakan
-                  </label>
-                  <input
-                    type="number"
-                    inputMode="numeric"
-                    min="0"
-                    step="1"
-                    placeholder="0"
-                    value={formTunggakan}
-                    onChange={(e) => {
-                      const cleaned = e.target.value.replace(/^0+(?=\d)/, '');
-                      if (e.target.value !== cleaned) e.target.value = cleaned;
-                      setFormTunggakan(cleaned);
-                    }}
-                    className="w-full bg-slate-900 border border-slate-700 focus:border-cyan-500 rounded-xl px-3.5 py-2 text-sm text-white font-mono outline-none"
-                  />
-                  <span className="text-[10px] text-slate-400">Dalam Rupiah (Rp)</span>
-                </div>
-              </div>
-
-              <div className="p-3 bg-slate-900/80 rounded-xl border border-slate-700/60 text-xs text-slate-300">
-                <div className="flex justify-between items-center">
-                  <span>Status Otomatis:</span>
-                  <span className={`font-bold font-mono px-2 py-0.5 rounded ${numFormTunggakan <= 0 ? 'text-emerald-400 bg-emerald-500/10' : 'text-rose-400 bg-rose-500/10'}`}>
-                    {numFormTunggakan <= 0 ? 'LUNAS' : 'BELUM LUNAS'}
-                  </span>
-                </div>
-              </div>
-
-              {editingCustomer && (
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-semibold text-slate-300">
-                      Alasan Perubahan Data *
-                    </label>
-                    <span className={`text-[10px] font-mono ${formAlasan.trim().length >= 5 ? 'text-emerald-400' : 'text-amber-300'}`}>
-                      {formAlasan.trim().length}/5 min
-                    </span>
-                  </div>
-                  <input
-                    type="text"
-                    value={formAlasan}
-                    onChange={(e) => {
-                      setFormAlasan(e.target.value);
-                      if (errorMsg) setErrorMsg('');
-                    }}
-                    placeholder="Contoh: Koreksi ejaan nama / penyesuaian tunggakan..."
-                    className="w-full bg-slate-900 border border-slate-700 focus:border-cyan-500 rounded-xl px-3.5 py-2 text-xs text-white outline-none"
-                    required
-                  />
-                </div>
-              )}
-
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setIsModalOpen(false)}
-                  className="px-4 py-2 rounded-xl bg-slate-700 text-slate-300 hover:text-white text-xs font-semibold transition-colors"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={Boolean(editingCustomer) && formAlasan.trim().length < 5}
-                  className="px-5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:bg-slate-700 disabled:text-slate-400 disabled:cursor-not-allowed text-white text-xs font-semibold shadow-md shadow-cyan-600/30 transition-all active:scale-95"
-                >
-                  Simpan Pelanggan
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Modal Tempel Data Banyak Sekaligus (Bulk Import) */}
-      {isBulkModalOpen && (
-        <div
-          ref={bulkModalRef}
-          role="dialog"
-          aria-modal="true"
-          aria-label="Tempel Data Pelanggan Sekaligus"
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-        >
-          <div className="bg-slate-800 border border-slate-700 rounded-2xl w-full max-w-2xl p-6 shadow-2xl relative max-h-[90vh] flex flex-col">
-            <button
-              type="button"
-              onClick={() => setIsBulkModalOpen(false)}
-              aria-label="Tutup modal tempel massal"
-              className="absolute top-4 right-4 p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-700"
-            >
-              <X className="w-5 h-5" />
-            </button>
-
-            <div className="flex items-center gap-2 mb-3">
-              <ClipboardList className="w-5 h-5 text-cyan-400" />
-              <h3 className="text-lg font-bold text-white">
-                Tempel Data Pelanggan Sekaligus (Bulk Import)
-              </h3>
-            </div>
-
-            <p className="text-xs text-slate-300 mb-3">
-              Salin dan tempel baris data dari Excel, Google Sheets, atau WhatsApp. Sistem secara cerdas akan membaca <strong>ID</strong>, <strong>Nama</strong>, <strong>Meter Akhir Bulan Lalu (Meter Awal)</strong>, dan <strong>Sisa Tunggakan</strong>.
-            </p>
-
-            {/* Input Textarea */}
-            <div className="space-y-1 mb-3">
-              <div className="flex justify-between items-center text-[11px] text-slate-400">
-                <span>Contoh Format yang Didukung:</span>
-                <span className="font-mono text-cyan-400">A001 | Budi Santoso | 120 | 0</span>
-              </div>
-              <textarea
-                rows={6}
-                value={bulkInputText}
-                onChange={(e) => handleBulkInputChange(e.target.value)}
-                placeholder={`Contoh 1 (Format dengan ID & angka Indonesia):
-A001 | Budi Santoso | 120 | 0
-A002 | Siti Aminah | 85,5 | Rp 50.000
-A003 | Andi Wijaya | 1.250 | 1.500.000
-
-Contoh 2 (Langsung copy kolom dari Excel / Google Sheets):
-Dewi Lestari	145	0
-Rudi Hartono	90	Rp 19.000`}
-                className="w-full bg-slate-900 border border-slate-700 focus:border-cyan-500 rounded-xl p-3 text-xs text-white font-mono outline-none resize-none"
-              />
-            </div>
-
-            {bulkErrors.length > 0 && (
-              <div
-                role="alert"
-                className="mb-3 p-3 rounded-xl bg-rose-950/50 border border-rose-500/40 text-rose-200 text-[11px] space-y-1.5"
-              >
-                <div className="flex items-center gap-1.5 font-bold text-rose-300">
-                  <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
-                  <span>{bulkErrors.length} baris tidak valid — perbaiki sebelum menyimpan:</span>
-                </div>
-                <ul className="max-h-24 overflow-y-auto space-y-0.5 pl-5 list-disc font-mono">
-                  {bulkErrors.map((err, idx) => (
-                    <li key={`${err.line}-${idx}`}>
-                      <strong className="text-rose-100">Baris {err.line}:</strong> {err.message}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            {/* Preview Parsed Rows */}
-            <div className="flex-1 overflow-hidden flex flex-col mb-3">
-              <div className="flex items-center justify-between mb-1.5">
-                <span className="text-xs font-bold text-white flex items-center gap-1.5">
-                  <Check className="w-4 h-4 text-emerald-400" />
-                  <span>Hasil Pratinjau Terbaca ({bulkParsedPreview.length} Pelanggan)</span>
-                </span>
-                {bulkParsedPreview.length > 0 && bulkErrors.length === 0 && (
-                  <span className="text-[11px] text-emerald-400 font-semibold">
-                    Siap Dimasukkan
-                  </span>
-                )}
-                {bulkErrors.length > 0 && (
-                  <span className="text-[11px] text-rose-400 font-semibold">
-                    {bulkErrors.length} Baris Bermasalah
-                  </span>
-                )}
-              </div>
-
-              <div className="bg-slate-900 border border-slate-700 rounded-xl overflow-y-auto max-h-40 p-2 text-xs">
-                {bulkParsedPreview.length === 0 ? (
-                  <p className="text-center py-6 text-slate-500 text-[11px]">
-                    Tempelkan teks di atas untuk melihat pratinjau tabel otomatis.
-                  </p>
-                ) : (
-                  <table className="w-full text-left font-mono text-[11px]">
-                    <thead>
-                      <tr className="text-slate-400 border-b border-slate-800 pb-1">
-                        <th className="py-1 px-2">ID</th>
-                        <th className="py-1 px-2">Nama</th>
-                        <th className="py-1 px-2 text-right">Meter Awal</th>
-                        <th className="py-1 px-2 text-right">Tunggakan</th>
-                        <th className="py-1 px-2 text-center">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800">
-                      {bulkParsedPreview.map((item, idx) => (
-                        <tr key={idx} className="hover:bg-slate-800/40">
-                          <td className="py-1 px-2 text-cyan-300 font-bold">{item.id}</td>
-                          <td className="py-1 px-2 text-white">{item.nama}</td>
-                          <td className="py-1 px-2 text-right">{formatNumber(item.meterAwal)}</td>
-                          <td className="py-1 px-2 text-right text-rose-300">{formatRupiah(item.tunggakan)}</td>
-                          <td className="py-1 px-2 text-center">
-                            <span className={item.tunggakan <= 0 ? 'text-emerald-400' : 'text-rose-400'}>
-                              {item.status}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </div>
-            </div>
-
-            {/* Opsi Penggantian & Tombol Simpan */}
-            <div className="space-y-3 pt-2 border-t border-slate-700">
-              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-                <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={bulkReplaceAll}
-                    onChange={(e) => {
-                      const checked = e.target.checked;
-                      setBulkReplaceAll(checked);
-                      if (!checked) setBulkConfirmPhrase('');
-                      parseBulkText(bulkInputText, checked);
-                    }}
-                    className="rounded border-slate-700 text-cyan-500 focus:ring-cyan-500"
-                  />
-                  <span>Gantikan seluruh data pelanggan yang ada saat ini</span>
-                </label>
-
-                <div className="flex items-center gap-2 self-end sm:self-auto">
-                  <button
-                    type="button"
-                    onClick={() => setIsBulkModalOpen(false)}
-                    className="px-4 py-2 rounded-xl bg-slate-700 text-slate-300 hover:text-white text-xs font-semibold"
-                  >
-                    Batal
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleSaveBulk}
-                    disabled={
-                      bulkParsedPreview.length === 0 ||
-                      bulkErrors.length > 0 ||
-                      (bulkReplaceAll && bulkConfirmPhrase.trim() !== 'GANTI DATA MASTER')
-                    }
-                    className="px-5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 disabled:pointer-events-none text-white text-xs font-bold shadow-lg shadow-cyan-600/30 transition-all flex items-center gap-1.5"
-                  >
-                    <UploadCloud className="w-4 h-4" />
-                    <span>Simpan {bulkParsedPreview.length} Pelanggan</span>
-                  </button>
-                </div>
-              </div>
-
-              {bulkReplaceAll && (
-                <div className="p-3 rounded-xl bg-amber-950/40 border border-amber-500/50 space-y-1.5 text-[11px] text-amber-200">
-                  <p>
-                    <strong>Konfirmasi Wajib:</strong> Mode ini akan mengganti sheet{' '}
-                    <span className="font-mono">DATA PELANGGAN</span> &amp;{' '}
-                    <span className="font-mono">INPUT METER</span> (riwayat pembayaran tidak akan disentuh). Ketik{' '}
-                    <strong className="font-mono text-white">GANTI DATA MASTER</strong> untuk melanjutkan:
-                  </p>
-                  <input
-                    type="text"
-                    value={bulkConfirmPhrase}
-                    onChange={(e) => setBulkConfirmPhrase(e.target.value)}
-                    placeholder="GANTI DATA MASTER"
-                    className="w-full bg-slate-950 border border-amber-500/50 focus:border-amber-400 rounded-lg px-3 py-1.5 text-xs font-mono text-white outline-none"
-                  />
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal Konfirmasi Hapus Paksa Pelanggan Terlindungi */}
-      {forceDeleteTarget && (
-        <div
-          ref={forceDeleteModalRef}
-          role="dialog"
-          aria-modal="true"
-          aria-label="Konfirmasi Hapus Paksa Pelanggan"
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-        >
-          <div className="bg-slate-800 border border-rose-500/40 rounded-2xl w-full max-w-md p-5 shadow-2xl space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-start gap-2.5">
-                <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
-                <div>
-                  <h3 className="text-base font-bold text-white">Pelanggan Masih Aktif / Memiliki Tagihan</h3>
-                  <p className="text-xs text-slate-300 mt-0.5">
-                    {forceDeleteTarget.customer.id} — <strong>{forceDeleteTarget.customer.nama}</strong>
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setForceDeleteTarget(null)}
-                aria-label="Tutup konfirmasi hapus paksa"
-                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-700"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-3 rounded-xl bg-rose-950/40 border border-rose-500/30 text-xs text-rose-200 space-y-1.5">
-              <p className="font-semibold">Penghapusan biasa diblokir karena:</p>
-              <ul className="list-disc list-inside space-y-0.5 text-[11px] text-rose-200/90">
-                {forceDeleteTarget.reasons.map((r, idx) => (
-                  <li key={idx}>{r}</li>
-                ))}
-              </ul>
-            </div>
-
-            <label className="flex items-start gap-2 text-xs text-slate-200 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={forceDeleteChecked}
-                onChange={(e) => setForceDeleteChecked(e.target.checked)}
-                className="mt-0.5 rounded border-slate-600 text-rose-500 focus:ring-rose-500"
-              />
-              <span>Hapus paksa pelanggan ini beserta baris input meternya (riwayat pembayaran tidak dihapus).</span>
-            </label>
-
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-slate-300 font-medium">Alasan hapus paksa (wajib)</span>
-                <span className={`font-mono ${forceDeleteReason.trim().length >= 15 ? 'text-emerald-400' : 'text-amber-300'}`}>
-                  {forceDeleteReason.trim().length}/15 min
-                </span>
-              </div>
-              <textarea
-                rows={3}
-                value={forceDeleteReason}
-                onChange={(e) => setForceDeleteReason(e.target.value)}
-                placeholder="Jelaskan alasan penghapusan paksa (minimal 15 karakter)..."
-                className="w-full bg-slate-900 border border-slate-700 focus:border-rose-400 rounded-xl px-3 py-2 text-xs text-white outline-none resize-none"
-              />
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setForceDeleteTarget(null)}
-                className="px-4 py-2 rounded-xl bg-slate-700 text-slate-200 hover:bg-slate-600 text-xs font-semibold"
-              >
-                Batal
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmForceDelete}
-                disabled={!forceDeleteChecked || forceDeleteReason.trim().length < 15}
-                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:bg-slate-700 disabled:text-slate-400 disabled:cursor-not-allowed text-white text-xs font-bold"
-              >
-                Hapus Paksa
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <CustomerRecordsTable
+        customers={filteredCustomers}
+        isAdmin={isAdmin}
+        isPencatat={isPencatat}
+        onOpenMeterModal={onOpenMeterModal}
+        onSelectCustomerForPayment={onSelectCustomerForPayment}
+        onSendWhatsApp={handleSendWA}
+        onEditCustomer={handleOpenEdit}
+        onDeleteCustomer={handleDelete}
+      />
+      
+      <CustomerFormModal
+        isOpen={isModalOpen}
+        dialogRef={customerModalRef}
+        editingCustomer={editingCustomer}
+        errorMsg={errorMsg}
+        formId={formId}
+        formNama={formNama}
+        formMeterAwal={formMeterAwal}
+        formTunggakan={formTunggakan}
+        formAlasan={formAlasan}
+        numFormTunggakan={numFormTunggakan}
+        isEditingMeterRecorded={isEditingMeterRecorded}
+        onFormIdChange={setFormId}
+        onFormNamaChange={setFormNama}
+        onFormMeterAwalChange={setFormMeterAwal}
+        onFormTunggakanChange={setFormTunggakan}
+        onFormAlasanChange={setFormAlasan}
+        onClearError={() => setErrorMsg('')}
+        onSubmit={handleSave}
+        onClose={() => setIsModalOpen(false)}
+      />
+      
+      <BulkCustomerImportModal
+        isOpen={isBulkModalOpen}
+        dialogRef={bulkModalRef}
+        inputText={bulkInputText}
+        onInputChange={handleBulkInputChange}
+        errors={bulkErrors}
+        parsedCustomers={bulkParsedPreview}
+        replaceAll={bulkReplaceAll}
+        onReplaceAllChange={(checked) => {
+          setBulkReplaceAll(checked);
+          if (!checked) setBulkConfirmPhrase('');
+          parseBulkText(bulkInputText, checked);
+        }}
+        confirmPhrase={bulkConfirmPhrase}
+        onConfirmPhraseChange={setBulkConfirmPhrase}
+        onClose={() => setIsBulkModalOpen(false)}
+        onSave={handleSaveBulk}
+      />
+      
+      <ForceDeleteCustomerModal
+        target={forceDeleteTarget}
+        dialogRef={forceDeleteModalRef}
+        checked={forceDeleteChecked}
+        reason={forceDeleteReason}
+        onCheckedChange={setForceDeleteChecked}
+        onReasonChange={setForceDeleteReason}
+        onClose={() => {
+          setForceDeleteTarget(null);
+          setForceDeleteChecked(false);
+          setForceDeleteReason('');
+        }}
+        onConfirm={handleConfirmForceDelete}
+      />
     </div>
   );
 };

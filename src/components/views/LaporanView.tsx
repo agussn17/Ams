@@ -73,8 +73,10 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
   const isPencatat = userRole === 'pencatat';
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'LUNAS' | 'BELUM LUNAS' | 'BELUM INPUT'>('ALL');
+  const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
+  const [isCopiedGroup, setIsCopiedGroup] = useState(false);
+  const [isReconciliationDetailOpen, setIsReconciliationDetailOpen] = useState(false);
   const {
-    selectedPeriodId,
     setSelectedPeriodId,
     periodOptions,
     periodKasById,

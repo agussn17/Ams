@@ -13,7 +13,6 @@ import {
 import {
   buildAllPeriodReports,
   filterTransactionsByPeriod,
-  type PeriodReportOption
 } from '../utils/periodReports';
 
 interface UseReportPeriodSelectionOptions {

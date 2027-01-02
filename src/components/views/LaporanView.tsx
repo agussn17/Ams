@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import {
   FileText,
   Download,
@@ -20,9 +20,6 @@ import {
   UserRole
 } from '../../types';
 import {
-  generateGroupSummaryWhatsApp,
-  safeOpenWhatsApp,
-  copyTextToClipboard
 } from '../../utils/formatters';
 import { ReportPrintModal } from '../modals/ReportPrintModal';
 import { ReportPaymentDetails } from '../reports/ReportPaymentDetails';
@@ -33,8 +30,8 @@ import { ReportSummaryCards } from '../reports/ReportSummaryCards';
 
 import { useReportPeriodData } from '../../hooks/useReportPeriodData';
 import { useReportPeriodSelection } from '../../hooks/useReportPeriodSelection';
-import { resolveReportRecordRemainingBalance } from '../../utils/reportCalculations';
 import { useReportExportActions } from '../../hooks/useReportExportActions';
+import { useReportWhatsAppActions } from '../../hooks/useReportWhatsAppActions';
 export { resolveReportRecordRemainingBalance } from '../../utils/reportCalculations';
 
 interface LaporanViewProps {
@@ -73,7 +70,6 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'LUNAS' | 'BELUM LUNAS' | 'BELUM INPUT'>('ALL');
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
-  const [isCopiedGroup, setIsCopiedGroup] = useState(false);
   const [isReconciliationDetailOpen, setIsReconciliationDetailOpen] = useState(false);
   const {
     setSelectedPeriodId,
@@ -148,48 +144,19 @@ export const LaporanView: React.FC<LaporanViewProps> = ({
     onShowToast
   });
 
-  const summaryCustomersForWA = useMemo(() => {
-    if (!isActivePeriod) return activeCustomers;
-    return activeCustomers.map(c => {
-      const m = activeMeterMap.get(String(c.id || '').trim().toUpperCase());
-      const effectiveTunggakan = m
-        ? resolveReportRecordRemainingBalance(m, c, true)
-        : Math.max(0, Number(c.tunggakan) || 0);
-      return { ...c, tunggakan: effectiveTunggakan };
-    });
-  }, [activeCustomers, activeMeterMap, isActivePeriod]);
+  const {
+    isCopiedGroup,
+    handleCopyGroupWhatsApp,
+    handleShareGroupWhatsApp
+  } = useReportWhatsAppActions({
+    isAdmin,
+    isActivePeriod,
+    activeCustomers,
+    activeMeterMap,
+    displayPeriode,
+    onShowToast
+  });
 
-  const handleCopyGroupWhatsApp = async () => {
-    if (!isAdmin) return;
-    const text = generateGroupSummaryWhatsApp(
-      summaryCustomersForWA.map(c => ({
-        nama: c.nama,
-        totalTagihan: c.tunggakan,
-        sisaTagihan: c.tunggakan
-      })),
-      displayPeriode
-    );
-    const copied = await copyTextToClipboard(text);
-    if (copied) {
-      setIsCopiedGroup(true);
-      setTimeout(() => setIsCopiedGroup(false), 2500);
-    } else {
-      onShowToast?.('Gagal menyalin ringkasan ke clipboard.', 'error', 'Gagal Menyalin');
-    }
-  };
-
-  const handleShareGroupWhatsApp = () => {
-    if (!isAdmin) return;
-    const text = generateGroupSummaryWhatsApp(
-      summaryCustomersForWA.map(c => ({
-        nama: c.nama,
-        totalTagihan: c.tunggakan,
-        sisaTagihan: c.tunggakan
-      })),
-      displayPeriode
-    );
-    safeOpenWhatsApp(text);
-  };
 
   return (
     <div className="space-y-5">
